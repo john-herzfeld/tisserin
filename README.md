@@ -92,7 +92,7 @@ A node does one thing. Richer behaviour comes from connecting several.
 | Apps | the signals you declared |
 | Time | **Cron**, **Date** |
 | Actionable | **Agent**, and the actions you declared |
-| Monitoring | **Alert**, **Logs**, **Metric**, **Silence**, **Annotate** |
+| Sources | **Alert**, **Logs**, **Metric**, **Silence**, **Annotate** |
 | Data | **Prompt**, **JSON**, **HTTP** (reads an address) |
 | Transform | **Union** (several texts into one), **Filter**, **Group** (holds what arrives, then sends it together; urgent alerts do not wait) |
 

@@ -8,7 +8,7 @@ export const FAMILIES = {
   app: { label: t("Apps"), color: "#b45309" },
   time: { label: t("Time"), color: "#be185d" },
   actionable: { label: t("Actionable"), color: "#15803d" },
-  monitoring: { label: t("Monitoring"), color: "#0f766e" },
+  sources: { label: t("Sources"), color: "#0f766e" },
   data: { label: t("Data"), color: "#1d4ed8" },
   transform: { label: t("Transform"), color: "#6d28d9" },
 }
@@ -28,9 +28,9 @@ export const TYPES = {
   date: { label: t("Date"), family: "time", inputs: {} },
   agent: { label: t("Agent"), family: "actionable", inputs: ACTIVATED },
   action: { label: t("Action"), family: "actionable", inputs: ACTIVATED },
-  alert: { label: t("Alert"), family: "monitoring", inputs: {} },
-  logs: { label: "Logs", family: "monitoring", inputs: TRIGGERED },
-  metric: { label: t("Metric"), family: "monitoring", inputs: TRIGGERED },
+  alert: { label: t("Alert"), family: "sources", inputs: {} },
+  logs: { label: "Logs", family: "sources", inputs: TRIGGERED },
+  metric: { label: t("Metric"), family: "sources", inputs: TRIGGERED },
   prompt: { label: "Prompt", family: "data", inputs: TRIGGERED },
   json: { label: "JSON", family: "data", inputs: TRIGGERED },
   http: { label: "HTTP", family: "data", inputs: TRIGGERED },
@@ -46,7 +46,7 @@ export const isData = type => ["prompt", "json", "http", "logs", "metric"].inclu
 export const appOf = name => name.split(".")[0]
 const NAMES = { github: "GitHub", gitlab: "GitLab" }
 export const appName = app => NAMES[app] ?? app.charAt(0).toUpperCase() + app.slice(1)
-export const familyOf = (type, value) => type === "action" && appOf(value) === GRAFANA ? "monitoring" : TYPES[type].family
+export const familyOf = (type, value) => type === "action" && appOf(value) === GRAFANA ? "sources" : TYPES[type].family
 const appsOf = list => [...new Set(list.map(item => item.app))].filter(app => app !== GRAFANA)
 
 /** What can be chosen in a node: [{ value, title, detail, hint, count }]. */
@@ -83,7 +83,7 @@ export function catalog({ signals, actions }) {
     ["app", apps("signal", signals)],
     ["time", [{ type: "cron", value: "0 9 * * *", label: "Cron" }, { type: "date", value: morning({ in: 1 }), label: t("Date") }]],
     ["actionable", [...simple("agent"), ...apps("action", actions)]],
-    ["monitoring", [...settings.alerts ? [{ type: "alert", value: "", label: t("Alert"), output: "firing" }] : [],
+    ["sources", [...settings.alerts ? [{ type: "alert", value: "", label: t("Alert"), output: "firing" }] : [],
       ...simple(...settings.logs ? ["logs"] : [], ...settings.metrics ? ["metric"] : []),
       ...actions.filter(a => a.app === GRAFANA).map(a => ({ type: "action", value: a.name, label: a.label === "Silence" ? t("Silence") : t("Annotate") }))]],
     ["data", simple("prompt", "json", "http")],
