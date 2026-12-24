@@ -1,0 +1,135 @@
+# Tisserin
+
+Visual workflows for the agents and tools you already have.
+
+Tisserin (French for the weaver bird, which builds its nests in colonies) connects **what starts something** (a schedule, a webhook, a Grafana alert) to **what does the work** (your agents, your scripts, your APIs). You draw the workflow in the browser; an engine runs it. Your tools are declared in environment variables: there is no plugin to write.
+
+![A GitHub issue and a prompt go to an agent, whose answer becomes a comment](docs/editor.png)
+
+## Start
+
+```sh
+git clone <this repository> && cd tisserin
+cp .env.example .env
+docker compose up -d
+```
+
+Open <http://localhost:7474>. The example declares an agent called Echo that repeats what it gets: add a **Prompt**, an **Agent**, connect them, press ▶.
+
+## Bring your own tools
+
+Everything is in [.env.example](.env.example). Run `docker compose up -d` after a change.
+
+### Agents and actions
+
+```sh
+TISSERIN_AGENT_REVIEWER=claude -p
+TISSERIN_AGENT_LOCAL=https://agents.example.com/run | Authorization: Bearer secret
+TISSERIN_ACTION_GITHUB_COMMENT=gh issue comment {{number}} --repo {{repo}} --body {{text}}
+```
+
+An **agent** gets a text and answers with a text. An **action** does one thing in an application: `GITHUB_COMMENT` is shown as GitHub, then Comment. Both can be:
+
+| Value | What happens |
+| --- | --- |
+| a command | The text arrives on standard input, and the answer is standard output. An exit code other than 0 is a failure. There is no shell: use `sh -c '…'` if you need one. |
+| an address | A `POST` with the JSON below. Headers come after ` \| `. |
+| `kafka:<topic>` | The same JSON, sent to a topic. |
+
+Each `{{name}}` becomes a setting of the node. Left empty, it takes the field of the same name from what started the workflow. In a command, a value is always a single argument, never a piece of shell. **Do not put a `{{name}}` inside `sh -c '…'`**: there it would become code.
+
+A command runs where Tisserin runs. With Docker, add the programs you need at the end of the [Dockerfile](Dockerfile), then `docker compose up -d --build`:
+
+```dockerfile
+USER root
+RUN apt-get update && apt-get install -y nodejs npm && npm install -g @anthropic-ai/claude-code
+USER tisserin
+```
+
+The keys these programs expect (`ANTHROPIC_API_KEY`, `GH_TOKEN`…) go in `.env` too. Or run Tisserin [without Docker](#without-docker) to use the programs of your computer. From a container, your computer is `host.docker.internal`.
+
+### What a tool receives over HTTP
+
+```json
+{"id": "6f1c…:a1", "agent": "local", "text": "…", "params": {}, "at": "2027-01-05T09:00:00+00:00", "callback": "http://localhost:7474/api/finished"}
+```
+
+An action has `"action": "github.comment"` instead of `"agent"`. The tool answers either:
+
+- **now**: plain text, or `{"result": "…", "url": "https://…"}`, or `{"error": "…"}`. `url` is where to see the work: the editor links to it.
+- **later**: status `202`, then a `POST` to `callback` with `{"id": "6f1c…:a1", "result": "…"}`, within 24 hours. An answer that comes after a failure resumes the workflow where it stopped.
+
+`id` is also in the `Idempotency-Key` header.
+
+When an agent finishes by itself, outside any workflow, `POST /api/finished` with `{"agent": "reviewer", "result": "…"}` starts the workflows that begin with it.
+
+### Signals
+
+```sh
+TISSERIN_SIGNAL_GITHUB_ISSUE=number=issue.number, title=issue.title, author=issue.user.login, text=issue.body
+```
+
+declares `POST /api/signals/github.issue`. Point any webhook at it. The fields are read in the JSON it sends; they can be filtered, and used as `{{number}}` in later nodes. `text` is what the next node gets; without it, the whole JSON.
+
+The same event sent twice starts nothing the second time: it is known by its `id` field if you declare one, or by the `Idempotency-Key` or `X-GitHub-Delivery` header.
+
+### Grafana, Loki, Prometheus
+
+Each one adds its nodes when its address is set. **Alert** finds the rules that exist in Grafana, **Metric** the metrics that exist in Prometheus, **Logs** what writes in Loki.
+
+For alerts to arrive, add a contact point of type *Webhook* in Grafana with the address `https://<tisserin>/api/alerts`, and *Bearer* / your token as authorization. Alertmanager can use the same address.
+
+### Kafka
+
+With `KAFKA_BOOTSTRAP`, signals are also read from `tisserin.signals.<app>.<what-happened>`, and answers from `tisserin.finished`, in the same formats.
+
+## The nodes
+
+A node does one thing. Richer behaviour comes from connecting several.
+
+| Family | Nodes |
+| --- | --- |
+| Apps | the signals you declared |
+| Time | **Cron**, **Date** |
+| Actionable | **Agent**, and the actions you declared |
+| Monitoring | **Alert**, **Logs**, **Metric**, **Silence**, **Annotate** |
+| Data | **Prompt**, **JSON**, **HTTP** (reads an address) |
+| Transform | **Union** (several texts into one), **Filter**, **Group** (holds what arrives, then sends it together; urgent alerts do not wait) |
+
+Three kinds of cable: *data trigger* starts a node and brings it data, *trigger* only starts it, *data* only brings data. A node starts once for each cable that reaches it; use a **Union** to wait for several.
+
+`Shift+A` or a right click adds a node, `Shift+D` duplicates, `X` deletes, `Ctrl+S` saves. On a phone, touch a node to set it.
+
+## Security
+
+**Whoever can edit a workflow can run your agents and actions with any text.** Treat access to Tisserin like access to these tools.
+
+- Without `TISSERIN_TOKEN`, Tisserin only answers to this computer.
+- Before opening it to a network, set `TISSERIN_TOKEN`, and put it behind HTTPS.
+- Give applications another token with `TISSERIN_WEBHOOK_TOKEN`. It goes in `Authorization: Bearer …`, or in `?token=…` for those that only take an address.
+- What a signal brings (the text of an issue, for example) is written by strangers. An agent that reads it can be tricked: give it only the rights it needs.
+- The **HTTP** node reads any address the server can reach, your private network included.
+
+## Without Docker
+
+You need Python 3.12+, Node.js 24 to build the editor, and PostgreSQL.
+
+```sh
+(cd web && npm ci && npm run build) && cp -r web/dist tisserin/static
+pip install .            # or '.[kafka]'
+export DATABASE_URL=postgresql://user:password@localhost/tisserin TISSERIN_AGENT_ECHO=cat
+tisserin
+```
+
+One process at a time per database.
+
+## Good to know
+
+- Times follow `TISSERIN_TIMEZONE`. After an outage, a missed time runs once.
+- A command interrupted by a restart is marked as failed, and is not run again: it may have done half of its work.
+- Signals are kept for 30 days, runs until you delete them. ▶ on a signal replays the last one received.
+- `/metrics` can be read by Prometheus, `/healthz` by your orchestrator.
+
+## License
+
+[Apache 2.0](LICENSE)

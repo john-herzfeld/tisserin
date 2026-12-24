@@ -1,0 +1,26 @@
+FROM node:24.24.0-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web ./
+RUN npm run build
+
+FROM python:3.14.8-slim AS base
+RUN useradd --create-home tisserin
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY tisserin tisserin
+ENV TISSERIN_HOST=0.0.0.0 PYTHONUNBUFFERED=1
+USER tisserin
+CMD ["python", "-m", "tisserin"]
+
+FROM base AS test
+USER root
+RUN pip install --no-cache-dir pytest==9.2.0
+COPY pyproject.toml .
+COPY tests tests
+CMD ["python", "-m", "pytest", "-p", "no:cacheprovider"]
+
+FROM base
+COPY --from=web /web/dist tisserin/static

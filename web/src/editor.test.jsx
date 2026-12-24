@@ -1,0 +1,485 @@
+// The editor in jsdom, with a fake server.
+import assert from "node:assert/strict"
+import { after, beforeEach, test } from "node:test"
+import { JSDOM } from "jsdom"
+
+const dom = new JSDOM("<!doctype html><div id=planner></div>", { url: "http://localhost:7474/", pretendToBeVisual: true })
+const { window } = dom
+for (const key of ["window", "document", "localStorage", "HTMLElement", "SVGElement", "Element", "Node", "MouseEvent", "KeyboardEvent",
+  "Event", "getComputedStyle", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame"])
+  Object.defineProperty(globalThis, key, { value: key === "window" ? window : typeof window[key] === "function" && !/^[A-Z]/.test(key)
+    ? window[key].bind(window) : window[key], configurable: true, writable: true })
+globalThis.addEventListener = window.addEventListener.bind(window)
+globalThis.removeEventListener = window.removeEventListener.bind(window)
+globalThis.confirm = () => true
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+globalThis.ResizeObserver = window.ResizeObserver = class {
+  constructor(callback) { this.callback = callback }
+  observe(target) { queueMicrotask(() => this.callback([{ target, contentRect: { width: 280, height: 150 } }], this)) }
+  unobserve() {}
+  disconnect() {}
+}
+globalThis.DOMMatrixReadOnly = window.DOMMatrixReadOnly = class { m22 = 1 }
+for (const [key, value] of [["offsetWidth", 280], ["offsetHeight", 150]])
+  Object.defineProperty(window.HTMLElement.prototype, key, { get: () => value })
+window.SVGElement.prototype.getBBox = () => ({ x: 0, y: 0, width: 0, height: 0 })
+document.elementFromPoint = () => null
+
+const touch = { matches: false, listeners: new Set(), addEventListener: (_, f) => touch.listeners.add(f), removeEventListener: (_, f) => touch.listeners.delete(f),
+  set(matches) { touch.matches = matches } }
+globalThis.matchMedia = () => touch
+const { act } = await import("react")
+const { createRoot } = await import("react-dom/client")
+const { settings } = await import("./settings.js")
+Object.assign(settings, { timezone: "Europe/Paris", alerts: true, logs: true, metrics: true, agents: [{ name: "Review <b>", slug: "a1" }],
+  signals: [{ name: "news.briefing", app: "news", label: "Briefing", fields: ["reader", "hour"] }],
+  actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours"] },
+    { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] }] })
+const { App } = await import("./app.jsx")
+const { cableKind, canConnect, fromFlow, signature, toFlow } = await import("./graph.js")
+
+const { buildMetric, parseMetric } = await import("./grafana.jsx")
+const { buildCron, morning, parseCron } = await import("./schedule.js")
+
+const GRAPH = {
+  nodes: [{ id: "c", type: "cron", value: "0 9 * * *" }, { id: "p", type: "prompt", value: "Hello" }, { id: "a", type: "agent", value: "a1" }],
+  edges: [{ source: "c", target: "p" }] }
+let server, calls, root
+
+const json = (status, body) => ({ ok: status < 400, status, type: "basic", json: async () => structuredClone(body) })
+globalThis.fetch = async (url, { method, body }) => {
+  const path = url.replace("/api/", "")
+  const data = body && JSON.parse(body)
+  calls.push([method, path, data])
+  if (server.refuse?.[method]) return server.refuse[method]
+  if (path === "workflows" && method === "GET")
+    return json(200, server.workflows.map(w => ({ ...w, next_at: null, last_status: null })))
+  if (path === "workflows") {
+    server.workflows.push({ id: 9, name: data.name, version: 1, enabled: false, triggers: [], graph: { nodes: [], edges: [] } })
+    return json(201, server.workflows.at(-1))
+  }
+  if (path === "grafana") return server.grafana
+  if (path === "logs") return json(200, ["web"])
+  if (path === "metrics") return json(200, [{ name: "tasks_finished_total", help: "Tasks that ended", counter: true }, { name: "node_load1", help: "", counter: false }])
+  if (path.startsWith("metrics/")) return json(200, path.endsWith("node_load1") ? { host: ["mars", "venus"] } : {})
+  if (path.startsWith("try")) return json(200, { text: "one line" })
+  if (path.startsWith("cron")) return json(200, "2026-12-25T08:00:00Z")
+  if (path.includes("/steps/")) return json(200, { input: "Go", output: "all good", error: "", url: "" })
+  if (path.endsWith("/runs")) return method === "POST" ? json(201, { id: "r" }) : json(200, server.runs)
+  const workflow = server.workflows.find(w => path === `workflows/${w.id}`)
+  if (!workflow) return json(404, { detail: "This workflow no longer exists." })
+  if (method === "PUT") Object.assign(workflow, data, { version: data.version + 1 })
+  if (method === "DELETE") { server.workflows = server.workflows.filter(w => w !== workflow); return { ...json(204), ok: true } }
+  return json(200, workflow)
+}
+
+const settle = () => act(() => new Promise(resolve => setTimeout(resolve, 60)))
+async function mount() {
+  root = createRoot(document.getElementById("planner"))
+  await act(async () => root.render(<App />))
+  await settle()
+}
+const all = selector => [...document.querySelectorAll(selector)]
+const button = text => all("button").find(b => b.textContent.trim() === text || b.getAttribute("aria-label") === text)
+const click = async element => { await act(async () => element.click()); await settle() }
+async function type(element, value) {
+  const prototype = Object.getPrototypeOf(element)
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(prototype, "value").set.call(element, value)
+    element.dispatchEvent(new window.Event("input", { bubbles: true }))
+  })
+}
+const rightClick = async (x = 300, y = 200) => {
+  await act(async () => document.querySelector(".react-flow__pane").dispatchEvent(
+    new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y })))
+  await settle()
+}
+async function addNode(family, label) {
+  await rightClick()
+  await click(document.querySelector(`[data-family=${family}]`))
+  await click(all("[data-submenu] button").find(b => b.textContent === label))
+}
+const press = async (key, options = {}) => {
+  await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options })))
+  await settle()
+}
+const saves = () => calls.filter(([method]) => method === "PUT").map(([, , body]) => body)
+
+// Otherwise the refresh of the runs keeps the process alive.
+after(async () => {
+  await act(async () => root.unmount())
+  window.close()
+})
+beforeEach(async () => {
+  if (root) await act(async () => root.unmount())
+  localStorage.clear()
+  calls = []
+  const rule = (name, folder, count) => ({ name, title: `Rule ${name}`, folder, count, help: "", firing: [], labels: ["host"] })
+  server = { runs: [], grafana: json(200, [rule("ram", "machines", 2), rule("cpu", "machines", 0), rule("échec", "jobs", 0)]), workflows: [
+    { id: 1, name: "News", version: 3, enabled: false, triggers: [], graph: GRAPH },
+    { id: 2, name: "Other", version: 1, enabled: true, triggers: [], graph: { nodes: [], edges: [] } }] }
+})
+
+test("what can be linked, and the kinds of cable", () => {
+  const nodes = ["signal", "alert", "cron", "prompt", "json", "http", "logs", "agent", "action", "union", "filter"].map(t => ({ id: t, type: t })).concat({ id: "b", type: "agent" })
+  const cable = text => {
+    const [from, to] = text.split(">"), [source, sourceHandle = null] = from.split(":"), [target, targetHandle = null] = to.split("@")
+    return { id: `${source}:${sourceHandle ?? ""}>${target}@${targetHandle ?? ""}`, source, sourceHandle, target, targetHandle }
+  }
+  const ok = (text, ...edges) => canConnect(cable(text), nodes, edges.map(cable))
+  for (const text of ["cron>prompt", "cron>agent", "agent>prompt", "agent>b", "signal>agent", "alert:firing>union@trigger", "agent>filter", "filter>b", "prompt>union@aggregate", "http>action", "action>agent", "alert:firing>logs", "logs>union@aggregate"])
+    assert.ok(ok(text), text)
+  for (const text of ["signal:s>agent", "alert:x>agent", "cron:s>agent", "alert>agent", "agent>alert", "agent>cron", "prompt>union", "prompt>agent@trigger", "agent>agent"])
+    assert.ok(!ok(text), text)
+  assert.ok(!ok("b>agent", "agent>b") && !ok("agent>b", "agent>b") && !ok("union>agent", "agent>union@aggregate"))
+  assert.ok(ok("alert:firing>agent", "alert:resolved>agent"), "two outputs to the same input")
+  const kind = (text, ...edges) => cableKind(cable(text), nodes, [text, ...edges].map(cable))
+  assert.equal(kind("cron>prompt"), "trigger")
+  assert.equal(kind("prompt>agent"), "data")
+  assert.equal(kind("prompt>agent", "cron>prompt"), "data-trigger")
+  assert.equal(kind("signal>agent"), "data-trigger")
+  assert.equal(kind("cron>union@trigger"), "data-trigger")
+  assert.equal(kind("agent>union@aggregate"), "data")
+})
+
+test("the graph, there and back", () => {
+  const flow = toFlow({ graph: GRAPH, layout: { p: { x: 5, y: 6, collapsed: true } } })
+  assert.deepEqual(flow.nodes.map(n => n.position), [{ x: 0, y: 0 }, { x: 5, y: 6 }, { x: 0, y: 280 }]) // the others are arranged
+  const saved = fromFlow(flow.nodes, flow.edges)
+  assert.deepEqual(saved.layout.p, { x: 5, y: 6, collapsed: true })
+  assert.deepEqual(Object.keys(saved.graph.nodes[1]), ["id", "type", "value", "params", "wait"])
+  assert.equal(signature("x", toFlow(saved)), signature("x", flow))
+})
+
+test("open, edit, save", async () => {
+  await mount()
+  await click(button("News"))
+  assert.equal(all("[data-node]").length, 3)
+  assert.ok(button("Save").disabled, "nothing to save when opened")
+  assert.ok(document.body.textContent.includes("Review <b>"))
+  await type(document.querySelector("textarea"), "Good evening")
+  assert.ok(document.querySelector("[title='Unsaved changes']"))
+  await click(button("Save"))
+  const [body] = saves()
+  assert.equal(body.version, 3)
+  assert.equal(body.graph.nodes[1].value, "Good evening")
+  assert.ok(button("Save").disabled)
+  await addNode("transform", "Union")
+  await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "s", ctrlKey: true, cancelable: true })))
+  await settle()
+  assert.equal(saves().length, 2)
+  assert.equal(saves()[1].version, 4)
+  assert.equal(saves()[1].graph.nodes.at(-1).type, "union")
+  assert.equal(saves()[1].graph.nodes.at(-1).wait, true)
+})
+
+test("link two nodes and remove one", async () => {
+  await mount()
+  await click(button("News"))
+  const handle = (id, kind) => document.querySelector(`[data-node=${id}] .react-flow__handle.${kind}`)
+  await click(handle("p", "source"))
+  document.elementFromPoint = () => handle("a", "target")
+  await click(handle("a", "target"))
+  document.elementFromPoint = () => null
+  await click(button("Save"))
+  assert.deepEqual(saves()[0].graph.edges, [
+    { source: "c", output: "", target: "p", input: "" }, { source: "p", output: "", target: "a", input: "" }])
+  await click(document.querySelector("[data-node=p] [aria-label='Delete this node']"))
+  await click(button("Save"))
+  assert.deepEqual(saves()[1].graph.edges, [])
+  assert.equal(saves()[1].graph.nodes.length, 2)
+})
+
+test("tabs keep their changes, and open again", async () => {
+  await mount()
+  await click(button("News"))
+  await type(document.querySelector("textarea"), "draft")
+  await click(button("All"))
+  await click(button("Other"))
+  assert.equal(all("[data-node]").length, 0)
+  await click(all("[role=tab]").find(t => t.textContent.startsWith("News")))
+  assert.equal(document.querySelector("textarea").value, "draft")
+  await act(async () => root.unmount())
+  server.workflows.splice(1, 1) // deleted meanwhile
+  await mount()
+  assert.deepEqual(all("[role=tab]").map(t => t.textContent), ["All", "News"])
+  assert.equal(document.querySelector("textarea").value, "Hello")
+  await click(button("Close News"))
+  assert.deepEqual(all("[role=tab]").map(t => t.textContent), ["All"])
+})
+
+test("refused: the error is on the node, the workflow stays off", async () => {
+  await mount()
+  await click(button("News"))
+  server.refuse = { PUT: json(422, { detail: { message: "No.", errors: [{ node: "a", text: "Nothing starts it." }] } }) }
+  await click(document.querySelector(".toggle"))
+  assert.ok(saves()[0].enabled)
+  assert.ok(document.querySelector("[data-node=a]").textContent.includes("Nothing starts it."))
+  assert.ok(!document.querySelector(".toggle").checked)
+})
+
+test("a conflict or an ended session loses nothing", async () => {
+  await mount()
+  await click(button("News"))
+  await type(document.querySelector("textarea"), "to keep")
+  server.refuse = { PUT: json(409, { detail: { message: "Saved elsewhere.", errors: [] } }) }
+  await click(button("Save"))
+  assert.ok(button("Reload"))
+  server.refuse = { PUT: json(401, { detail: { message: "Sign in.", errors: [] } }) }
+  await click(button("Save"))
+  assert.ok(document.body.textContent.includes("Sign in."))
+  assert.equal(document.querySelector("textarea").value, "to keep")
+})
+
+test("create, run, follow, delete", async () => {
+  await mount()
+  await click(button("New workflow"))
+  await addNode("data", "Prompt")
+  await type(document.querySelector("textarea"), "Go")
+  const id = document.querySelector("[data-node]").dataset.node
+  server.runs = [{ id: "r", source: id, status: "running", created_at: "2026-12-24T10:00:00Z", steps: [
+    { key: id, node_id: id, type: "agent", status: "sent", value: "a1", error: "", url: "https://tool/1" }] }]
+  await click(button("Run"))
+  const [put, post] = calls.filter(([method, path]) => method === "PUT" || method === "POST" && path.endsWith("/runs"))
+  assert.equal(put[2].graph.nodes[0].value, "Go") // saved before it leaves
+  assert.deepEqual(post, ["POST", "workflows/9/runs", { node: id, output: "" }])
+  assert.ok(document.querySelector("a[href='https://tool/1']"))
+  await click(all("button.link").find(b => b.textContent === "Review <b>"))
+  assert.equal(document.querySelector("[role=dialog] [aria-label=Answer]").textContent, "all good")
+  await click(button("Close"))
+  assert.ok(!document.querySelector("[role=dialog]"))
+  assert.ok(button("Cancel"))
+  await click(button("Delete"))
+  assert.equal(server.workflows.length, 2)
+  assert.ok(button("New workflow"))
+})
+
+const choose = async (element, value) => {
+  await act(async () => { element.value = value; element.dispatchEvent(new window.Event("change", { bubbles: true })) })
+  await settle()
+}
+
+const results = () => all("[role=option]").map(o => o.textContent)
+const pick = text => click(all("[role=option]").find(o => o.textContent.includes(text)))
+const titles = () => all(".node-header .truncate").map(t => t.textContent)
+
+test("app: choose a signal, filter it with a node, replay it", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("app", "News")
+  assert.deepEqual([titles(), results()], [["News"], ["Briefing"]])
+  await pick("Briefing")
+  assert.deepEqual(titles(), ["Briefing"])
+  assert.ok(!document.querySelector("[role=option]"))
+  await addNode("transform", "Filter")
+  await choose(document.querySelector("[aria-label=Field]"), "reader")
+  await type(document.querySelector("[aria-label='Expected value']"), "export")
+  await click(button("Save"))
+  const nodes = saves()[0].graph.nodes
+  assert.deepEqual(nodes.map(n => [n.type, n.value, n.params]), [["signal", "news.briefing", {}], ["filter", "export", { field: "reader" }]])
+  assert.ok(button("Save").disabled)
+  await click(button("Run"))
+  assert.deepEqual(calls.findLast(([method]) => method === "POST")[2], { node: nodes[0].id, output: "" })
+})
+
+test("menu: families, search with the keyboard, closing", async () => {
+  await mount()
+  await click(button("Other"))
+  await press("A", { shiftKey: true })
+  assert.deepEqual(all("[data-family]").map(b => b.dataset.family), ["app", "time", "actionable", "monitoring", "data", "transform"])
+  await click(document.querySelector("[data-family=actionable]"))
+  assert.deepEqual(all("[data-submenu] button").map(b => b.textContent), ["Agent", "News"])
+  const search = document.querySelector("[aria-label='Search for a node']")
+  await type(search, "agént")
+  await act(async () => search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+  await settle()
+  assert.ok(!document.querySelector("[role=menu]"))
+  await pick("Review")
+  assert.deepEqual(titles(), ["Review <b>"])
+  await rightClick()
+  await act(async () => document.querySelector("[aria-label='Search for a node']").dispatchEvent(
+    new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })))
+  assert.ok(!document.querySelector("[role=menu]"))
+})
+
+test("action: the app is chosen in the menu, the action in the node", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("actionable", "News")
+  assert.deepEqual(results(), ["Recent items"])
+  await pick("Recent items")
+  await type(document.querySelector("[aria-label=days]"), "3")
+  await click(button("Save"))
+  const [node] = saves()[0].graph.nodes
+  assert.deepEqual([node.type, node.value, node.params], ["action", "news.recent-items", { days: "3" }])
+})
+
+test("union: waiting is a box, checked at first; collapsing keeps the sockets", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("transform", "Union")
+  const box = document.querySelector(".planner-node [type=checkbox]")
+  assert.ok(box.checked)
+  await click(box)
+  await click(button("Collapse this node"))
+  assert.ok(!document.querySelector(".planner-node [type=checkbox]"))
+  assert.deepEqual(all(".react-flow__handle.target").map(h => h.dataset.handleid), ["trigger", "aggregate"])
+  await click(button("Save"))
+  const [node] = saves()[0].graph.nodes
+  assert.deepEqual([node.wait, saves()[0].layout[node.id].collapsed], [false, true])
+})
+
+test("duplicate the selection", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("data", "JSON")
+  await press("D", { shiftKey: true })
+  assert.equal(all("[data-node]").length, 2)
+})
+
+test("cron: usual rhythms need no expression, others stay as they are", async () => {
+  for (const expression of ["*/15 * * * *", "30 * * * *", "0 */6 * * *", "0 9 * * *", "0 11 */2 * *", "5 8 * * 1,2,3,4,5", "0 9 1 * *"])
+    assert.equal(buildCron(parseCron(expression)), expression)
+  assert.deepEqual(parseCron("0 6 1/7 * *"), { mode: "days", step: 7, minute: 0, hour: 6 })
+  assert.deepEqual(parseCron("0 9 * * 5-7").days, [0, 5, 6])
+  for (const expression of ["", "0 9,12 * * *", "0 9 1 1 *", "0 9 1 * 1", "61 9 * * *", "*/7 * * * *", "0 9 * * lun"])
+    assert.equal(parseCron(expression).mode, "custom", expression)
+  assert.match(morning({ weekday: 1 }), /^\d{4}-\d\d-\d\dT09:00$/)
+  assert.equal(new Date(morning({ weekday: 1 })).getDay(), 1)
+
+  await mount()
+  await click(button("Other"))
+  await addNode("time", "Cron")
+  const value = async () => { await click(button("Save")); return saves().at(-1).graph.nodes[0].value }
+  assert.equal(await value(), "0 9 * * *")
+  await choose(document.querySelector("[aria-label=Rhythm]"), "week")
+  await click(button("Wednesday"))
+  await choose(document.querySelector("[aria-label=Hour]"), "7")
+  await choose(document.querySelector("[aria-label=Minute]"), "30")
+  assert.equal(await value(), "30 7 * * 1,2,4,5")
+  await choose(document.querySelector("[aria-label=Rhythm]"), "custom")
+  await type(document.querySelector("[aria-label='Cron expression']"), "0 9,12 * * *")
+  assert.equal(await value(), "0 9,12 * * *")
+})
+
+test("date: day, time and shortcuts", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("time", "Date")
+  await type(document.querySelector("[aria-label=Day]"), "2027-03-04")
+  await choose(document.querySelector("[aria-label=Hour]"), "18")
+  await click(button("Save"))
+  assert.equal(saves()[0].graph.nodes[0].value, "2027-03-04T18:00")
+  await click(button("Monday"))
+  await click(button("Save"))
+  assert.equal(saves()[1].graph.nodes[0].value, morning({ weekday: 1 }))
+})
+
+test("a text opens in a window, and stays the same on both sides", async () => {
+  await mount()
+  await click(button("News"))
+  await click(button("Enlarge"))
+  await type(document.querySelector("[aria-label='Prompt, enlarged']"), "Longer")
+  await click(button("Done"))
+  assert.equal(document.querySelector("textarea").value, "Longer")
+})
+
+test("alert: the node becomes the one that is found", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("monitoring", "Alert")
+  assert.deepEqual(all(".react-flow__handle.source").map(h => h.dataset.handleid), ["firing", "resolved"])
+  const search = () => document.querySelector("[aria-label='Search for an alert']")
+  assert.deepEqual(results(), ["Rule ram2", "Rule cpu", "Rule échec", "All: machines2", "All: jobs"], "firing first")
+  await type(search(), "ecHec")
+  assert.deepEqual(results(), ["Rule échec"])
+  await act(async () => search().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+  assert.ok(!search() && document.querySelector("[data-node]").textContent.includes("OK"))
+  assert.deepEqual(titles(), ["Rule échec"])
+  await click(button("Change"))
+  await pick("All: machines")
+  assert.ok(document.querySelector("[data-node]").textContent.includes("2 firing"))
+  await addNode("transform", "Group")
+  await choose(document.querySelector("[aria-label=Delay]"), "360")
+  await addNode("monitoring", "Silence")
+  await type(document.querySelector("[aria-label=hours]"), "48")
+  await click(button("Run"))
+  assert.deepEqual(saves()[0].graph.nodes.map(n => [n.type, n.value, n.params]),
+    [["alert", "folder:machines", {}], ["group", "360", {}], ["action", "grafana.silence", { hours: "48" }]])
+  assert.equal(calls.findLast(([method]) => method === "POST")[2].output, "firing")
+})
+
+test("logs: a source, a text, a period", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("monitoring", "Logs")
+  await pick("web")
+  assert.deepEqual(titles(), ["Logs: web"])
+  await type(document.querySelector("[aria-label='Text to find']"), 'says "no"')
+  await choose(document.querySelector("[aria-label=Period]"), "360")
+  await click(button("Test"))
+  assert.equal(document.querySelector("[aria-label='Result']").textContent, "one line")
+  await click(button("Save"))
+  const [node] = saves()[0].graph.nodes
+  assert.deepEqual([node.value, node.params], ['{container="web"} |= "says \\"no\\""', { minutes: "360" }])
+  assert.equal(document.querySelector("[aria-label='Text to find']").value, 'says "no"')
+})
+
+test("metric: search among those that exist, filter, choose a period", async () => {
+  for (const query of ["up", 'up{host="ma\\"rx"}', 'up{host="{{host}}"}', "sum without (instance) (increase(a_total[24h]))", 'sum without (instance) (increase(a_total{b="c"}[1h]))'])
+    assert.equal(buildMetric(parseMetric(query)), query)
+  for (const query of ["", "up == 0", "sum(up)", "a_total[1h]", 'up{a="b",c="d"}']) assert.equal(parseMetric(query), null, query)
+  await mount()
+  await click(button("Other"))
+  await addNode("monitoring", "Alert")
+  await pick("Rule ram")
+  await addNode("monitoring", "Metric")
+  const search = () => document.querySelector("[aria-label='Search for a metric']")
+  await type(search(), "ended") // the description counts too
+  assert.deepEqual(results(), ["Tasks finished"])
+  await pick("Tasks finished")
+  assert.deepEqual(titles(), ["Rule ram", "Tasks finished"])
+  await choose(document.querySelector("[aria-label=Period]"), "24h")
+  const value = async () => { await click(button("Save")); return saves().at(-1).graph.nodes[1].value }
+  assert.equal(await value(), "sum without (instance) (increase(tasks_finished_total[24h]))")
+  await click(all("button").filter(b => b.textContent === "Change").at(-1))
+  await pick("Node load1")
+  assert.ok(!document.querySelector("[aria-label=Period]"))
+  await choose(document.querySelector("[aria-label=Filter]"), '["host","{{host}}"]')
+  assert.equal(await value(), 'node_load1{host="{{host}}"}')
+})
+
+test("Grafana down: the editor still works and keeps the choices", async () => {
+  server.grafana = json(502, { detail: { message: "Grafana does not answer." } })
+  server.workflows[1].graph = { nodes: [{ id: "g", type: "alert", value: "ram" }, { id: "l", type: "logs", value: '{a="b"} | json' }], edges: [] }
+  await mount()
+  await click(button("Other"))
+  assert.ok(document.querySelector("[data-node=g]").textContent.includes("Grafana does not answer."))
+  assert.deepEqual(titles(), ["ram", "Logs"])
+  assert.equal(document.querySelector("[aria-label='LogQL query']").value, '{a="b"} | json')
+  assert.ok(button("Save").disabled)
+})
+
+test("with a finger: a node is set in a sheet, and only moves when selected", async () => {
+  touch.set(true)
+  await mount()
+  await click(button("News"))
+  assert.ok(!document.querySelector("textarea") && !button("Delete this node"))
+  assert.equal(all(".react-flow__node.draggable").length, 0)
+  await click(document.querySelector("[data-node=p] .node-header"))
+  assert.deepEqual(all(".react-flow__node.draggable").map(n => n.dataset.id), ["p"])
+  await type(document.querySelector(".sheet textarea"), "Good evening")
+  await click(button("Close"))
+  assert.ok(!document.querySelector(".sheet"))
+  await click(button("Save"))
+  assert.equal(saves()[0].graph.nodes[1].value, "Good evening")
+  touch.set(false)
+})
+
+test("nodes that cannot work here are not offered", async () => {
+  const { catalog } = await import("./graph.js")
+  Object.assign(settings, { alerts: false, logs: false, metrics: false })
+  const families = Object.fromEntries(catalog({ signals: [], actions: [] }))
+  assert.deepEqual([families.monitoring, families.app, families.actionable.map(i => i.type)], [[], [], ["agent"]])
+  Object.assign(settings, { alerts: true, logs: true, metrics: true })
+})

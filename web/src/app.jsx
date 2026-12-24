@@ -1,0 +1,417 @@
+import { Background, BackgroundVariant, Controls, ReactFlow, SelectionMode } from "@xyflow/react"
+import "@xyflow/react/dist/style.css"
+import "./editor.css"
+import { createPortal } from "react-dom"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { api, when } from "./api.js"
+import { cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, link, signature, toFlow, TYPES, variables } from "./graph.js"
+import { AddMenu } from "./menu.jsx"
+import { Editor, NodeSheet, nodeTypes, STEPS } from "./nodes.jsx"
+import { settings, t } from "./settings.js"
+import { Sheet, useTouch } from "./touch.jsx"
+
+const RUNS = { running: [t("Running"), "badge-info"], done: [t("Done"), "badge-success"],
+  failed: [t("Failed"), "badge-error"], cancelled: [t("Cancelled"), "badge-warning"] }
+const STORE = "tisserin"
+const isTyping = target => target instanceof Element && target.closest("input, textarea, select")
+// Not randomUUID, which browsers only offer over https or on localhost.
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(4)), byte => byte.toString(16).padStart(2, "0")).join("")
+const { agents, signals, actions } = settings
+
+const Badge = ({ of: [label, color] }) => <span className={`badge badge-sm ${color}`}>{label}</span>
+
+function openTab(workflow) {
+  return { id: workflow.id, name: workflow.name, ...toFlow(workflow), errors: [], notice: null, ...savedState(workflow) }
+}
+// What the server knows of the workflow, apart from what is on the screen.
+function savedState(workflow) {
+  return { version: workflow.version, enabled: workflow.enabled, triggers: workflow.triggers,
+    saved: signature(workflow.name, toFlow(workflow)) }
+}
+const isDirty = tab => signature(tab.name, tab) !== tab.saved
+
+function remembered() {
+  try {
+    const { open, active } = JSON.parse(localStorage.getItem(STORE))
+    return { open: open.filter(Number.isInteger), active }
+  } catch {
+    return { open: [], active: null }
+  }
+}
+
+function List({ workflows, open, create }) {
+  return (
+    <div className="card bg-base-100 shadow-sm"><div className="card-body">
+      <div className="flex items-center justify-between">
+        <h1 className="card-title">Workflows</h1>
+        <button className="btn btn-primary btn-sm" onClick={create}>{t("New workflow")}</button>
+      </div>
+      {!workflows ? <p>{t("Loading…")}</p> : !workflows.length ? <p>{t("No workflow")}</p> :
+        <div className="overflow-x-auto"><table className="table">
+          <thead><tr><th>{t("Name")}</th><th>{t("Status")}</th><th className="max-sm:hidden">{t("Next")}</th><th>{t("Last")}</th></tr></thead>
+          <tbody>{workflows.map(w => <tr key={w.id}>
+            <td><button className="link font-medium" onClick={() => open(w.id)}>{w.name}</button></td>
+            <td><Badge of={w.enabled ? [t("On"), "badge-success"] : [t("Off"), "badge-ghost"]} /></td>
+            <td className="max-sm:hidden">{when(w.next_at)}</td>
+            <td>{w.last_status ? <Badge of={RUNS[w.last_status]} /> : "—"}</td>
+          </tr>)}</tbody>
+        </table></div>}
+    </div></div>
+  )
+}
+
+/** What a step answered. */
+function Step({ run, step, name, close }) {
+  const [found, setFound] = useState(null)
+  useEffect(() => {
+    let current = true
+    api(`runs/${run}/steps/${encodeURIComponent(step.key)}`).catch(error => ({ error: error.message })).then(answer => current && setFound(answer))
+    return () => { current = false }
+  }, [run, step.key, step.status])
+  return createPortal(
+    <div className="modal modal-open" role="dialog" aria-label={name} onKeyDown={event => event.key === "Escape" && close()}>
+      <div className="modal-box max-w-4xl flex flex-col gap-3">
+        <h2 className="font-semibold">{name} <Badge of={STEPS[step.status]} /></h2>
+        {!found ? <p>{t("Loading…")}</p> : <>
+          {found.error && <p className="text-error whitespace-pre-wrap break-words">{found.error}</p>}
+          {found.output && <pre className="step-text" aria-label={t("Answer")}>{found.output}</pre>}
+          {found.input && <details><summary className="cursor-pointer">{t("Input")}</summary><pre className="step-text">{found.input}</pre></details>}
+        </>}
+        <div className="flex justify-end gap-2">
+          {step.url && <a className="btn btn-sm" href={step.url} target="_blank" rel="noreferrer">{t("Open")}</a>}
+          <button autoFocus className="btn btn-primary btn-sm" onClick={close}>{t("Close")}</button>
+        </div>
+      </div>
+      <div className="modal-backdrop" onClick={close} />
+    </div>, document.body)
+}
+
+function Runs({ runs, cancel }) {
+  const [shown, setShown] = useState(null) // { run, key }
+  const step = shown && runs.find(r => r.id === shown.run)?.steps.find(s => s.key === shown.key)
+  const name = ({ type, value }) => type === "agent" ? agents.find(a => a.slug === value)?.name ?? value
+    : type === "action" ? actions.find(a => a.name === value)?.label ?? value : `${TYPES[type].label} ${value}`
+  return (
+    <div className="card bg-base-100 shadow-sm"><div className="card-body">
+      <h2 className="card-title">{t("Runs")}</h2>
+      {!runs.length ? <p>{t("None")}</p> :
+        <div className="overflow-x-auto"><table className="table table-sm">
+          <thead><tr><th>{t("Started")}</th><th>{t("Status")}</th><th>{t("Steps")}</th><th></th></tr></thead>
+          <tbody>{runs.map(run => <tr key={run.id}>
+            <td className="whitespace-nowrap">{when(run.created_at)}</td>
+            <td><Badge of={RUNS[run.status]} /></td>
+            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group"].includes(s.type)).map(s => <span key={s.key} title={s.error}>
+              <button className="link" onClick={() => setShown({ run: run.id, key: s.key })}>{name(s)}</button>
+              {" "}<Badge of={STEPS[s.status]} /></span>)}</div></td>
+            <td>{run.status === "running" && <button className="btn btn-xs" onClick={() => cancel(run.id)}>{t("Cancel")}</button>}</td>
+          </tr>)}</tbody>
+        </table></div>}
+      {step && <Step run={shown.run} step={step} name={name(step)} close={() => setShown(null)} />}
+    </div></div>
+  )
+}
+
+export function App() {
+  const [tabs, setTabs] = useState([])
+  const [active, setActive] = useState(null) // null: the list
+  const [workflows, setWorkflows] = useState(null)
+  const [runs, setRuns] = useState([])
+  const [monitoring, setMonitoring] = useState({ rules: [], sources: [], error: "", logsError: "" })
+  const [menu, setMenu] = useState(null) // { x, y, from }: where, and the socket of a cable dropped on nothing
+  const [failure, setFailure] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [more, setMore] = useState(false) // with a finger: the sheet of the runs
+  const touch = useTouch()
+  const [ready, setReady] = useState(false)
+  const views = useRef({}) // the view of each tab
+  const flow = useRef(null)
+  const canvas = useRef(null)
+  const pointer = useRef(null) // last position of the mouse over the graph
+  const tab = tabs.find(t => t.id === active)
+
+  const patch = useCallback((id, change) => setTabs(all => all.map(t =>
+    t.id === id ? { ...t, ...(typeof change === "function" ? change(t) : change) } : t)), [])
+  const attempt = useCallback(async action => {
+    try {
+      setFailure("")
+      return await action()
+    } catch (error) {
+      setFailure(error.message)
+    }
+  }, [])
+
+  const refreshList = useCallback(() => attempt(async () => setWorkflows(await api("workflows"))), [attempt])
+  const open = useCallback(id => attempt(async () => {
+    if (!tabs.some(t => t.id === id)) {
+      const workflow = await api(`workflows/${id}`)
+      setTabs(all => all.some(t => t.id === id) ? all : [...all, openTab(workflow)])
+    }
+    setActive(id)
+  }), [attempt, tabs])
+
+  // Opens the tabs of the last visit again.
+  useEffect(() => {
+    (async () => {
+      const before = remembered()
+      const found = await Promise.all(before.open.map(id => api(`workflows/${id}`).catch(() => null)))
+      const reopened = found.filter(Boolean).map(openTab)
+      setTabs(reopened)
+      if (reopened.some(t => t.id === before.active)) setActive(before.active)
+      setReady(true)
+    })()
+  }, [])
+  const openIds = tabs.map(t => t.id).join()
+  useEffect(() => {
+    if (ready) localStorage.setItem(STORE, JSON.stringify({ open: tabs.map(t => t.id), active }))
+  }, [ready, openIds, active])
+  useEffect(() => { if (active === null) refreshList() }, [active, refreshList])
+
+  // Grafana or Loki being down does not keep anyone from editing.
+  useEffect(() => {
+    const read = (path, name, error) => settings[name === "rules" ? "alerts" : "logs"] && api(path).then(
+      found => setMonitoring(old => ({ ...old, [name]: found, [error]: "" })), problem => setMonitoring(old => ({ ...old, [error]: problem.message })))
+    read("grafana", "rules", "error")
+    read("logs", "sources", "logsError")
+  }, [active])
+
+  // The runs of the tab shown, every 5 s.
+  const loadRuns = useCallback(async id => {
+    const latest = await api(`workflows/${id}/runs`).catch(() => null)
+    if (latest) setRuns(current => current.workflow === id ? Object.assign(latest, { workflow: id }) : current)
+  }, [])
+  useEffect(() => {
+    setRuns(Object.assign([], { workflow: active }))
+    if (active === null) return
+    loadRuns(active)
+    const timer = setInterval(() => document.hidden || loadRuns(active), 5000)
+    return () => clearInterval(timer)
+  }, [active, loadRuns])
+
+  const anyDirty = tabs.some(isDirty)
+  useEffect(() => {
+    if (!anyDirty) return
+    const warn = event => event.preventDefault()
+    addEventListener("beforeunload", warn)
+    return () => removeEventListener("beforeunload", warn)
+  }, [anyDirty])
+
+  /** Saves what is on the screen; true when it is done. Editing can go on meanwhile. */
+  const save = useCallback(async (target, enabled = target.enabled) => {
+    setBusy(true)
+    try {
+      const workflow = await api(`workflows/${target.id}`, "PUT", {
+        name: target.name.trim(), version: target.version, enabled, ...fromFlow(target.nodes, target.edges) })
+      patch(target.id, current => ({ ...savedState(workflow), errors: [], notice: null,
+        ...(current.name === target.name && { name: workflow.name }) }))
+      return true
+    } catch (error) {
+      patch(target.id, { errors: error.errors, notice: { text: error.message, conflict: error.status === 409 } })
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }, [patch])
+
+  const create = () => attempt(async () => {
+    const workflow = await api("workflows", "POST", { name: t("New workflow") })
+    setTabs(all => [...all, openTab(workflow)])
+    setActive(workflow.id)
+  })
+  const close = target => {
+    if (isDirty(target) && !confirm(t("Close “{name}” without saving?", { name: target.name }))) return
+    setTabs(all => all.filter(t => t.id !== target.id))
+    delete views.current[target.id]
+    if (active === target.id) setActive(null)
+  }
+  const destroy = target => confirm(t("Delete “{name}”?", { name: target.name })) && attempt(async () => {
+    await api(`workflows/${target.id}`, "DELETE")
+    setTabs(all => all.filter(t => t.id !== target.id))
+    setActive(null)
+  })
+  const reload = target => attempt(async () => {
+    const workflow = await api(`workflows/${target.id}`)
+    patch(target.id, openTab(workflow))
+  })
+  const cancel = id => attempt(async () => {
+    await api(`runs/${id}/cancel`, "POST")
+    await loadRuns(active)
+  })
+  const launch = async (node, output = "") => {
+    if (isDirty(tab) && !await save(tab)) return
+    try {
+      await api(`workflows/${tab.id}/runs`, "POST", { node, output })
+      patch(tab.id, { errors: [], notice: null })
+      await loadRuns(tab.id)
+    } catch (error) {
+      patch(tab.id, { errors: error.errors, notice: { text: error.message } })
+    }
+  }
+  const openMenu = (x, y, from = null) => setMenu({ x, y, from })
+  const families = useMemo(() => catalog({ signals, actions }), [])
+  // A cable dropped on nothing only offers what it can link.
+  const offered = menu?.from ? families.map(([family, items]) => [family, items.filter(({ type }) =>
+    menu.from.type === "target" || Object.keys(TYPES[type].inputs).length)]) : families
+  const add = item => {
+    const { x, y, from } = menu
+    setMenu(null)
+    // With a finger, the node goes after the others, and the view follows: the sheet opens over the bottom of the graph.
+    const last = touch && !from && tab.nodes.reduce((a, b) => a && a.position.x >= b.position.x ? a : b, null)
+    const position = last ? { x: last.position.x + 340, y: last.position.y } : flow.current?.screenToFlowPosition({ x, y }) ?? { x: 0, y: 0 }
+    if (touch) flow.current?.setCenter(position.x + 144, position.y + 220, { zoom: 0.8, duration: 200 })
+    patch(tab.id, t => {
+      const node = { id: newId(), type: item.type, data: { value: item.value, params: {}, wait: true, collapsed: false }, selected: true, position }
+      const nodes = [...t.nodes.map(n => ({ ...n, selected: false })), node]
+      const cable = from && cableTo(from, node, item, nodes, t.edges)
+      return { nodes, edges: cable && canConnect(cable, nodes, t.edges) ? [...t.edges, cable] : t.edges }
+    })
+  }
+  const duplicate = useCallback(id => patch(id, t => {
+    const copies = new Map(t.nodes.filter(n => n.selected).map(n => [n.id, newId()]))
+    if (!copies.size) return {}
+    return {
+      nodes: [...t.nodes.map(n => ({ ...n, selected: false })), ...t.nodes.filter(n => copies.has(n.id)).map(n => ({
+        id: copies.get(n.id), type: n.type, data: structuredClone(n.data), selected: true, position: { x: n.position.x + 40, y: n.position.y + 40 } }))],
+      edges: [...t.edges, ...t.edges.filter(e => copies.has(e.source) && copies.has(e.target)).map(e =>
+        link({ ...e, source: copies.get(e.source), target: copies.get(e.target) }))] }
+  }), [patch])
+
+  useEffect(() => {
+    const onKey = event => {
+      const key = event.key.toLowerCase()
+      if ((event.ctrlKey || event.metaKey) && key === "s") {
+        event.preventDefault()
+        if (tab && !busy && tab.name.trim() && isDirty(tab)) save(tab)
+      }
+      if (!tab || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return
+      if (key === "a") {
+        event.preventDefault()
+        const box = canvas.current.getBoundingClientRect()
+        const { x, y } = pointer.current ?? { x: box.x + box.width / 2, y: box.y + box.height / 3 }
+        openMenu(x, y)
+      } else if (key === "d") {
+        event.preventDefault()
+        duplicate(tab.id)
+      }
+    }
+    addEventListener("keydown", onKey)
+    return () => removeEventListener("keydown", onKey)
+  }, [tab, busy, save, duplicate])
+  useEffect(() => { setMenu(null); setMore(false) }, [active])
+
+  const cables = useMemo(() => tab?.edges.map(e => ({
+    ...e, className: `cable-${cableKind(e, tab.nodes, tab.edges)}`, reconnectable: "target" })), [tab?.edges, tab?.nodes])
+
+  // An empty graph has nothing to fit: without a first view, the first node added would jump to the center.
+  if (tab && !tab.nodes.length) views.current[tab.id] ??= { x: 0, y: 0, zoom: 1 }
+  const editor = useMemo(() => tab && {
+    agents, signals, actions, monitoring, busy, launch,
+    known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value })), signals, monitoring.rules), errors: tab.errors,
+    steps: Object.fromEntries((runs[0]?.steps ?? []).map(s => [s.node_id, s])),
+    inputs: new Set(tab.edges.map(e => e.target)),
+    setValue: (id, value) => patch(tab.id, t => ({
+      // Another action does not have the same settings.
+      nodes: t.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, value, params: n.type === "action" ? {} : n.data.params } } : n),
+      errors: t.errors.filter(e => e.node !== id) })),
+    setData: (id, change) => patch(tab.id, t => ({ nodes: t.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, ...change } } : n) })),
+    remove: id => patch(tab.id, t => ({
+      nodes: t.nodes.filter(n => n.id !== id), edges: t.edges.filter(e => e.source !== id && e.target !== id) })),
+  }, [tab, runs, busy, monitoring])
+
+  const unselect = () => patch(tab.id, t => ({ nodes: t.nodes.map(n => ({ ...n, selected: false })), edges: t.edges.map(e => ({ ...e, selected: false })) }))
+  const openAdd = () => {
+    const box = canvas.current.getBoundingClientRect()
+    openMenu(box.x + box.width / 3, box.y + 40)
+  }
+  // With a finger, a node is selected before it moves: elsewhere, the finger drags the view.
+  const shown = useMemo(() => touch ? tab?.nodes.map(n => ({ ...n, draggable: n.selected ?? false })) : tab?.nodes, [touch, tab?.nodes])
+  const chosen = touch && tab ? tab.nodes.filter(n => n.selected) : []
+  const cut = touch && tab && !chosen.length ? tab.edges.find(e => e.selected) : null
+  const start = touch && tab?.nodes.length ? [tab.nodes.reduce((a, b) => b.position.x < a.position.x ? b : a)] : undefined
+  const general = tab?.errors.filter(e => !e.node) ?? []
+  const next = tab?.triggers.map(t => t.next_at).filter(Boolean).sort((a, b) => new Date(a) - new Date(b))[0]
+  return (
+    <div className={touch && tab ? "planner-full" : "space-y-4"}>
+      {!(touch && tab) && <div role="tablist" className="tabs tabs-box overflow-x-auto flex-nowrap">
+        <button role="tab" className={`tab ${tab ? "" : "tab-active"}`} aria-selected={!tab} onClick={() => setActive(null)}>{t("All")}</button>
+        {tabs.map(one => <div key={one.id} className={`tab gap-2 flex-nowrap whitespace-nowrap ${one.id === active ? "tab-active" : ""}`}>
+          <button role="tab" aria-selected={one.id === active} onClick={() => setActive(one.id)}>
+            {one.name || t("Unnamed")}{isDirty(one) && <span title={t("Unsaved changes")}> •</span>}</button>
+          <button className="btn btn-ghost btn-xs btn-circle" aria-label={t("Close {name}", { name: one.name })} onClick={() => close(one)}>✕</button>
+        </div>)}
+        <button className="tab" aria-label={t("Create a workflow")} title={t("New workflow")} onClick={create}>+</button>
+      </div>}
+      {failure && <div role="alert" className="alert alert-error">{failure}</div>}
+      {!tab ? <List workflows={workflows} open={open} create={create} /> : <>
+        <div className={touch ? "flex items-center gap-1.5" : "flex flex-wrap items-center gap-2"}>
+          {touch && <button className="btn btn-ghost btn-square" aria-label={t("Back")} onClick={() => setActive(null)}>‹</button>}
+          <input className={touch ? "input flex-1 min-w-0" : "input input-sm w-64"} aria-label={t("Name of the workflow")} maxLength="80" value={tab.name}
+            onChange={event => patch(tab.id, { name: event.target.value })} />
+          {touch ? <button className="btn btn-square" aria-label={t("Add")} onClick={openAdd}>+</button>
+            : <><button className="btn btn-sm" title={t("Shift+A")} onClick={openAdd}>{t("Add")}</button><span className="flex-1" /></>}
+          {next && !touch && <span className="text-sm opacity-70">{t("Next: {time}", { time: when(next) })}</span>}
+          <label className="label">
+            <input type="checkbox" className="toggle toggle-success toggle-sm" checked={tab.enabled} disabled={busy || !tab.name.trim()}
+              aria-label={t("On")} onChange={() => save(tab, !tab.enabled)} />{!touch && t("On")}</label>
+          <button className={`btn btn-primary ${touch ? "btn-square" : "btn-sm"}`} aria-label={t("Save")} disabled={busy || !tab.name.trim() || !isDirty(tab)} onClick={() => save(tab)}>{touch ? "✓" : t("Save")}</button>
+          {touch ? <button className="btn btn-ghost btn-square" aria-label={t("More")} onClick={() => { unselect(); setMore(true) }}>⋮</button>
+            : <button className="btn btn-sm btn-ghost" onClick={() => destroy(tab)}>{t("Delete")}</button>}
+        </div>
+        {tab.notice && <div role="alert" className="alert alert-warning">
+          <span>{tab.notice.text} {general.map(e => e.text).join(" ")}</span>
+          {tab.notice.conflict && <button className="btn btn-sm" onClick={() => reload(tab)}>{t("Reload")}</button>}
+        </div>}
+        <div ref={canvas} className={touch ? "flex-1 min-h-0" : "h-[70vh] rounded-box border border-base-300 overflow-hidden"}
+          onPointerMove={event => { pointer.current = { x: event.clientX, y: event.clientY } }}
+          onPointerLeave={() => { pointer.current = null }}
+          onContextMenu={event => {
+            if (isTyping(event.target)) return // the browser's menu is used to paste
+            event.preventDefault()
+            if (!touch) openMenu(event.clientX, event.clientY) // a long press is not a right click
+          }}>
+          <Editor.Provider value={editor}>
+            <ReactFlow key={tab.id} nodes={shown} edges={cables} nodeTypes={nodeTypes}
+              onInit={instance => { flow.current = instance }}
+              onNodesChange={changes => patch(tab.id, t => ({ nodes: changes.applyTo(t.nodes) }))}
+              onEdgesChange={changes => patch(tab.id, t => ({ edges: changes.applyTo(t.edges) }))}
+              isValidConnection={edge => canConnect(edge, tab.nodes, tab.edges)}
+              onConnect={edge => patch(tab.id, t => canConnect(edge, t.nodes, t.edges) ? { edges: [...t.edges, link(edge)] } : {})}
+              onConnectEnd={(event, { fromHandle, toHandle, toNode }) => {
+                if (!fromHandle || toHandle || toNode) return
+                const { clientX, clientY } = event.changedTouches?.[0] ?? event
+                openMenu(clientX, clientY, { node: fromHandle.nodeId, handle: fromHandle.id, type: fromHandle.type })
+              }}
+              onReconnect={(old, edge) => patch(tab.id, t => {
+                const others = t.edges.filter(e => e.id !== old.id)
+                return canConnect(edge, t.nodes, others) ? { edges: [...others, link(edge)] } : {}
+              })}
+              onReconnectEnd={(_, edge, __, { toHandle }) => toHandle || patch(tab.id, t => ({ edges: t.edges.filter(e => e.id !== edge.id) }))}
+              defaultViewport={views.current[tab.id]} fitView={!views.current[tab.id]} fitViewOptions={touch ? { nodes: start, maxZoom: 0.8 } : { maxZoom: 1, padding: 0.2 }}
+              onMoveEnd={(_, view) => { views.current[tab.id] = view }}
+              multiSelectionKeyCode="Shift" selectionKeyCode={null} panOnDrag={touch || [1]} selectionOnDrag={!touch} selectNodesOnDrag={!touch} connectionRadius={touch ? 40 : 20} selectionMode={SelectionMode.Partial} zoomOnDoubleClick={false}
+              deleteKeyCode={["Delete", "Backspace", "x"]} minZoom={0.2}>
+              <Background variant={BackgroundVariant.Lines} gap={24} />
+              <Controls showInteractive={false} showZoom={!touch} fitViewOptions={{ maxZoom: 1, padding: "24px" }} />
+            </ReactFlow>
+          </Editor.Provider>
+        </div>
+        {chosen.length === 1 && <Editor.Provider value={editor}>
+          <NodeSheet node={chosen[0]} close={unselect} duplicate={() => duplicate(tab.id)} />
+        </Editor.Provider>}
+        {cut && <Sheet title={t("Cable")} close={unselect}>
+          <button className="btn btn-error btn-outline w-full" onClick={() => patch(tab.id, t => ({ edges: t.edges.filter(e => e.id !== cut.id) }))}>{t("Delete")}</button>
+        </Sheet>}
+        {touch && more && <Sheet title={tab.name} close={() => setMore(false)}>
+          {next && <p>{t("Next: {time}", { time: when(next) })}</p>}
+          <Runs runs={runs} cancel={cancel} />
+          <button className="btn btn-error btn-outline w-full" onClick={() => destroy(tab)}>{t("Delete the workflow")}</button>
+        </Sheet>}
+        {menu && <AddMenu x={menu.x} y={menu.y} families={offered} pick={add} close={() => setMenu(null)} />}
+        {!touch && <><div className="cable-legend flex flex-wrap gap-x-6 gap-y-1 text-sm">
+          {Object.entries(CABLES).map(([kind, label]) => <span key={kind} className={`cable-${kind} flex items-center gap-2`}>
+            <svg aria-hidden="true"><line x1="0" y1="3" x2="28" y2="3" /></svg>{label}</span>)}
+        </div>
+        <Runs runs={runs} cancel={cancel} /></>}
+      </>}
+    </div>
+  )
+}

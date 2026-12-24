@@ -1,0 +1,429 @@
+"""Runs the workflows: times, going from node to node, sending work to the tools."""
+import json
+import logging
+import re
+import threading
+import uuid
+from datetime import datetime, timezone
+
+from psycopg.types.json import Jsonb
+
+from . import config, db, monitoring, tools
+from .graph import FIRING, READ, RESOLVED, TIMES, Graph, Node, fill, merge, next_time, timestamp, variables
+from .i18n import t
+from .monitoring import ALERT, ERRORS
+from .tools import Answer, Job
+from .web import MAX_BYTES, fetch
+
+log = logging.getLogger("tisserin.engine")
+STEP = re.compile(r"([0-9a-f-]{36}):([A-Za-z0-9-]{1,40}(?:~\d+)?)")
+# A tool that never answers: the run does not stay open forever.
+REMOTE_TIMEOUT = "24 hours"
+KEEP_SIGNALS = "30 days"
+
+
+def sync_triggers(conn, workflow_id: int, graph: Graph, enabled: bool) -> None:
+    """Aligns the triggers with the graph. An unchanged start keeps its next time (or stays past)."""
+    before = {(r["node_id"], r["type"], r["value"]): r["next_at"] for r in conn.execute(
+        "DELETE FROM triggers WHERE workflow_id = %s RETURNING *", (workflow_id,))}
+    for node, output in graph.sources() if enabled else []:
+        if node.type == "group":
+            continue  # started by what reaches it
+        kind, value = node.type, output or node.value
+        if (node.id, kind, value) in before:
+            at = before[node.id, kind, value]
+        else:
+            at = next_time(kind, value) if kind in TIMES else None
+        conn.execute("INSERT INTO triggers (workflow_id, node_id, type, value, next_at) VALUES (%s, %s, %s, %s, %s)",
+                     (workflow_id, node.id, kind, value, at))
+    groups = [n.id for n in graph.nodes if n.type == "group"] if enabled else []
+    conn.execute("DELETE FROM held WHERE workflow_id = %s AND node_id <> ALL(%s)", (workflow_id, groups))
+
+
+def start_run(conn, workflow_id: int, graph: dict, source: str, *, signal: str = "", output: str | None = None,
+              context: dict[str, str] | None = None, event: str | None = None, url: str = "", ancestors: list[int] = ()) -> str | None:
+    """The run created; None when it exists already, or when a filter stops it at once: it would have nothing to show.
+    output: the data of the start, when it is known (signal received, answer of an agent); context: what the {{names}} are worth."""
+    run = conn.execute(
+        """INSERT INTO runs (workflow_id, source, output, graph, context, ancestors, event) VALUES (%s, %s, %s, %s, %s, %s, %s)
+           ON CONFLICT DO NOTHING RETURNING id::text, workflow_id, source, output, context, ancestors""",
+        (workflow_id, source, signal, Jsonb(graph), Jsonb(context or {}), list(ancestors), event)).fetchone()
+    if not run:
+        return None
+    parsed = Graph.model_validate(graph)
+    if parsed.node(source).type in TIMES:
+        output = timestamp()
+    progress = Progress(conn, run, parsed)
+    if output is None:
+        progress.activate(parsed.node(source))
+    else:
+        progress.add(parsed.node(source), "", "done", output=output, url=url)
+    progress.advance()
+    if all(s["status"] == "skipped" for s in progress.steps.values() if s["node_id"] != source) and len(progress.steps) > 1:
+        conn.execute("DELETE FROM runs WHERE id = %s", (run["id"],))
+        return None
+    return run["id"]
+
+
+class Progress:
+    """A run, whose row is locked or has just been created."""
+
+    def __init__(self, conn, run: dict, graph: Graph) -> None:
+        self.conn, self.run, self.graph = conn, run, graph
+        self.steps = {s["key"]: s for s in conn.execute(
+            """SELECT key, node_id, parent, status, input, output FROM steps WHERE run_id = %s
+               ORDER BY finished_at NULLS LAST, created_at, key""", (run["id"],))}
+        self.path = graph.reachable(run["source"], run["output"])
+
+    def add(self, node: Node, parent: str, status: str, *, input: str = "", output: str = "", error: str = "",
+            url: str = "") -> None:
+        times = sum(s["node_id"] == node.id for s in self.steps.values())
+        key = f"{node.id}~{times + 1}" if times else node.id
+        self.conn.execute(
+            """INSERT INTO steps (run_id, key, node_id, parent, status, input, output, error, url, created_at, finished_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, clock_timestamp(), CASE WHEN %s IN ('done', 'failed', 'skipped') THEN clock_timestamp() END)""",
+            (self.run["id"], key, node.id, parent, status, input, output, error, url, status))
+        self.steps[key] = {"key": key, "node_id": node.id, "parent": parent, "status": status, "input": input, "output": output}
+
+    def activate(self, node: Node, parent: str = "", data: str = "") -> None:
+        """A cable starts this node, and brings its data."""
+        if node.type in ("prompt", "json"):
+            self.add(node, parent, "done", output=node.value)
+        elif node.type in READ:
+            self.add(node, parent, "queued")
+        elif node.type == "filter":
+            passes = node.lets(self.run["context"], data)
+            self.add(node, parent, "done" if passes else "skipped", output=data if passes else "")
+        elif node.type == "group":
+            self.hold(node, data)
+            self.add(node, parent, "done", output=data)
+        elif node.type == "union":
+            self.add(node, parent, "waiting", input=data)
+            key = next(reversed(self.steps))
+            # An address nothing starts is read when the union needs it.
+            for source in {e.source for e in self.graph.inputs(node.id) if not e.fires}:
+                if (found := self.graph.node(source)).type in READ and self.graph.static(found):
+                    self.add(found, key, "queued")
+        elif len(data.encode()) > MAX_BYTES:
+            self.add(node, parent, "failed", input=data, error=t("Text over 900 kB."))
+        else:
+            self.add(node, parent, "queued", input=data)
+
+    def hold(self, node: Node, data: str) -> None:
+        """Keeps the data until the delay is over. An urgent alert does not wait, and leaves alone."""
+        urgent = self.run["context"].get("severity", "").lower() in config.URGENT
+        self.conn.execute("""INSERT INTO held (workflow_id, node_id, urgent, content, due_at)
+                             VALUES (%s, %s, %s, %s, now() + make_interval(mins => %s))""",
+                          (self.run["workflow_id"], node.id, urgent, Jsonb({
+                              "text": data, "context": self.run["context"], "ancestors": self.run["ancestors"]}),
+                           0 if urgent else node.minutes()))
+
+    def advance(self) -> None:
+        """As far as possible."""
+        moved = True
+        while moved:
+            moved = False
+            for step in list(self.steps.values()):
+                if step["status"] == "waiting" and (text := self.union(step)) is not None:
+                    self.conn.execute("""UPDATE steps SET status = 'done', output = %s, finished_at = clock_timestamp()
+                                         WHERE run_id = %s AND key = %s""", (text, self.run["id"], step["key"]))
+                    step |= {"status": "done", "output": text}
+                    moved = True
+                if step["status"] != "done":
+                    continue
+                if self.graph.node(step["node_id"]).type == "group" and step["node_id"] != self.run["source"]:
+                    continue  # the rest leaves with the group
+                started = {s["node_id"] for s in self.steps.values() if s["parent"] == step["key"]}
+                for target in self.graph.fired(step["node_id"], self.output_of(step["node_id"])):
+                    # Read for a union, an address nothing starts does not start its other cables.
+                    if target not in started and not self.fetched_for_union(step):
+                        self.activate(self.graph.node(target), step["key"], step["output"])
+                        moved = True
+        found = {s["status"] for s in self.steps.values()}
+        # A union still waiting when nothing runs was waiting for a failed step.
+        status = "running" if found & {"queued", "sent"} else "failed" if found & {"failed", "waiting"} else "done"
+        self.conn.execute("""UPDATE runs SET status = %s, finished_at = CASE WHEN %s = 'running' THEN NULL ELSE now() END
+                             WHERE id = %s""", (status, status, self.run["id"]))
+
+    def output_of(self, node_id: str) -> str:
+        return self.run["output"] if node_id == self.run["source"] else ""
+
+    def fetched_for_union(self, step: dict) -> bool:
+        return bool(step["parent"]) and self.graph.static(self.graph.node(step["node_id"]))
+
+    def union(self, step: dict) -> str | None:
+        """The text of a union; None when it must still wait."""
+        node, parent = self.graph.node(step["node_id"]), self.steps[step["parent"]]
+        trigger = self.origin(parent)
+        parts = {trigger.id: (trigger, step["input"])}
+        for edge in self.graph.inputs(node.id):
+            source = self.graph.node(edge.source)
+            if edge.fires or source.id in parts:
+                continue
+            if self.graph.static(source) and source.type not in READ and source.id != self.run["source"]:
+                parts[source.id] = (source, source.value)
+                continue
+            mine = [s for s in self.steps.values() if s["node_id"] == source.id]
+            if self.graph.static(source) and source.id != self.run["source"]:
+                mine = [s for s in mine if s["parent"] == step["key"]]
+                if any(s["status"] != "done" for s in mine):
+                    return None
+            elif source.id not in self.path or edge.output != self.output_of(source.id):
+                continue  # comes from another start: will not arrive
+            done = [s for s in mine if s["status"] == "done"]
+            if not done and self.held_back(source.id) and not self.expected(source.id, step["key"]):
+                continue
+            if node.wait and (not done or self.expected(source.id, step["key"])):
+                return None
+            if done and (found := self.origin(done[-1])).id not in parts:
+                parts[found.id] = (found, done[-1]["output"])
+        return merge(list(parts.values()))
+
+    def origin(self, step: dict) -> Node:
+        """Where the data of a step comes from: a filter only lets it through."""
+        while (node := self.graph.node(step["node_id"])).type == "filter":
+            step = self.steps[step["parent"]]
+        return node
+
+    def held_back(self, node_id: str) -> bool:
+        """Did a filter stop what led to this node?"""
+        return any(s["status"] == "skipped" and node_id in self.graph.reachable(s["node_id"]) for s in self.steps.values())
+
+    def expected(self, node_id: str, waiting: str) -> bool:
+        """Does a step in progress still lead to this node?"""
+        return any(s["status"] in ("waiting", "queued", "sent") and s["key"] != waiting
+                   and node_id in self.graph.reachable(s["node_id"], self.output_of(s["node_id"])) for s in self.steps.values())
+
+
+def fire_due() -> None:
+    """After an outage, a missed time leaves once, then the rhythm resumes."""
+    while True:
+        with db.pool.connection() as conn:
+            due = conn.execute(
+                """SELECT t.*, w.graph FROM triggers t JOIN workflows w ON w.id = t.workflow_id
+                   WHERE t.next_at <= now() ORDER BY t.next_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED""").fetchone()
+            if not due:
+                return
+            at = next_time("cron", due["value"]) if due["type"] == "cron" else None
+            conn.execute("UPDATE triggers SET next_at = %s WHERE workflow_id = %s AND node_id = %s",
+                         (at, due["workflow_id"], due["node_id"]))
+            start_run(conn, due["workflow_id"], due["graph"], due["node_id"])
+
+
+def send_queued() -> None:
+    """Hands the queued steps to their tools, and reads the addresses. A Kafka message is sent again when the program stops
+    between the message and the database: the tool knows it by its id."""
+    while True:
+        job = None
+        with db.pool.connection() as conn:
+            step = conn.execute(
+                """SELECT s.run_id::text, s.key, s.node_id, s.input, r.graph, r.context FROM steps s JOIN runs r ON r.id = s.run_id
+                   WHERE s.status = 'queued' AND r.status = 'running'
+                   ORDER BY s.created_at, s.key LIMIT 1 FOR UPDATE OF s SKIP LOCKED""").fetchone()
+            if not step:
+                return
+            node = Graph.model_validate(step["graph"]).node(step["node_id"])
+            try:
+                if node.type in READ:
+                    settle(conn, step["run_id"], step["key"], Answer(result=read(node, step["context"])))
+                    continue
+                target = (config.AGENTS if node.type == "agent" else config.ACTIONS).get(node.value)
+                if not target:
+                    raise ValueError(t("no longer configured"))
+                job = Job(f"{step['run_id']}:{step['key']}", node, target, step["input"], step["context"])
+            except ERRORS as problem:
+                settle(conn, step["run_id"], step["key"], Answer("failed", error=f"{node.value}: {problem or type(problem).__name__}"))
+                continue
+            is_kafka = target.kind == "kafka"
+            if is_kafka:
+                tools.send(job)
+            conn.execute("UPDATE steps SET status = 'sent', remote = %s, sent_at = now() WHERE run_id = %s AND key = %s",
+                         (is_kafka, step["run_id"], step["key"]))
+        if not is_kafka:
+            runner.submit(job)
+
+
+def read(node: Node, context: dict[str, str]) -> str:
+    if node.type == "http":
+        return fetch(node.value)
+    query = fill(node.value.strip(), context, quoted=True)
+    return monitoring.logs(query, node.minutes()) if node.type == "logs" else monitoring.metric(query)
+
+
+def expire() -> None:
+    db.query(f"DELETE FROM signals WHERE received_at < now() - interval '{KEEP_SIGNALS}'")
+    for step in db.query(f"""SELECT run_id::text, key FROM steps
+                             WHERE status = 'sent' AND remote AND sent_at < now() - interval '{REMOTE_TIMEOUT}'"""):
+        with db.pool.connection() as conn:
+            settle(conn, step["run_id"], step["key"], Answer("failed", error=t("No answer in 24 h.")))
+
+
+def fail_interrupted() -> None:
+    """At start: what was running in the previous process stopped with it. Not run again, it may have done half of its work."""
+    for step in db.query("SELECT run_id::text, key FROM steps WHERE status = 'sent' AND NOT remote"):
+        with db.pool.connection() as conn:
+            settle(conn, step["run_id"], step["key"], Answer("failed", error=t("Interrupted by a restart.")))
+
+
+def settle(conn, run_id: str, key: str, answer: Answer) -> dict | None:
+    """Saves the result of a step and goes on. An answer that comes after a failure resumes the workflow where it stopped."""
+    run = conn.execute("SELECT *, id::text FROM runs WHERE id = %s FOR UPDATE", (run_id,)).fetchone()
+    if not run or run["status"] == "cancelled":
+        return run
+    changed = conn.execute(
+        """UPDATE steps SET status = %s, output = %s, error = %s, url = %s, finished_at = clock_timestamp()
+           WHERE run_id = %s AND key = %s AND status IN ('queued', 'sent', 'failed')""",
+        (answer.status, answer.result, answer.error, answer.url, run_id, key)).rowcount
+    if changed:
+        Progress(conn, run, Graph.model_validate(run["graph"])).advance()
+    return run
+
+
+def on_answer(job: Job, answer: Answer | None) -> None:
+    if answer is None:
+        run_id, key = job.id.split(":")
+        db.query("UPDATE steps SET remote = true WHERE run_id = %s AND key = %s", run_id, key)
+    else:
+        finish(job.id, answer)
+
+
+def on_finished(content: dict) -> None:
+    """A tool announces its end: {id, status, result, error, url}. An agent Tisserin did not start gives its name: {agent, id, …}."""
+    if not isinstance(content, dict):
+        raise ValueError("a JSON object is expected")
+    finish(str(content.get("id") or uuid.uuid4()), tools.parse_answer(content), str(content.get("agent") or ""))
+
+
+def finish(event: str, answer: Answer, agent: str = "") -> None:
+    """The rest of its workflow, and the workflows this agent starts."""
+    with db.pool.connection() as conn:
+        ancestors: list[int] = []
+        if found := STEP.fullmatch(event):
+            try:
+                uuid.UUID(found[1])
+            except ValueError:
+                return
+            run = settle(conn, *found.groups(), answer)
+            if not run:
+                return
+            node = Graph.model_validate(run["graph"]).node(found[2].split("~")[0]) if any(
+                n["id"] == found[2].split("~")[0] for n in run["graph"]["nodes"]) else None
+            if not node or run["status"] == "cancelled":
+                return
+            agent, ancestors = node.value if node.type == "agent" else "", [*run["ancestors"], run["workflow_id"]]
+        if agent and answer.status == "done":
+            for trigger in conn.execute(
+                    """SELECT t.workflow_id, t.node_id, w.graph FROM triggers t JOIN workflows w ON w.id = t.workflow_id
+                       WHERE t.type = 'agent' AND t.value = %s AND t.workflow_id <> ALL(%s::bigint[])""", (agent, ancestors)).fetchall():
+                start_run(conn, trigger["workflow_id"], trigger["graph"], trigger["node_id"], output=answer.result,
+                          event=event, url=answer.url, ancestors=ancestors)
+    clock.wake.set()
+
+
+def mark_ended(conn, signal: dict) -> None:
+    """An alert over before its group leaves is still sent, and says so."""
+    seen = variables([signal])
+    conn.execute("""UPDATE held SET content = content || jsonb_build_object('ended', %s::text)
+                    WHERE content->'context'->>'rule' = %s AND content->'context'->>'labels' IS NOT DISTINCT FROM %s
+                    AND content->'context'->>'status' = %s""", (signal["at"], seen["rule"], seen.get("labels"), FIRING))
+
+
+def fire_held() -> None:
+    """What a group holds leaves together, once the first arrived has waited; what is urgent leaves alone."""
+    while True:
+        with db.pool.connection() as conn:
+            due = conn.execute("""SELECT h.*, w.graph FROM held h JOIN workflows w ON w.id = h.workflow_id
+                                  WHERE h.due_at <= now() ORDER BY h.due_at, h.id LIMIT 1 FOR UPDATE OF w""").fetchone()
+            if not due:
+                return
+            rows = conn.execute("""DELETE FROM held WHERE workflow_id = %s AND node_id = %s AND urgent = %s AND (NOT urgent OR id = %s)
+                                   RETURNING id, content""", (due["workflow_id"], due["node_id"], due["urgent"], due["id"])).fetchall()
+            found = [r["content"] for r in sorted(rows, key=lambda r: r["id"])]
+            if not found or not any(n["id"] == due["node_id"] for n in due["graph"]["nodes"]):
+                continue
+            texts = [c["text"] + (f"\n{t('Resolved since {at}', at=c['ended'])}" if c.get("ended") else "") for c in found]
+            known: dict[str, dict[str, None]] = {}
+            for content in found:
+                for name, value in content["context"].items():
+                    known.setdefault(name, {})[value] = None
+            start_run(conn, due["workflow_id"], due["graph"], due["node_id"],
+                      output=texts[0] if len(texts) == 1 else f"{t('{count} grouped', count=len(texts))}:\n\n" + "\n\n".join(texts),
+                      context={name: "|".join(v) for name, v in known.items()},
+                      ancestors=sorted({a for c in found for a in c["ancestors"]}))
+
+
+def pick(body: object, path: str) -> object:
+    """The value at issue.user.login; "" when there is none. A list is entered by position, or item by item: labels.name."""
+    for index, part in enumerate(path.split(".")):
+        if isinstance(body, list):
+            if part.isdigit():
+                body = body[int(part)] if int(part) < len(body) else ""
+                continue
+            return [v for item in body if (v := pick(item, ".".join(path.split(".")[index:]))) != ""]
+        body = body.get(part, "") if isinstance(body, dict) else ""
+    return "" if body is None else body
+
+
+def on_message(name: str, body: object, event: str = "") -> int:
+    """An application announced something, in its own words: the fields its signal declares are read in what it sent."""
+    found = {field: pick(body, path) for field, path in config.SIGNALS[name].fields.items()}
+    text = found.pop("text", "") or (body if isinstance(body, str) else body.get("text") if isinstance(body, dict) else "")
+    text = text if text and isinstance(text, str) else json.dumps(text or body, ensure_ascii=False, indent=2)
+    content = {**found, "id": str(found.get("id") or event or uuid.uuid4()), "at": datetime.now(timezone.utc).isoformat(), "text": text}
+    return on_signal(name, json.loads(json.dumps(content).replace("\\u0000", "")))
+
+
+def on_signal(name: str, signal: dict) -> int:
+    """Starts the enabled workflows that wait for it, and says how many. Read again, it starts nothing."""
+    with db.pool.connection() as conn:
+        if not conn.execute("""INSERT INTO signals (name, id, content) VALUES (%s, %s, %s)
+                               ON CONFLICT DO NOTHING RETURNING id""", (name, signal["id"], Jsonb(signal))).fetchone():
+            return 0
+        is_alert, started = name == ALERT, 0
+        if is_alert and signal["status"] == RESOLVED:
+            mark_ended(conn, signal)
+        for trigger in conn.execute(
+                """SELECT t.workflow_id, t.node_id, w.graph FROM triggers t JOIN workflows w ON w.id = t.workflow_id
+                   WHERE t.type = 'signal' AND t.value = %s OR t.type = 'alert' AND t.value = %s""",
+                (name, signal["status"] if is_alert else None)).fetchall():
+            node = Graph.model_validate(trigger["graph"]).node(trigger["node_id"])
+            if node.type == "alert" and not node.awaits(signal):
+                continue
+            started += bool(start_run(conn, trigger["workflow_id"], trigger["graph"], node.id, output=signal["text"],
+                                      signal=signal["status"] if node.type == "alert" else "", context=variables([signal])))
+        conn.execute("UPDATE signals SET workflows = %s WHERE name = %s AND id = %s", (started, name, signal["id"]))
+    if not started:
+        log.warning("signal %s (%s) received, no enabled workflow waits for it", name, signal["id"])
+    clock.wake.set()
+    return started
+
+
+def last_signal(node: Node, output: str) -> dict | None:
+    """The last signal received that would have started this node."""
+    if node.type == "signal":
+        found = db.one("SELECT content FROM signals WHERE name = %s ORDER BY received_at DESC LIMIT 1", node.value)
+        return found and found["content"]
+    rows = db.query("SELECT content FROM signals WHERE name = %s AND content->>'status' = %s ORDER BY received_at DESC LIMIT 1000", ALERT, output)
+    return next((r["content"] for r in rows if node.awaits(r["content"])), None)
+
+
+class Clock(threading.Thread):
+    """Every 5 s, or as soon as there is something to send."""
+
+    def __init__(self) -> None:
+        super().__init__(name="clock", daemon=True)
+        self.wake, self.stopping = threading.Event(), False
+
+    def run(self) -> None:
+        while not self.stopping:
+            for task in (fire_due, fire_held, send_queued, expire):
+                try:
+                    task()
+                except Exception:
+                    log.exception(task.__name__)
+            self.wake.wait(5)
+            self.wake.clear()
+
+
+clock: Clock
+runner: tools.Runner

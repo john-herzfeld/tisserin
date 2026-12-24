@@ -1,0 +1,43 @@
+# Tests with a throwaway Postgres and Kafka, on their own loopback:
+#   docker compose -f docker-compose.test.yml run --rm --build test; docker compose -f docker-compose.test.yml down -v
+name: tisserin-test
+
+services:
+  kafka:
+    image: apache/kafka:4.0.0
+    network_mode: bridge
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_LISTENERS: PLAINTEXT://127.0.0.1:9092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 3s
+      timeout: 15s
+      retries: 30
+
+  postgres:
+    image: postgres:18.1
+    network_mode: service:kafka
+    environment: {POSTGRES_USER: tisserin, POSTGRES_PASSWORD: tisserin}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "tisserin", "-h", "127.0.0.1"]
+      interval: 2s
+      retries: 30
+
+  test:
+    build: {context: ., target: test}
+    network_mode: service:kafka
+    volumes: ["./tisserin:/app/tisserin:ro", "./tests:/app/tests:ro"]
+    environment:
+      DATABASE_URL: postgresql://tisserin:tisserin@127.0.0.1:5432/tisserin
+      KAFKA_BOOTSTRAP: localhost:9092
+    depends_on:
+      kafka: {condition: service_healthy}
+      postgres: {condition: service_healthy}

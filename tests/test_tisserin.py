@@ -1,0 +1,670 @@
+"""End to end, with a real database. Agents are played by a web server that answers later, or are small commands."""
+import json
+import os
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from fastapi.testclient import TestClient
+
+from tisserin import app as web, config, db, engine, monitoring
+from tisserin.config import ZONE, Target
+from tisserin.graph import Graph, Node, activation_errors, next_time, structure_errors, value_error
+from tisserin.tools import Answer
+
+from .conftest import HOOK
+
+
+def serve(handle):
+    """handle(handler, body) -> (status, text)."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            status, text = handle(self, self.rfile.read(int(self.headers.get("content-length") or 0)))
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(text.encode())
+        do_POST = do_GET
+
+        def log_message(self, *_):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_port}"
+
+
+REQUESTS: dict[str, list[dict]] = {}
+
+
+def later(handler, body):
+    REQUESTS.setdefault(handler.path[1:], []).append(json.loads(body))
+    return 202, ""
+
+
+_, TOOLS = serve(later)
+
+
+def agent():
+    """A new agent, which answers later."""
+    name = f"a{uuid.uuid4().hex[:8]}"
+    config.AGENTS[name] = Target("http", url=f"{TOOLS}/{name}")
+    return name
+
+
+def graph(nodes, *links):
+    """nodes: {"id": ("type", "value")}; links: "a>b", "alert:firing>b", "a>union@aggregate"."""
+    def edge(link):
+        source, target = link.split(">")
+        return dict(zip(("source", "output", "target", "input"), (*(source + ":").split(":")[:2], *(target + "@").split("@")[:2])))
+    return {"nodes": [{"id": i, "type": t, "value": v} for i, (t, v) in nodes.items()], "edges": [edge(link) for link in links]}
+
+
+def with_params(g, node, **params):
+    next(n for n in g["nodes"] if n["id"] == node)["params"] = params
+    return g
+
+
+def save(client, g, enabled=True, name="W"):
+    w = client.post("/api/workflows", json={"name": name}).json()
+    return client.put(f"/api/workflows/{w['id']}", json={"name": name, "version": w["version"], "enabled": enabled, "graph": g})
+
+
+def until(check, timeout=15):
+    end = time.monotonic() + timeout
+    while not (found := check()):
+        assert time.monotonic() < end, db.query("SELECT node_id, status, error FROM steps ORDER BY created_at DESC LIMIT 10")
+        time.sleep(0.05)
+    return found
+
+
+def received(name, count=1):
+    """[(text, id)]"""
+    until(lambda: len(REQUESTS.get(name, [])) >= count)
+    assert len(REQUESTS[name]) == count
+    return [(r["text"], r["id"]) for r in REQUESTS[name]]
+
+
+def finish(client, **content):
+    assert client.post("/api/finished", json=content, headers=HOOK).status_code == 202
+
+
+def announce(client, name, body, **headers):
+    answer = client.post(f"/api/signals/{name}", json=body, headers=HOOK | headers)
+    assert answer.status_code == 202, answer.text
+    return answer.json()["started"]
+
+
+def alert(client, rule="memory", status="firing", severity="warning", folder="machines", **labels):
+    since = labels.pop("since", uuid.uuid4().hex)
+    body = {"alerts": [{"status": status, "labels": {"alertname": rule.title(), "grafana_folder": folder, "severity": severity, **labels},
+                        "annotations": {"summary": f"{rule} on {labels.get('host')}"}, "startsAt": since, "fingerprint": "f",
+                        "generatorURL": f"http://grafana/alerting/grafana/{rule}/view?orgId=1"}]}
+    return client.post("/api/alerts", json=body, headers=HOOK).json()["started"]
+
+
+def runs(client, workflow, count=1, status=None):
+    def look():
+        rows = client.get(f"/api/workflows/{workflow['id']}/runs").json()
+        return rows if len(rows) >= count and (not status or rows[0]["status"] == status) else None
+    return until(look) if count else client.get(f"/api/workflows/{workflow['id']}/runs").json()
+
+
+def outputs(client, run):
+    return [client.get(f"/api/runs/{run['id']}/steps/{s['key']}").json()["output"] for s in run["steps"]]
+
+
+def start(client, w, node, output=""):
+    answer = client.post(f"/api/workflows/{w['id']}/runs", json={"node": node, "output": output})
+    assert answer.status_code == 201, answer.text
+
+
+# --- access ---------------------------------------------------------------------------
+
+def test_without_a_token_only_this_computer(client):
+    assert client.get("/api/workflows").status_code == 200
+    assert client.get("/api/workflows", headers={"host": "evil.example"}).status_code == 403  # a domain that points here
+    assert client.post("/api/workflows", json={"name": "x"}, headers={"origin": "https://evil.example"}).status_code == 403
+    assert client.post("/api/workflows", json={"name": "x"}, headers={"origin": "http://localhost:7474"}).status_code == 201
+
+
+def test_with_a_token(monkeypatch):
+    monkeypatch.setattr(web, "TOKEN", "secret")
+    monkeypatch.setattr(web, "SESSION", "session")
+    bare = TestClient(web.app, base_url="http://localhost:7474")
+    assert bare.get("/api/workflows").status_code == 401 and bare.get("/api/language").status_code == 200
+    assert bare.get("/api/workflows", headers={"authorization": "Bearer other"}).status_code == 401
+    assert bare.post("/api/login", json={"token": "other"}).status_code == 401
+
+
+def test_a_session_opens_the_api(client, monkeypatch):
+    monkeypatch.setattr(web, "TOKEN", "secret")
+    monkeypatch.setattr(web, "SESSION", "session")
+    browser = TestClient(web.app, base_url="http://localhost:7474")
+    assert "HttpOnly" in browser.post("/api/login", json={"token": "secret"}).headers["set-cookie"]
+    assert browser.get("/api/workflows").status_code == 200
+    assert TestClient(web.app).get("/api/workflows", headers={"authorization": "Bearer secret"}).status_code == 200
+
+
+def test_tools_have_their_own_token(client):
+    assert client.post("/api/signals/shop.order", json={}).status_code == 401
+    assert client.post("/api/finished", json={"id": "x"}, headers={"authorization": "Bearer other"}).status_code == 401
+    assert client.post("/api/signals/shop.order?token=hook", json={}).status_code == 202
+    assert client.post("/api/signals/shop.other", json={}, headers=HOOK).status_code == 404
+    assert client.post("/api/signals/shop.order", content=b"x" * 1_000_000, headers=HOOK).status_code == 413
+    assert client.post("/api/alerts", json={"nope": 1}, headers=HOOK).status_code == 400
+    assert client.post("/api/finished", json=[], headers=HOOK).status_code == 400
+    assert client.get("/api/nothing").status_code == 404
+
+
+# --- tools ----------------------------------------------------------------------------
+
+def test_commands(client):
+    w = save(client, graph({"p": ("prompt", "é; $(id)"), "a": ("agent", "echo"), "b": ("agent", "failing")}, "p>a", "a>b"), False).json()
+    start(client, w, "p")
+    [run] = runs(client, w, status="failed")
+    assert outputs(client, run) == ["é; $(id)", ""] and run["steps"][1]["error"] == "Exit code 3: nope"
+    assert client.get(f"/api/runs/{run['id']}/steps/none").status_code == 404
+
+
+def test_action_settings(client):
+    g = with_params(graph({"s": ("signal", "github.issue"), "o": ("action", "tickets.create"), "a": ("agent", "echo")}, "s>o", "o>a"), "o", project="n{{number}}")
+    w = save(client, g).json()
+    announce(client, "github.issue", {"issue": {"number": 4, "body": "a b"}})
+    assert outputs(client, runs(client, w, status="done")[0])[1] == "n4/a b"
+    lost = save(client, with_params(g, "o", project="{{machine}}")).json()
+    announce(client, "github.issue", {"issue": {"number": 5}})
+    assert "{{machine}}" in runs(client, lost, status="failed")[0]["steps"][0]["error"]
+    empty = save(client, with_params(g, "o")).json()
+    announce(client, "github.issue", {"issue": {"number": 6}})
+    assert "Missing: project" in runs(client, empty, status="failed")[0]["steps"][0]["error"]
+
+
+def test_http_answers(client):
+    answers = iter([(200, "plain"), (200, '{"result": {"a": 1}, "url": "https://x/1"}'), (200, '{"error": "no"}'), (500, "down"), (200, '{"b": 2}')])
+    server, url = serve(lambda *_: next(answers))
+    config.AGENTS["now"] = Target("http", url=url, headers={"X-Key": "k"})
+    w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", "now")}, "p>a"), False).json()
+    seen = []
+    for count in range(1, 6):
+        start(client, w, "p")
+        until(lambda: (rows := runs(client, w, count))[0]["status"] != "running")
+        run = runs(client, w, count)[0]
+        [step] = run["steps"]
+        seen.append((step["status"], outputs(client, run)[0] or step["error"], step["url"]))
+    server.shutdown()
+    assert seen == [("done", "plain", ""), ("done", '{"a": 1}', "https://x/1"), ("failed", "no", ""), ("failed", "HTTP 500: down", ""), ("done", '{"b": 2}', "")]
+
+
+def test_what_a_tool_receives(client):
+    name = agent()
+    w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", name)}, "p>a"), False).json()
+    start(client, w, "p")
+    received(name)
+    [request] = REQUESTS[name]
+    assert request["agent"] == name and request["callback"] == "http://localhost:7474/api/finished" and request["params"] == {}
+
+
+def test_cancel_kills_the_command(client):
+    w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", "slow")}, "p>a"), False).json()
+    start(client, w, "p")
+    until(lambda: engine.runner.processes)
+    [process] = engine.runner.processes.values()
+    assert client.post(f"/api/runs/{runs(client, w)[0]['id']}/cancel").status_code == 204
+    assert process.wait(5) and runs(client, w)[0]["status"] == "cancelled"
+
+
+def test_restart(client):
+    """A command dies with the program; a tool that answers later does not."""
+    name = agent()
+    w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", "slow"), "b": ("agent", name)}, "p>a", "p>b"), False).json()
+    start(client, w, "p")
+    [(_, step)] = received(name)
+    until(lambda: engine.runner.processes)
+    until(lambda: db.query("SELECT 1 FROM steps WHERE remote AND status = 'sent' AND run_id = %s", step.split(":")[0]))
+    engine.fail_interrupted()
+    steps = {s["node_id"]: s for s in runs(client, w)[0]["steps"]}
+    assert steps["a"]["error"] == "Interrupted by a restart." and steps["b"]["status"] == "sent"
+    engine.runner.stop(step.split(":")[0])
+
+
+# --- going from node to node ----------------------------------------------------------
+
+def test_cron_chain_with_union(client):
+    first, second = agent(), agent()
+    w = save(client, graph({"c": ("cron", "0 9 * * 1-5"), "p": ("prompt", "Read the news"), "a": ("agent", first),
+                            "q": ("prompt", "Sum up"), "f": ("union", ""), "b": ("agent", second)},
+                           "c>p", "p>a", "a>f@trigger", "q>f@aggregate", "f>b")).json()
+    [trigger] = w["triggers"]
+    at = datetime.fromisoformat(trigger["next_at"])
+    assert at > datetime.now(timezone.utc) and at.astimezone(ZONE).hour == 9
+    db.query("UPDATE triggers SET next_at = now() - interval '3 days' WHERE workflow_id = %s", w["id"])
+    [(prompt, step)] = received(first)
+    assert prompt == "Read the news"
+    finish(client, id=step, result="two flaws", url="https://tool/1")
+    [(prompt, step)] = received(second)
+    assert prompt == f"Sum up\n\nOutput of {first}:\n\ntwo flaws"
+    finish(client, id=step, result="over")
+    [run] = runs(client, w, status="done")  # the missed time left once
+    assert [(s["value"], s["status"]) for s in run["steps"]] == [(first, "done"), ("", "done"), (second, "done")]
+    assert run["steps"][0]["url"] == "https://tool/1"
+    assert client.get(f"/api/workflows/{w['id']}").json()["triggers"][0]["next_at"] == trigger["next_at"]
+
+
+def test_a_late_answer_resumes_a_failed_run(client):
+    first, second = agent(), agent()
+    w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", first), "b": ("agent", second)}, "p>a", "a>b"), False).json()
+    start(client, w, "p")
+    [(_, step)] = received(first)
+    finish(client, id=step, status="stopped")
+    assert runs(client, w, status="failed")[0]["steps"][0]["error"] == "The tool refused."
+    finish(client, id=step, result="this time yes")
+    assert received(second)[0][0] == "this time yes" and runs(client, w)[0]["status"] == "running"
+
+
+def test_the_end_of_an_agent_fires_once_and_never_loops(client):
+    watched, other = agent(), agent()
+    one = save(client, graph({"a": ("agent", watched), "b": ("agent", other)}, "a>b")).json()
+    two = save(client, graph({"b": ("agent", other), "a": ("agent", watched)}, "b>a")).json()
+    finish(client, agent=watched, status="failed", error="no")
+    event = uuid.uuid4().hex
+    for _ in range(2):  # announced twice
+        finish(client, agent=watched, id=event, result="found")
+    [(prompt, step)] = received(other)
+    assert prompt == "found"
+    finish(client, id=step, result="handled")
+    [(prompt, step)] = received(watched)
+    assert prompt == "handled"
+    finish(client, id=step, result="end")
+    runs(client, two, status="done")
+    time.sleep(0.5)
+    assert len(runs(client, one, status="done")) == 1 and len(runs(client, two)) == 1
+
+
+def test_a_command_starts_the_workflows_that_wait_for_it(client):
+    name = agent()
+    waiting = save(client, graph({"a": ("agent", "echo"), "b": ("agent", name)}, "a>b")).json()
+    w = save(client, graph({"p": ("prompt", "chain"), "a": ("agent", "echo")}, "p>a"), False).json()
+    start(client, w, "p")
+    assert received(name)[0][0] == "chain"
+    client.delete(f"/api/workflows/{waiting['id']}")
+
+
+def test_only_the_branch_of_the_source_runs(client):
+    name = agent()
+    w = save(client, graph({"c": ("cron", "0 9 * * *"), "p": ("prompt", "morning"), "d": ("cron", "0 18 * * *"),
+                            "q": ("prompt", "evening"), "r": ("prompt", "always"), "f": ("union", ""), "a": ("agent", name)},
+                           "c>p", "p>a", "d>q", "q>f@trigger", "r>f@aggregate", "f>a")).json()
+    start(client, w, "d")
+    assert received(name)[0][0] == "evening\n\nalways"
+
+
+def test_union_waits_for_all_branches(client):
+    a, b, c = agent(), agent(), agent()
+    w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", a), "b": ("agent", b), "f": ("union", ""), "c": ("agent", c)},
+                           "p>a", "p>b", "a>f@trigger", "b>f@aggregate", "f>c"), False).json()
+    start(client, w, "p")
+    [(_, from_a)], [(_, from_b)] = received(a), received(b)
+    finish(client, id=from_a, result="A")
+    finish(client, id=from_b, status="failed", error="no")
+    runs(client, w, status="failed")
+    finish(client, id=from_b, result="B")
+    assert received(c)[0][0] == f"Output of {a}:\n\nA\n\nOutput of {b}:\n\nB"
+
+
+def test_union_without_waiting(client):
+    fast, slow, last = agent(), agent(), agent()
+    g = graph({"p": ("prompt", "x"), "a": ("agent", fast), "b": ("agent", slow), "f": ("union", ""), "c": ("agent", last)},
+              "p>a", "p>b", "a>f@trigger", "b>f@aggregate", "f>c")
+    g["nodes"][3]["wait"] = False
+    start(client, save(client, g, False).json(), "p")
+    finish(client, id=received(fast)[0][1], result="A")
+    assert received(last)[0][0] == "A"
+
+
+def test_each_cable_starts_the_agent(client):
+    first, second, last = agent(), agent(), agent()
+    w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", first), "b": ("agent", second), "c": ("agent", last)},
+                           "p>a", "p>b", "a>c", "b>c"), False).json()
+    start(client, w, "p")
+    finish(client, id=received(first)[0][1], result="A")
+    received(last)
+    finish(client, id=received(second)[0][1], result="B")
+    messages = received(last, 2)
+    assert [m[0] for m in messages] == ["A", "B"] and [m[1].split(":")[1] for m in messages] == ["c", "c~2"]
+    for _, step in messages:
+        finish(client, id=step, result="over")
+    assert sorted(s["key"] for s in runs(client, w, status="done")[0]["steps"]) == ["a", "b", "c", "c~2"]
+
+
+def test_cancel_and_delete(client):
+    first, second = agent(), agent()
+    w = save(client, graph({"c": ("cron", "0 9 * * *"), "a": ("agent", first), "b": ("agent", second)}, "c>a", "a>b")).json()
+    start(client, w, "c")
+    [(_, step)] = received(first)
+    client.post(f"/api/runs/{runs(client, w)[0]['id']}/cancel")
+    finish(client, id=step, result="too late")
+    time.sleep(0.5)
+    assert [s["node_id"] for s in runs(client, w, status="cancelled")[0]["steps"]] == ["a"]
+    assert client.delete(f"/api/workflows/{w['id']}").status_code == 204
+    assert client.get(f"/api/workflows/{w['id']}").status_code == 404
+    assert not db.query("SELECT 1 FROM triggers WHERE workflow_id = %s", w["id"])
+
+
+def test_no_answer_expires(client):
+    name = agent()
+    w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", name)}, "p>a"), False).json()
+    start(client, w, "p")
+    run_id = received(name)[0][1].split(":")[0]
+    until(lambda: db.query("UPDATE steps SET sent_at = now() - interval '25 hours' WHERE remote AND run_id = %s RETURNING 1", run_id))
+    engine.expire()
+    assert runs(client, w, status="failed")
+
+
+def test_addresses(client):
+    server, site = serve(lambda handler, _: (200, "weather: é") if handler.path == "/ok" else (500, "x"))
+    direct, merged = agent(), agent()
+    w = save(client, graph({"c": ("cron", "0 9 * * *"), "h": ("http", f"{site}/ok"), "a": ("agent", direct),
+                            "s": ("http", f"{site}/ok"), "j": ("json", '{"a": 1}'), "f": ("union", ""), "b": ("agent", merged)},
+                           "c>h", "h>a", "c>f@trigger", "s>f@aggregate", "j>f@aggregate", "f>b")).json()
+    start(client, w, "c")
+    assert received(direct)[0][0] == "weather: é"
+    text = received(merged)[0][0]
+    assert f"Answer of {site}/ok:\n\nweather: é" in text and 'JSON:\n\n{"a": 1}' in text and "Date and time" in text
+    broken = save(client, graph({"h": ("http", f"{site}/no"), "a": ("agent", "echo")}, "h>a"), False).json()
+    start(client, broken, "h")
+    assert "500" in runs(client, broken, status="failed")[0]["steps"][0]["error"]
+    server.shutdown()
+
+
+# --- signals and alerts ---------------------------------------------------------------
+
+ISSUE = {"issue": {"number": 4, "title": "Crash", "user": {"login": "ada"}, "labels": [{"name": "bug"}, {"name": "New Comment"}], "body": "it breaks"}}
+
+
+def test_signal_starts_matching_workflows_once(client):
+    db.query("DELETE FROM signals WHERE name = 'github.issue'")
+    name, off = agent(), agent()
+    g = lambda target: graph({"s": ("signal", "github.issue"), "a": ("agent", target)}, "s>a")
+    w, asleep = save(client, g(name)).json(), save(client, g(off), False).json()
+    refused = client.post(f"/api/workflows/{asleep['id']}/runs", json={"node": "s"})
+    assert refused.status_code == 422 and "nothing to replay" in refused.text
+    headers = {"x-github-delivery": uuid.uuid4().hex}
+    assert announce(client, "github.issue", ISSUE, **headers) >= 1 and announce(client, "github.issue", ISSUE, **headers) == 0
+    assert received(name)[0][0] == "it breaks" and len(runs(client, w)) == 1
+    start(client, asleep, "s")  # replays the last one, even when the workflow is off
+    assert received(off)[0][0] == "it breaks"
+    assert 'tisserin_signals{signal="github.issue",routed="true"} 1' in client.get("/metrics").text
+
+
+def test_any_body_is_readable(client):
+    name = agent()
+    save(client, graph({"s": ("signal", "shop.order"), "a": ("agent", name)}, "s>a"))
+    announce(client, "shop.order", {"total": 3})
+    client.post("/api/signals/shop.order", content="plain text", headers=HOOK)
+    announce(client, "shop.order", {"text": "given", "nul": "\u0000"})
+    assert sorted(r[0] for r in received(name, 3)) == ["given", "plain text", '{\n  "total": 3\n}']
+
+
+def test_filters(client):
+    passed, never, merged = agent(), agent(), agent()
+
+    def filtered(target, field, value):
+        return save(client, with_params(graph({"s": ("signal", "github.issue"), "k": ("filter", value), "a": ("agent", target)}, "s>k", "k>a"), "k", field=field)).json()
+    filtered(passed, "labels_list", "new comment")
+    stopped = filtered(never, "number", "5")
+    # Data stopped by a filter does not block the union that waited for it.
+    g = graph({"s": ("signal", "github.issue"), "k": ("filter", "missing"), "l": ("filter", "BREAKS"), "p": ("prompt", "Sort"), "f": ("union", ""),
+               "a": ("agent", merged)}, "s>l", "l>f@trigger", "s>k", "k>f@aggregate", "p>f@aggregate", "f>a")
+    save(client, with_params(with_params(g, "k", field="text"), "l", field="text"))
+    announce(client, "github.issue", ISSUE)
+    assert received(passed)[0][0] == "it breaks" and received(merged)[0][0] == "Sort\n\nSignal github.issue:\n\nit breaks"
+    assert not runs(client, stopped, 0)
+    refused = client.post(f"/api/workflows/{stopped['id']}/runs", json={"node": "s"})
+    assert refused.status_code == 422 and "filter" in refused.text
+
+
+def test_alert_reaches_only_what_is_linked(client):
+    one, folder, ended = agent(), agent(), agent()
+    save(client, with_params(graph({"g": ("alert", "memory"), "k": ("filter", "MARS"), "a": ("agent", one)}, "g:firing>k", "k>a"), "k", field="host"))
+    save(client, graph({"g": ("alert", "folder:machines"), "a": ("agent", folder)}, "g:firing>a"))
+    save(client, graph({"g": ("alert", "memory"), "a": ("agent", ended)}, "g:resolved>a"))
+    silent = save(client, graph({"g": ("alert", "folder:jobs"), "a": ("agent", agent())}, "g:firing>a")).json()
+    alert(client, host="venus")
+    assert alert(client, host="mars", since="t0") == 2
+    assert alert(client, host="mars", since="t0") == 0  # Grafana repeats itself
+    alert(client, host="mars", status="resolved", since="t0")
+    assert "Alert resolved: Memory" in received(ended)[0][0] and len(received(folder, 2)) == 2
+    assert "memory on mars" in received(one)[0][0] and not runs(client, silent, 0)
+
+
+def test_group_waits_except_for_urgent(client):
+    name = agent()
+    w = save(client, graph({"g": ("alert", "folder:lab"), "r": ("group", "30"), "p": ("prompt", "Sort"), "f": ("union", ""), "a": ("agent", name)},
+                           "g:firing>r", "r>f@trigger", "p>f@aggregate", "f>a")).json()
+    alert(client, folder="lab", host="mars")
+    alert(client, folder="lab", host="venus")
+    alert(client, folder="lab", host="mars", status="resolved")
+    alert(client, "full", folder="lab", severity="Critical", host="pluto")
+    assert "full on pluto" in received(name)[0][0]
+    db.query("UPDATE held SET due_at = due_at - interval '1 hour' WHERE workflow_id = %s", w["id"])
+    text = received(name, 2)[1][0]
+    assert text.startswith("Sort\n\n2 grouped") and text.count("Resolved since") == 1 and "venus" in text
+    assert db.one("SELECT context FROM runs WHERE workflow_id = %s ORDER BY created_at DESC LIMIT 1", w["id"])["context"]["host"] == "mars|venus"
+    alert(client, folder="lab", host="mars")
+    assert until(lambda: db.query("SELECT 1 FROM held WHERE workflow_id = %s", w["id"]))
+    client.put(f"/api/workflows/{w['id']}", json={"name": "W", "version": w["version"], "enabled": False, "graph": w["graph"]})
+    assert not db.query("SELECT 1 FROM held WHERE workflow_id = %s", w["id"])
+
+
+@pytest.fixture
+def grafana(monkeypatch):
+    seen = []
+
+    def handle(handler, body):
+        url = urlsplit(handler.path)
+        query = parse_qs(url.query).get("query", [""])[0]
+        seen.append((url.path, json.loads(body) if body else query))
+        if query == "wrong":
+            return 400, "parse error"
+        if body:
+            return 200, "{}"
+        return 200, json.dumps({"data": {
+            "/loki/api/v1/query_range": {"resultType": "streams", "result": [
+                {"stream": {"container": "web"}, "values": [["1798104105934390465", "second"]]},
+                {"stream": {"container": "web"}, "values": [["1798104101154906121", "first"]]}]},
+            "/loki/api/v1/label/container/values": ["web"],
+            "/api/v1/query": {"resultType": "vector", "result": [{"metric": {"host": "mars"}, "value": [1, "1"]},
+                                                                *([{"metric": {"host": "venus", "job": "x"}, "value": [1, "1"]}] if query == "up" else [])]},
+            "/api/v1/label/__name__/values": ["go_gc", "node_load1", "jobs_created", "jobs_total"],
+            "/api/v1/metadata": {"node_load1": [{"type": "gauge", "help": "1m load average."}]},
+            "/api/prometheus/grafana/api/v1/rules": {"groups": [{"name": "all", "file": "machines", "rules": [
+                {"uid": "memory", "name": "Memory", "annotations": {"description": "help"}, "alerts": [
+                    {"state": "Alerting", "labels": {"alertname": "x", "host": "mars"}, "annotations": {"summary": "mars: 95 %"}},
+                    {"state": "Normal", "labels": {"host": "venus"}}]}, {"type": "recording", "name": "r"}]}]},
+        }.get(url.path)})
+    server, address = serve(handle)
+    for name in ("GRAFANA", "LOKI", "PROMETHEUS"):
+        monkeypatch.setattr(monitoring, name, address)
+    yield seen
+    server.shutdown()
+
+
+def test_alert_brings_its_logs_and_metrics(client, grafana):
+    name = agent()
+    g = graph({"g": ("alert", "disk"), "l": ("logs", '{host=~"{{host}}"}'), "m": ("metric", 'up{host="{{host}}"}'),
+               "f": ("union", ""), "a": ("agent", name)}, "g:firing>f@trigger", "l>f@aggregate", "m>f@aggregate", "f>a")
+    assert save(client, g).status_code == 200
+    alert(client, "disk", folder="other", host='ma"rs')
+    text = received(name)[0][0]
+    assert text.index("Grafana alert") < text.index("first") < text.index("second") < text.index("host=mars: 1")
+    assert {q for _, q in grafana} == {'{host=~"ma\\"rs"}', 'up{host="ma\\"rs"}'}
+
+
+def test_silence_targets_the_alert_of_the_run(client, grafana):
+    w = save(client, with_params(graph({"g": ("alert", "disk-full"), "o": ("action", "grafana.silence")}, "g:firing>o"), "o", hours="2")).json()
+    alert(client, "disk-full", folder="other", host="mars", mountpoint="/")
+    assert "silenced for 2 h" in outputs(client, runs(client, w, status="done")[0])[0]
+    [(path, sent)] = grafana
+    assert path.endswith("/silences") and {m["name"]: m["value"] for m in sent["matchers"]} == {
+        "__alert_rule_uid__": "disk-full", "host": "mars", "mountpoint": "/", "severity": "warning"}
+
+
+def test_browse_monitoring(client, grafana):
+    [rule] = client.get("/api/grafana").json()
+    assert (rule["name"], rule["folder"], rule["count"], rule["firing"], rule["labels"]) == ("memory", "machines", 1, ["mars: 95 %"], ["host"])
+    assert client.get("/api/logs").json() == ["web"]
+
+    def attempt(**params):
+        return client.get("/api/try", params=params)
+    assert "second" in attempt(kind="logs", query='{container="web"}').json()["text"]
+    assert attempt(kind="metric", query="up").json()["text"].startswith("host=mars: 1")
+    assert client.get("/api/metrics").json() == [{"name": "jobs_total", "help": "", "counter": True},
+                                                 {"name": "node_load1", "help": "1m load average.", "counter": False}, {"name": "go_gc", "help": "", "counter": False}]
+    assert client.get("/api/metrics/up").json() == {"host": ["mars", "venus"]}
+    assert client.get("/api/metrics/up{}").status_code == 422
+    refused = attempt(kind="logs", query="wrong")
+    assert refused.status_code == 400 and "parse error" in refused.text
+    assert attempt(kind="logs", query='{a="{{b}}"}').status_code == 400
+
+
+def test_monitoring_down(client):
+    assert client.get("/api/grafana").status_code == 502
+
+
+# --- saving and checking --------------------------------------------------------------
+
+def test_save_keeps_schedule_and_detects_conflict(client):
+    g = graph({"c": ("cron", "0 9 * * *"), "a": ("agent", "echo")}, "c>a")
+    w = save(client, g).json()
+    at = lambda: db.one("SELECT next_at FROM triggers WHERE workflow_id = %s", w["id"])["next_at"]
+    marker = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=3)
+    db.query("UPDATE triggers SET next_at = %s WHERE workflow_id = %s", marker, w["id"])
+    put = lambda version, **more: client.put(f"/api/workflows/{w['id']}", json={"name": "W", "enabled": True, "graph": g, "version": version, **more})
+    second = put(w["version"]).json()
+    assert at() == marker and put(w["version"]).status_code == 409
+    g["nodes"][0]["value"] = "0 10 * * *"
+    third = put(second["version"]).json()
+    assert at().astimezone(ZONE).hour == 10
+    put(third["version"], enabled=False)
+    assert not db.query("SELECT 1 FROM triggers WHERE workflow_id = %s", w["id"])
+
+
+def test_past_date_stays_quiet(client):
+    soon = (datetime.now(ZONE) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    g = graph({"d": ("date", soon), "p": ("prompt", "x"), "a": ("agent", name := agent())}, "d>p", "p>a")
+    w = save(client, g).json()
+    db.query("UPDATE triggers SET next_at = now() WHERE workflow_id = %s", w["id"])
+    received(name)
+    again = client.put(f"/api/workflows/{w['id']}", json={"name": "W", "enabled": True, "graph": g, "version": w["version"]})
+    assert again.status_code == 200 and again.json()["triggers"][0]["next_at"] is None
+    g["nodes"][0]["value"] = "2020-01-01T10:00"
+    assert save(client, g).json()["detail"]["errors"] == [{"node": "d", "text": "Past date."}]
+
+
+@pytest.mark.parametrize("links, ok", [
+    (["p>a", "a>b"], True), (["a>b", "b>a"], False), (["a>a"], False), (["a>p"], True), (["f>p"], True),
+    (["a>c"], False), (["c>f"], False), (["c>f@trigger", "c>f@aggregate"], True), (["a>x"], False), (["a>b", "a>b"], False),
+    (["f>a", "a>f@aggregate"], False), (["a>b@trigger"], False), (["a:out>b"], False), (["s>a"], True), (["s:firing>a"], False),
+    (["s>k", "k>a"], True), (["a>r", "r>b"], True), (["a>k@trigger"], False), (["o>a"], True), (["g:firing>a"], True), (["g>a"], False)])
+def test_structure(client, links, ok):
+    g = graph({"p": ("prompt", ""), "a": ("agent", ""), "b": ("agent", ""), "c": ("cron", ""), "f": ("union", ""),
+               "s": ("signal", ""), "k": ("filter", ""), "r": ("group", ""), "o": ("action", ""), "g": ("alert", "")}, *links)
+    assert (structure_errors(Graph.model_validate(g)) == []) is ok
+    assert save(client, g, enabled=False).status_code == (200 if ok else 400)
+
+
+def errors(nodes, *links):
+    return {e["text"] for e in activation_errors(Graph.model_validate(graph(nodes, *links)))}
+
+
+def test_activation_errors(client):
+    a, c, p = ("agent", "echo"), ("cron", "0 9 * * *"), ("prompt", "x")
+    assert errors({}) == {"This workflow starts no agent and no action."}
+    assert errors({"c": c, "a": a}, "c>a") == set()
+    assert errors({"p": p, "a": a}, "p>a") == errors({"c": c, "p": p, "a": a}, "c>a", "p>a") == {"Nothing starts it."}
+    assert errors({"c": c, "p": p, "f": ("union", ""), "a": a}, "c>f@trigger", "p>f@aggregate", "f>a") == set()
+    assert errors({"c": c, "f": ("union", ""), "a": a}, "c>f@trigger", "f>a") == {"Missing data."}
+    assert errors({"p": p, "f": ("union", ""), "a": a}, "p>f@aggregate", "f>a") == {"Missing trigger.", "Nothing starts it."}
+    assert errors({"c": c, "d": c, "f": ("union", ""), "a": a}, "c>f@trigger", "d>f@aggregate", "f>a") == {
+        "Trigger and data never come from the same start."}
+    assert errors({"c": ("cron", "61 9 * * *"), "p": ("prompt", " "), "a": ("agent", "unknown")}, "c>p", "p>a") == {
+        "Invalid cron.", "Empty prompt.", "Choose an agent."}
+    assert errors({"c": c, "j": ("json", "{"), "h": ("http", "file:///etc/passwd"), "o": ("action", "x"), "a": a},
+                  "c>j", "c>h", "j>a", "h>a", "c>o") == {"Invalid JSON.", "Invalid address.", "Choose an action."}
+    refused = save(client, graph({"p": p}))
+    assert refused.status_code == 422 and refused.json()["detail"]["errors"][0]["node"] == "p"
+
+
+def test_too_many_steps():
+    nodes, links = {"c": ("cron", "0 9 * * *"), "p0": ("prompt", "x")}, ["c>p0"]
+    for i in range(8):
+        nodes |= {f"l{i}": ("prompt", "x"), f"r{i}": ("prompt", "x"), f"p{i + 1}": ("prompt", "x")}
+        links += [f"p{i}>l{i}", f"p{i}>r{i}", f"l{i}>p{i + 1}", f"r{i}>p{i + 1}"]
+    assert errors({**nodes, "a": ("agent", "echo")}, *links, "p8>a") == {"Over 200 steps."}
+
+
+def test_values():
+    def check(kind, value="", **params):
+        return value_error(Node(id="x", type=kind, value=value, params=params))
+    assert check("alert", "memory") is None and check("alert") == check("alert", "folder:") == "Choose an alert."
+    assert check("filter", "mars", field="host") is None and check("filter", "mars") == "Incomplete filter."
+    assert check("group", "60") is None and check("group", "soon") == check("group", "0") == check("logs", "{}", minutes="99999") == "Invalid duration."
+    assert check("logs") == "Empty query." and check("signal", "github") == "Choose a signal."
+    assert check("action", "tickets.create", project="x") is None and "nope" in check("action", "tickets.create", nope="x")
+
+
+def test_cron_uses_the_time_zone(client):
+    summer, winter = datetime(2026, 7, 1, tzinfo=timezone.utc), datetime(2026, 12, 1, tzinfo=timezone.utc)
+    assert next_time("cron", "0 9 * * *", summer).astimezone(timezone.utc).hour == 7
+    assert next_time("cron", "0 9 * * *", winter).astimezone(timezone.utc).hour == 8
+    assert datetime.fromisoformat(client.get("/api/cron", params={"expression": "*/5 * * * *"}).json())
+    for bad in ("", "hello", "* * * * * *", "0 0 31 2 *"):
+        assert client.get("/api/cron", params={"expression": bad}).status_code == 400, bad
+
+
+def test_layout_stays_out_of_the_definition(client):
+    g = graph({"c": ("cron", "0 9 * * *"), "a": ("agent", "echo")}, "c>a")
+    w = save(client, g).json()
+    assert w["graph"] == {"nodes": g["nodes"], "edges": [{"source": "c", "target": "a"}]} and w["layout"] == {}
+    body = {"name": "W", "enabled": True, "graph": g}
+    w = client.put(f"/api/workflows/{w['id']}", json={**body, "version": w["version"], "layout": {"a": {"x": 5, "y": 6}, "gone": {"x": 1}}}).json()
+    assert w["layout"] == {"a": {"x": 5, "y": 6, "collapsed": False}}
+    w = client.put(f"/api/workflows/{w['id']}", json={**body, "version": w["version"]}).json()
+    assert w["layout"]["a"]["x"] == 5
+
+
+def test_config(client):
+    found = client.get("/api/config").json()
+    assert found["timezone"] == "Europe/Paris" and {"slug": "echo", "name": "Echo"} in found["agents"]
+    assert {s["name"]: s["fields"] for s in found["signals"]}["github.issue"] == ["number", "title", "author", "labels_list"]
+    assert {a["name"]: a["fields"] for a in found["actions"]} == {"grafana.annotate": [], "grafana.silence": ["hours"], "tickets.create": ["project"]}
+
+
+def test_unknown_answers_are_ignored(client):
+    finish(client, id=f"{uuid.uuid4()}:a", result="x")
+    finish(client, id="-" * 36 + ":a", result="x")
+    engine.finish("nothing", Answer())
+
+
+@pytest.mark.skipif(not os.environ.get("KAFKA_BOOTSTRAP"), reason="no Kafka")
+def test_kafka(client):
+    from confluent_kafka import Consumer
+
+    from tisserin import kafka
+    w = save(client, graph({"s": ("signal", "shop.order"), "a": ("agent", "queue"), "b": ("agent", "echo")}, "s>a", "a>b")).json()
+    until(lambda: any(thread.name == "kafka" for thread in threading.enumerate()))
+    kafka.create_topics(["tisserin.signals.shop.order", "tisserin.finished"])
+    for bad in ([], {}, "text"):
+        kafka.send("tisserin.finished", bad)
+    kafka.send("tisserin.signals.shop.order", {"text": "one order"})
+    runs(client, w)
+    consumer = Consumer({**kafka.SERVERS, "group.id": uuid.uuid4().hex, "auto.offset.reset": "earliest"})
+    consumer.subscribe(["queue"])
+    request = until(lambda: (m := consumer.poll(0.5)) and not m.error() and json.loads(m.value()), 30)
+    consumer.close()
+    assert request["text"] == "one order" and request["agent"] == "queue"
+    kafka.send("tisserin.finished", {"id": request["id"], "result": "shipped"})
+    assert outputs(client, runs(client, w, status="done")[0])[1] == "shipped"

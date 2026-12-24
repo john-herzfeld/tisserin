@@ -1,0 +1,412 @@
+"""The API, under /api, and the editor, everywhere else."""
+import hashlib
+import hmac
+import json
+import logging
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path as File
+from typing import Literal
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field
+
+from . import __version__, config, db, engine, kafka, monitoring, tools
+from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
+from .graph import MAX_STEPS, TIMES, Graph, activation_errors, next_time, structure_errors, value_error, variables
+from .i18n import LANG, MESSAGES, t
+from .web import MAX_BYTES
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per address, with its parameters: they may be secret
+COOKIE = "tisserin"
+SESSION = hmac.new(TOKEN.encode(), b"session", hashlib.sha256).hexdigest() if TOKEN else ""
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    db.pool.open(wait=True)
+    db.migrate()
+    engine.runner, engine.clock = tools.Runner(engine.on_answer), engine.Clock()
+    engine.fail_interrupted()
+    engine.clock.start()
+    listener = kafka.Listener(engine.on_message, engine.on_finished) if config.KAFKA else None
+    if listener:
+        listener.start()
+    yield
+    if listener:
+        listener.stopping.set()
+        listener.join(10)
+    engine.clock.stopping = True
+    engine.clock.wake.set()
+    engine.clock.join(25)
+    engine.runner.close()
+    db.pool.close()
+
+
+def refuse(status: int, message: str, errors: list = ()) -> HTTPException:
+    return HTTPException(status, {"message": message, "errors": list(errors)})
+
+
+def same(given: str, expected: str) -> bool:
+    return hmac.compare_digest(given.encode(), expected.encode())
+
+
+def check_local(request: Request) -> None:
+    """Without a token, only this computer: neither a foreign page nor a borrowed domain name may use the browser to get in."""
+    host = urlsplit(f"//{request.headers.get('host', '')}").hostname or ""
+    origin = request.headers.get("origin")
+    if host not in config.HOSTS or origin and urlsplit(origin).netloc != request.headers["host"]:
+        raise refuse(403, t("Set TISSERIN_TOKEN, or add this name to TISSERIN_ALLOWED_HOSTS."))
+
+
+def check_user(request: Request) -> None:
+    if not TOKEN:
+        return check_local(request)
+    if not same(request.headers.get("authorization", ""), f"Bearer {TOKEN}") and not same(request.cookies.get(COOKIE, ""), SESSION):
+        raise refuse(401, t("Sign in in another tab, then try again."))
+
+
+def check_tool(request: Request) -> None:
+    """Applications and tools: their own token, in a header or, for those that cannot, in the address."""
+    if not WEBHOOK_TOKEN:
+        return check_local(request)
+    given = request.headers.get("authorization", "").removeprefix("Bearer ") or request.query_params.get("token", "")
+    if not same(given, WEBHOOK_TOKEN):
+        raise refuse(401, "wrong token")
+
+
+async def content_of(request: Request) -> object:
+    raw = b""
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > MAX_BYTES:
+            raise refuse(413, "over 900 kB")
+    text = raw.decode("utf-8", "replace")
+    try:
+        return json.loads(text)
+    except ValueError:
+        if "json" in request.headers.get("content-type", ""):
+            raise refuse(400, "invalid JSON")
+        return text
+
+
+app = FastAPI(title="Tisserin", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def protect(request: Request, call_next):
+    """No other site may show the editor in a frame, and the editor loads nothing from elsewhere."""
+    answer = await call_next(request)
+    answer.headers["content-security-policy"] = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+    answer.headers["x-content-type-options"] = "nosniff"
+    answer.headers["referrer-policy"] = "same-origin"
+    if not request.url.path.startswith("/api/"):
+        answer.headers["cache-control"] = "no-cache"
+    return answer
+
+
+private = APIRouter(prefix="/api", dependencies=[Depends(check_user)])
+hooks = APIRouter(prefix="/api", dependencies=[Depends(check_tool)])
+
+
+class NewWorkflow(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class Place(BaseModel):
+    """Where the editor draws a node. No effect on a run."""
+    x: float = Field(0, allow_inf_nan=False)
+    y: float = Field(0, allow_inf_nan=False)
+    collapsed: bool = False
+
+
+class Workflow(NewWorkflow):
+    version: int
+    enabled: bool
+    graph: Graph
+    layout: dict[str, Place] | None = None  # absent: the current one is kept
+
+
+class Start(BaseModel):
+    node: str
+    output: str = ""  # for an alert: firing or resolved
+
+
+class Login(BaseModel):
+    token: str
+
+
+def find(conn, workflow_id: int, lock: str = "") -> dict:
+    workflow = conn.execute(f"SELECT * FROM workflows WHERE id = %s AND deleted_at IS NULL {lock}", (workflow_id,)).fetchone()
+    if not workflow:
+        raise refuse(404, t("This workflow no longer exists."))
+    workflow["triggers"] = conn.execute(
+        "SELECT node_id, type, value, next_at FROM triggers WHERE workflow_id = %s", (workflow_id,)).fetchall()
+    return workflow
+
+
+@app.get("/healthz")
+def healthz():
+    db.query("SELECT 1")
+    return {"ok": True}
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+def metrics():
+    lines = ["# TYPE tisserin_runs gauge"]
+    lines += [f'tisserin_runs{{status="{r["status"]}"}} {r["n"]}' for r in db.query("SELECT status, count(*) n FROM runs GROUP BY 1 ORDER BY 1")]
+    lines.append("# TYPE tisserin_signals gauge")
+    lines += [f'tisserin_signals{{signal="{r["name"]}",routed="{str(r["routed"]).lower()}"}} {r["n"]}' for r in db.query(
+        "SELECT name, workflows > 0 AS routed, count(*) n FROM signals GROUP BY 1, 2 ORDER BY 1, 2")]
+    return "\n".join(lines) + "\n"
+
+
+# --- applications and tools ----------------------------------------------------------
+
+@hooks.post("/signals/{name}", status_code=202)
+async def receive_signal(name: str, request: Request):
+    """Any JSON. Sent again with the same delivery id, it starts nothing."""
+    if name not in config.SIGNALS:
+        raise refuse(404, f"unknown signal: set TISSERIN_SIGNAL_{name.upper().replace('.', '_').replace('-', '_')}")
+    event = request.headers.get("idempotency-key") or request.headers.get("x-github-delivery") or ""
+    return {"started": await run_in_threadpool(engine.on_message, name, await content_of(request), event)}
+
+
+@hooks.post("/alerts", status_code=202)
+async def receive_alerts(request: Request):
+    """The webhook of a Grafana contact point, or of Alertmanager."""
+    try:
+        signals = monitoring.received(await content_of(request))
+    except (KeyError, TypeError, AttributeError) as error:
+        raise refuse(400, f"not a Grafana notification: {error!r}")
+    return {"started": sum([await run_in_threadpool(engine.on_signal, monitoring.ALERT, s) for s in signals])}
+
+
+@hooks.post("/finished", status_code=202)
+async def receive_finished(request: Request):
+    """The end of an agent or an action that answers later."""
+    content = await content_of(request)
+    if not isinstance(content, dict) or not (content.get("id") or content.get("agent")):
+        raise refuse(400, "expected {id, status, result, error, url}")
+    await run_in_threadpool(engine.on_finished, content)
+    return {}
+
+
+# --- editor --------------------------------------------------------------------------
+
+@app.get("/api/language")
+def language():
+    """Open: the sign-in page needs it."""
+    return {"lang": LANG, "messages": MESSAGES}
+
+
+@app.post("/api/login", status_code=204)
+def login(body: Login, request: Request, response: Response):
+    if not TOKEN or not same(body.token.strip(), TOKEN):
+        time.sleep(1)
+        raise refuse(401, t("Wrong token."))
+    response.set_cookie(COOKIE, SESSION, max_age=30 * 86400, httponly=True, samesite="strict", secure=request.url.scheme == "https")
+
+
+@private.get("/config")
+def read_config():
+    """What this installation offers: the editor only shows nodes that can work."""
+    def described(name: str, fields: list[str]) -> dict:
+        app_name, _, rest = name.partition(".")
+        return {"name": name, "app": app_name, "label": config.title(rest), "fields": fields}
+    return {"timezone": config.ZONE.key, "agents": [{"slug": slug, "name": config.title(slug)} for slug in config.AGENTS],
+            "signals": [described(name, [f for f in signal.fields if f not in ("id", "text")]) for name, signal in config.SIGNALS.items()],
+            "actions": [described(name, config.settings(name)) for name in sorted(config.ACTIONS)],
+            "alerts": bool(config.GRAFANA), "logs": bool(config.LOKI), "metrics": bool(config.PROMETHEUS), "logLabel": config.LOKI_LABEL}
+
+
+@private.get("/workflows")
+def list_workflows():
+    return db.query("""
+        SELECT w.id, w.name, w.enabled, w.updated_at,
+               (SELECT min(next_at) FROM triggers t WHERE t.workflow_id = w.id) AS next_at,
+               (SELECT status FROM runs r WHERE r.workflow_id = w.id ORDER BY created_at DESC LIMIT 1) AS last_status
+        FROM workflows w WHERE w.deleted_at IS NULL ORDER BY lower(w.name), w.id""")
+
+
+@private.post("/workflows", status_code=201)
+def create_workflow(new: NewWorkflow):
+    with db.pool.connection() as conn:
+        created = conn.execute("INSERT INTO workflows (name) VALUES (%s) RETURNING id", (new.name,)).fetchone()
+        return find(conn, created["id"])
+
+
+@private.get("/workflows/{workflow_id}")
+def get_workflow(workflow_id: int):
+    with db.pool.connection() as conn:
+        return find(conn, workflow_id)
+
+
+@private.put("/workflows/{workflow_id}")
+def save_workflow(workflow_id: int, new: Workflow):
+    """A draft may be incomplete; an enabled workflow must be able to run."""
+    if errors := structure_errors(new.graph):
+        raise refuse(400, errors[0])
+    with db.pool.connection() as conn:
+        old = find(conn, workflow_id, "FOR UPDATE")
+        if old["version"] != new.version:
+            raise refuse(409, t("This workflow was saved elsewhere since you opened it."))
+        known = {(row["node_id"], row["value"]) for row in old["triggers"]}
+        if new.enabled and (errors := activation_errors(new.graph, known)):
+            raise refuse(422, t("This workflow cannot run yet."), errors)
+        ids = {n.id for n in new.graph.nodes}
+        layout = old["layout"] if new.layout is None else {i: p.model_dump() for i, p in new.layout.items()}
+        layout = {i: place for i, place in layout.items() if i in ids}
+        conn.execute("""UPDATE workflows SET name = %s, graph = %s, layout = %s, enabled = %s, version = version + 1,
+                        updated_at = now() WHERE id = %s""", (new.name, Jsonb(new.graph.stored()), Jsonb(layout), new.enabled, workflow_id))
+        engine.sync_triggers(conn, workflow_id, new.graph, new.enabled)
+        return find(conn, workflow_id)
+
+
+def cancel(conn, where: str, value: object) -> None:
+    for run in conn.execute(f"""UPDATE runs SET status = 'cancelled', finished_at = now()
+                                WHERE {where} = %s AND status = 'running' RETURNING id::text""", (value,)).fetchall():
+        engine.runner.stop(run["id"])
+
+
+@private.delete("/workflows/{workflow_id}", status_code=204)
+def delete_workflow(workflow_id: int):
+    """The history stays in the database; runs in progress stop here."""
+    with db.pool.connection() as conn:
+        find(conn, workflow_id, "FOR UPDATE")
+        conn.execute("UPDATE workflows SET deleted_at = now(), enabled = false WHERE id = %s", (workflow_id,))
+        conn.execute("DELETE FROM triggers WHERE workflow_id = %s", (workflow_id,))
+        conn.execute("DELETE FROM held WHERE workflow_id = %s", (workflow_id,))
+        cancel(conn, "workflow_id", workflow_id)
+
+
+@private.post("/workflows/{workflow_id}/runs", status_code=201)
+def start(workflow_id: int, body: Start):
+    """Runs now from a start, even when the workflow is disabled. A signal replays the last one received."""
+    with db.pool.connection() as conn:
+        workflow = find(conn, workflow_id)
+        graph = Graph.model_validate(workflow["graph"])
+        node = next((n for n in graph.nodes if n.id == body.node), None)
+        if not node or (node.type == "alert") != bool(body.output) or not (
+                node.type in ("signal", "alert", *TIMES) or graph.static(node)):
+            raise refuse(400, t("Only a signal, a time, or data nothing starts can be run."))
+        path = graph.reachable(node.id, body.output)
+        needed = path | {e.source for e in graph.edges if e.target in path and graph.static(graph.node(e.source))}
+        errors = [{"node": n.id, "text": text} for n in graph.nodes if n.id in needed and (text := value_error(n))]
+        if not any(graph.node(i).type in ("agent", "action") for i in path):
+            errors.append({"node": node.id, "text": t("Leads to no agent and no action.")})
+        if graph.activations(node.id, body.output) > MAX_STEPS:
+            errors.append({"node": node.id, "text": t("Over {count} steps.", count=MAX_STEPS)})
+        replayed = node.type in ("signal", "alert")
+        signal = engine.last_signal(node, body.output) if replayed else None
+        if replayed and not signal and not errors:
+            errors.append({"node": node.id, "text": t("Nothing received in 30 days: nothing to replay.")})
+        if errors:
+            raise refuse(422, t("Cannot run from this node."), errors)
+        run_id = engine.start_run(conn, workflow_id, workflow["graph"], node.id, signal=body.output,
+                                  output=signal["text"] if signal else None, context=variables([signal]) if signal else None)
+        if not run_id:
+            raise refuse(422, t("A filter stops the last signal received."))
+    engine.clock.wake.set()
+    return {"id": run_id}
+
+
+@private.get("/workflows/{workflow_id}/runs")
+def list_runs(workflow_id: int):
+    runs = db.query("""SELECT id::text, source, status, created_at, finished_at FROM runs
+                       WHERE workflow_id = %s ORDER BY created_at DESC LIMIT 20""", workflow_id)
+    steps = db.query("""SELECT s.run_id::text, s.key, s.node_id, s.status, s.error, s.url, n.node->>'type' AS type,
+                               coalesce(n.node->>'value', '') AS value
+                        FROM steps s JOIN runs r ON r.id = s.run_id
+                        JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id
+                        WHERE s.run_id = ANY(%s::uuid[]) AND n.node->>'type' IN ('agent', 'action', 'http', 'logs', 'metric', 'union', 'filter', 'group')
+                        ORDER BY s.created_at, s.key""", [r["id"] for r in runs])
+    for run in runs:
+        run["steps"] = [s for s in steps if s["run_id"] == run["id"]]
+    return runs
+
+
+@private.get("/runs/{run_id}/steps/{key}")
+def read_step(run_id: UUID, key: str):
+    """What a step received and answered."""
+    step = db.one("SELECT input, output, error, url FROM steps WHERE run_id = %s AND key = %s", run_id, key)
+    if not step:
+        raise refuse(404, "not found")
+    return step
+
+
+@private.post("/runs/{run_id}/cancel", status_code=204)
+def cancel_run(run_id: UUID):
+    """Nothing else leaves, and commands are stopped. A tool that answers later goes on by itself."""
+    with db.pool.connection() as conn:
+        cancel(conn, "id", run_id)
+
+
+def ask(service: str, call, *args):
+    try:
+        return call(*args)
+    except monitoring.ERRORS as error:
+        raise refuse(502, t("{service} does not answer: {error}", service=service, error=error or type(error).__name__))
+
+
+@private.get("/grafana")
+def browse_alerts():
+    return ask("Grafana", monitoring.rules)
+
+
+@private.get("/logs")
+def browse_logs():
+    return ask("Loki", monitoring.sources)
+
+
+@private.get("/metrics")
+def browse_metrics():
+    return ask("Prometheus", monitoring.metrics)
+
+
+@private.get("/metrics/{name}")
+def browse_metric(name: str = Path(pattern="^[a-zA-Z_:][a-zA-Z0-9_:]*$")):
+    return ask("Prometheus", monitoring.metric_labels, name)
+
+
+@private.get("/try")
+def try_query(kind: Literal["logs", "metric"], query: str = Query(max_length=5000), minutes: int = Query(60, ge=1, le=10080)):
+    """The beginning of what a query returns, to write it without running the workflow."""
+    if VARIABLE.search(query):
+        raise refuse(400, t("Replace the {{…}} with a value to test."))
+    try:
+        text = monitoring.logs(query, minutes, 20) if kind == "logs" else monitoring.metric(query)
+    except monitoring.ERRORS as error:
+        raise refuse(400, str(error) or type(error).__name__)
+    return {"text": text[:5000]}
+
+
+@private.get("/cron")
+def preview_cron(expression: str) -> datetime:
+    try:
+        return next_time("cron", expression)
+    except ValueError:
+        raise refuse(400, t("Invalid cron."))
+
+
+app.include_router(private)
+app.include_router(hooks)
+
+
+@app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
+def unknown(path: str):
+    raise refuse(404, "not found")
+
+
+static = File(__file__).with_name("static")
+if static.is_dir():
+    app.mount("/", StaticFiles(directory=static, html=True))

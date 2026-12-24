@@ -1,0 +1,32 @@
+"""The environment is read once, at import: it is set here, before anything else."""
+import os
+
+os.environ.update({
+    "TISSERIN_TIMEZONE": "Europe/Paris",
+    "TISSERIN_WORKERS": "8",
+    "TISSERIN_AGENT_ECHO": "cat",
+    "TISSERIN_AGENT_FAILING": "sh -c 'echo nope >&2; exit 3'",
+    "TISSERIN_AGENT_SLOW": "sh -c 'sleep 60; echo late'",
+    "TISSERIN_ACTION_TICKETS_CREATE": "printf '%s/%s' {{project}} {{text}}",
+    "TISSERIN_SIGNAL_GITHUB_ISSUE": "number=issue.number, title=issue.title, author=issue.user.login, labels_list=issue.labels.name, text=issue.body",
+    "TISSERIN_SIGNAL_SHOP_ORDER": "",
+    "TISSERIN_WEBHOOK_TOKEN": "hook",
+    "GRAFANA_URL": "http://127.0.0.1:1/grafana",
+    "LOKI_URL": "http://127.0.0.1:1",
+    "PROMETHEUS_URL": "http://127.0.0.1:1",
+})
+if os.environ.get("KAFKA_BOOTSTRAP"):
+    os.environ["TISSERIN_AGENT_QUEUE"] = "kafka:queue"
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from tisserin.app import app  # noqa: E402
+
+HOOK = {"authorization": "Bearer hook"}
+
+
+@pytest.fixture(scope="session")
+def client():
+    with TestClient(app, base_url="http://localhost:7474") as c:
+        yield c

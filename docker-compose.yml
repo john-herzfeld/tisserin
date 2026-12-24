@@ -1,0 +1,37 @@
+# docker compose up -d, then http://localhost:7474
+name: tisserin
+
+services:
+  tisserin:
+    build: .
+    restart: unless-stopped
+    init: true  # ends what commands leave behind
+    env_file: [{path: .env, required: false}]
+    environment:
+      DATABASE_URL: postgresql://tisserin:${POSTGRES_PASSWORD:-tisserin}@postgres:5432/tisserin
+      TISSERIN_HOST: 0.0.0.0
+      TISSERIN_PORT: 7474
+      TISSERIN_PUBLIC_URL: ${TISSERIN_PUBLIC_URL:-http://localhost:${TISSERIN_PORT:-7474}}
+    # Only this computer. To open it to a network, set TISSERIN_TOKEN first, then TISSERIN_BIND=0.0.0.0.
+    ports: ["${TISSERIN_BIND:-127.0.0.1}:${TISSERIN_PORT:-7474}:7474"]
+    extra_hosts: ["host.docker.internal:host-gateway"]  # your computer, for tools that run on it
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7474/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  postgres:
+    image: postgres:18.1
+    restart: unless-stopped
+    environment: {POSTGRES_USER: tisserin, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-tisserin}"}
+    volumes: ["data:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "tisserin", "-h", "127.0.0.1"]
+      interval: 3s
+      retries: 30
+
+volumes:
+  data:
