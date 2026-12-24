@@ -36,9 +36,10 @@ export function GroupField({ id, value }) {
 /** The settings of an action: the {{names}} its command or address uses. Left empty, a setting takes the field of the same name. */
 export function ActionSettings({ id, name, params }) {
   const { actions, known, setData } = useContext(Editor)
-  return actions.find(a => a.name === name)?.fields.map(field => <label key={field} className="input input-sm w-full nodrag">
+  const { fields, defaults } = actions.find(a => a.name === name) ?? {}
+  return fields?.map(field => <label key={field} className="input input-sm w-full nodrag">
     <span className="label">{fieldName(field)}</span>
-    <TextInput aria-label={field} placeholder={name === "grafana.silence" ? "24" : known.some(f => f.name === field) ? `{{${field}}}` : ""}
+    <TextInput aria-label={field} placeholder={known.some(f => f.name === field) ? `{{${field}}}` : defaults?.[field] ?? ""}
       value={params[field] ?? ""} onChange={text => {
         const { [field]: _, ...others } = params
         setData(id, { params: text ? { ...others, [field]: text } : others })

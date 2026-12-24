@@ -8,14 +8,13 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from . import config
-from .config import GRAFANA, LOKI, PROMETHEUS, ZONE
+from .config import ALERT, GRAFANA, LOKI, PROMETHEUS, ZONE
 from .i18n import t
 from .web import fetch
 
-ALERT = "grafana.alert"  # the signal an "alert" node waits for
 FIRING, RESOLVED, FOLDER = "firing", "resolved", "folder:"
 MAX_SERIES = 50
-HIDDEN = {"alertname", "grafana_folder"}
+HIDDEN = {"alertname", "grafana_folder", config.GRAFANA_GROUP_BY}
 ERRORS = (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError)
 # What the tools measure about themselves: at the end of the list.
 INTERNAL = ("go_", "process_", "prometheus_", "promhttp_", "pushgateway_", "scrape_", "net_")
@@ -100,6 +99,7 @@ def rules() -> list[dict]:
         for rule in group["rules"]:
             if rule.get("type") == "recording":
                 continue
+            folder = (rule.get("labels") or {}).get(config.GRAFANA_GROUP_BY) or group.get("file", "")
             alerts, notes = rule.get("alerts") or [], rule.get("annotations") or {}
             firing = [a for a in alerts if a["state"].lower().startswith(("alerting", "firing"))]
             found.append({
@@ -129,7 +129,7 @@ def received(payload: dict) -> list[dict]:
                  f"{t('Since')}: {alert.get('startsAt', '')}", f"{t('Labels')}: {shown(kept)}" if kept else ""]
         signals.append({"id": f"{key}:{status}:{alert.get('startsAt', '')}", "at": datetime.now(timezone.utc).isoformat(),
                         "text": "\n".join(filter(None, lines)), "status": status, "rule": uid[1] if uid else name, "title": name,
-                        "folder": labels.get("grafana_folder", ""), "severity": labels.get("severity", ""), "labels": kept})
+                        "folder": labels.get(config.GRAFANA_GROUP_BY) or labels.get("grafana_folder", ""), "severity": labels.get("severity", ""), "labels": kept})
     return signals
 
 

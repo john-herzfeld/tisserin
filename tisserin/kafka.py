@@ -4,12 +4,13 @@ import logging
 import threading
 import time
 
-from .config import ACTIONS, AGENTS, KAFKA, KAFKA_PREFIX, SIGNALS
+from .config import ACTIONS, AGENTS, ANSWERS, KAFKA, KAFKA_PREFIX, KAFKA_SIGNALS, SIGNALS
+from .graph import fill, variables
 
 log = logging.getLogger("tisserin.kafka")
 SERVERS = {"bootstrap.servers": KAFKA}
 FINISHED = f"{KAFKA_PREFIX}finished"
-SIGNAL = f"{KAFKA_PREFIX}signals."
+SIGNAL = KAFKA_SIGNALS
 
 
 def create_topics(topics: list[str]) -> None:
@@ -38,6 +39,19 @@ def send(topic: str, content: dict) -> None:
         raise RuntimeError(f"message not delivered to Kafka: {errors}")
 
 
+def translate(content: dict, fields: dict[str, str]) -> dict:
+    """The answer of a tool that has its own words: {id: "{{origin}}"}. A field is empty when what it needs is."""
+    known = {name: text for name, text in variables([{"id": "", **content}]).items() if text} | {
+        name: str(content[name]) for name in ("id", "text") if content.get(name)}
+
+    def value(template: str) -> str:
+        try:
+            return fill(template, known)
+        except ValueError:
+            return ""
+    return {**content, **{name: value(template) for name, template in fields.items()}}
+
+
 class Listener(threading.Thread):
     def __init__(self, on_signal, on_finished) -> None:
         super().__init__(name="kafka", daemon=True)
@@ -54,7 +68,8 @@ class Listener(threading.Thread):
 
     def listen(self) -> None:
         from confluent_kafka import Consumer
-        topics = [FINISHED, *(SIGNAL + name for name in SIGNALS)]
+        answers = {FINISHED: {}, **ANSWERS}
+        topics = [*answers, *(SIGNAL + name for name in SIGNALS)]
         create_topics(sorted({*topics, *(target.topic for target in (*AGENTS.values(), *ACTIONS.values()) if target.topic)}))
         consumer = Consumer({**SERVERS, "group.id": "tisserin", "auto.offset.reset": "earliest", "enable.auto.commit": False,
                              "topic.metadata.refresh.interval.ms": 10_000})
@@ -70,8 +85,8 @@ class Listener(threading.Thread):
                 # Another error leaves listen() without committing: the message will be read again.
                 try:
                     content = json.loads(message.value())
-                    if message.topic() == FINISHED:
-                        self.on_finished(content)
+                    if message.topic() in answers:
+                        self.on_finished(translate(content, answers[message.topic()]))
                     else:  # the place of a message is its id, unless the application gives one
                         self.on_signal(message.topic().removeprefix(SIGNAL), content, f"{message.partition()}-{message.offset()}")
                 except (ValueError, KeyError, TypeError, AttributeError) as error:

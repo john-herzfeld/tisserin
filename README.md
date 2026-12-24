@@ -36,7 +36,7 @@ An **agent** gets a text and answers with a text. An **action** does one thing i
 | an address | A `POST` with the JSON below. Headers come after ` \| `. |
 | `kafka:<topic>` | The same JSON, sent to a topic. |
 
-Each `{{name}}` becomes a setting of the node. Left empty, it takes the field of the same name from what started the workflow. In a command, a value is always a single argument, never a piece of shell. **Do not put a `{{name}}` inside `sh -c '…'`**: there it would become code.
+Each `{{name}}` becomes a setting of the node. Left empty, it takes the field of the same name from what started the workflow, then its default if you wrote `{{name=default}}`. In a command, a value is always a single argument, never a piece of shell. **Do not put a `{{name}}` inside `sh -c '…'`**: there it would become code.
 
 A command runs where Tisserin runs. With Docker, add the programs you need at the end of the [Dockerfile](Dockerfile), then `docker compose up -d --build`:
 
@@ -83,6 +83,20 @@ For alerts to arrive, add a contact point of type *Webhook* in Grafana with the 
 
 With `KAFKA_BOOTSTRAP`, signals are also read from `tisserin.signals.<app>.<what-happened>`, and answers from `tisserin.finished`, in the same formats.
 
+Tools that already speak over Kafka keep their own topics and words:
+
+```sh
+KAFKA_SIGNALS=signals.                    # signals.<app>.<what-happened>
+TISSERIN_AGENT_REVIEWER=kafka:sessions.requested | agent={{agent}}, prompt={{text}}, origin={{id}}
+TISSERIN_ANSWER_SESSIONS=kafka:sessions.finished | id={{origin}}, url=https://sessions.example.com/{{session_id}}
+```
+
+Alerts can come this way too: declare `TISSERIN_SIGNAL_GRAFANA_ALERT` with at least `status` (firing or resolved), `rule` (its uid), `title` and `folder`.
+
+### Names
+
+An application of several words ends with two underscores: `TISSERIN_SIGNAL_ISSUE_BOARD__ISSUE_CHANGED` is `issue-board.issue-changed`. `TISSERIN_NAMES=issue-board=GitHub, qa=QA Expert` sets what the editor shows.
+
 ## The nodes
 
 A node does one thing. Richer behaviour comes from connecting several.
@@ -122,6 +136,10 @@ tisserin
 ```
 
 One process at a time per database.
+
+## From a terminal
+
+`tisserin workflows` lists them, `tisserin schedule "Weekly review" --cron "0 9 * * 1"` changes when one runs: an agent can use it to set its own rhythm, from once a day to once a month. With Docker: `docker compose exec tisserin python -m tisserin workflows`.
 
 ## Good to know
 

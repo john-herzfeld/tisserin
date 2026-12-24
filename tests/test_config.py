@@ -18,12 +18,12 @@ def load(expression: str, **env):
 def test_names_and_targets():
     env = {"TISSERIN_AGENT_CODE_REVIEW": "claude -p --model {{model}}", "TISSERIN_AGENT_OFF": "",
            "TISSERIN_ACTION_SLACK_POST": "https://hooks.example/{{channel}} | Authorization: Bearer a:b"}
-    found = load("[list(config.AGENTS), config.settings('slack.post'), config.ACTIONS['slack.post'].headers, config.AGENTS['code-review'].settings]", **env)
+    found = load("[list(config.AGENTS), list(config.settings('slack.post')), config.ACTIONS['slack.post'].headers, list(config.AGENTS['code-review'].settings)]", **env)
     assert json.loads(found.stdout) == [["code-review"], ["channel"], {"Authorization": "Bearer a:b"}, ["model"]]
 
 
 @pytest.mark.parametrize("name, value, said", [
-    ("TISSERIN_AGENT_A", "kafka:topic", "KAFKA_BOOTSTRAP"), ("TISSERIN_AGENT_A", "cat 'x", "quotation"),
+    ("TISSERIN_AGENT_A", "kafka:topic", "KAFKA_BOOTSTRAP"), ("TISSERIN_ANSWER_A", "kafka:x", "KAFKA_BOOTSTRAP"), ("TISSERIN_SIGNAL_GRAFANA_ALERT", "status", "folder"), ("TISSERIN_AGENT_A", "cat 'x", "quotation"),
     ("TISSERIN_AGENT_A", "https://x | nope", "Header"), ("TISSERIN_ACTION_POST", "cat", "two parts"),
     ("TISSERIN_SIGNAL_A_B", "at=x", "'at'"), ("TISSERIN_WORKERS", "0", "whole number"), ("TISSERIN_TIMEZONE", "Mars/Base", "TISSERIN_TIMEZONE")])
 def test_a_wrong_value_names_its_variable(name, value, said):
@@ -40,3 +40,12 @@ def test_languages():
 
 def test_a_command_is_not_a_shell():
     assert parse_target("X", "echo a | b").command == ("echo", "a", "|", "b")
+
+
+def test_names_of_several_words_and_kafka_formats():
+    env = {"KAFKA_BOOTSTRAP": "x", "TISSERIN_SIGNAL_ISSUE_BOARD__ISSUE_CHANGED": "", "TISSERIN_NAMES": "issue-board=GitHub, issue-board.issue-changed=Issue",
+           "TISSERIN_ACTION_NEWS_ITEMS": "kafka:news | id={{id}}, text={{text}}, days={{ days = 7 }}, type={{type=}}"}
+    found = load("[list(config.SIGNALS), config.title('issue-board'), config.title('issue-changed', 'issue-board.issue-changed'),"
+                 "config.settings('news.items'), config.ACTIONS['news.items'].fields]", **env)
+    assert json.loads(found.stdout) == [["issue-board.issue-changed"], "GitHub", "Issue", {"days": "7", "type": ""},
+                                        {"id": "{{id}}", "text": "{{text}}", "days": "{{days=7}}", "type": "{{type=}}"}]

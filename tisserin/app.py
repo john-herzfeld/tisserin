@@ -214,7 +214,8 @@ def login(body: Login, request: Request, response: Response):
     if not TOKEN or not same(body.token.strip(), TOKEN):
         time.sleep(1)
         raise refuse(401, t("Wrong token."))
-    response.set_cookie(COOKIE, SESSION, max_age=30 * 86400, httponly=True, samesite="strict", secure=request.url.scheme == "https")
+    response.set_cookie(COOKIE, SESSION, max_age=30 * 86400, httponly=True, samesite="strict", 
+                        secure=request.headers.get("x-forwarded-proto", request.url.scheme) == "https")
 
 
 @private.get("/config")
@@ -222,10 +223,10 @@ def read_config():
     """What this installation offers: the editor only shows nodes that can work."""
     def described(name: str, fields: list[str]) -> dict:
         app_name, _, rest = name.partition(".")
-        return {"name": name, "app": app_name, "label": config.title(rest), "fields": fields}
+        return {"name": name, "app": app_name, "appLabel": config.title(app_name), "label": config.title(rest, name), "fields": fields}
     return {"timezone": config.ZONE.key, "agents": [{"slug": slug, "name": config.title(slug)} for slug in config.AGENTS],
             "signals": [described(name, [f for f in signal.fields if f not in ("id", "text")]) for name, signal in config.SIGNALS.items()],
-            "actions": [described(name, config.settings(name)) for name in sorted(config.ACTIONS)],
+            "actions": [described(name, list(config.settings(name))) | {"defaults": config.settings(name)} for name in sorted(config.ACTIONS)],
             "alerts": bool(config.GRAFANA), "logs": bool(config.LOKI), "metrics": bool(config.PROMETHEUS), "logLabel": config.LOKI_LABEL}
 
 

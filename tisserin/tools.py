@@ -48,8 +48,8 @@ class Job:
         # A setting left empty takes the value of the same name in what started the workflow.
         given = {name: fill(value, self.known) for name, value in self.node.params.items() if value.strip()}
         names = config.settings(self.node.value) if self.node.type == "action" else self.target.settings
-        self.params = {name: given.get(name, self.context.get(name, "")) for name in names}
-        if missing := [name for name in self.target.settings if name not in given and name not in self.context]:
+        self.params = {name: given.get(name, self.context.get(name, default or "")) for name, default in names.items()}
+        if missing := [name for name, default in self.target.settings.items() if default is None and name not in given and name not in self.context]:
             raise ValueError(t("Missing: {names}", names=", ".join(missing)))
 
     @property
@@ -57,8 +57,10 @@ class Job:
         return {**self.context, "text": self.text}
 
     def request(self) -> dict:
-        return {"id": self.id, self.node.type: self.node.value, "text": self.text, "params": self.params,
-                "at": datetime.now(timezone.utc).isoformat(), "callback": f"{config.PUBLIC_URL}/api/finished"}
+        given = {"id": self.id, self.node.type: self.node.value, "text": self.text, "at": datetime.now(timezone.utc).isoformat()}
+        if self.target.fields:
+            return {name: fill(text, {**self.context, **self.params, **given}) for name, text in self.target.fields.items()}
+        return {**given, "params": self.params, "callback": f"{config.PUBLIC_URL}/api/finished"}
 
 
 class Runner:
@@ -164,7 +166,7 @@ def parse_answer(found: dict) -> Answer:
               for k in ("status", "result", "error", "url") if (v := found.get(k)) is not None}
     failed = values.get("status", "done") != "done" or "status" not in values and bool(values.get("error"))
     url = values.get("url", "")
-    return Answer("failed" if failed else "done", values.get("result", ""), values.get("error", "") or (t("The tool refused.") if failed else ""),
+    return Answer("failed" if failed else "done", values.get("result", ""), values.get("error", "") or (t("Stopped") if values.get("status") == "stopped" else t("The tool refused.") if failed else ""),
                   url if url.startswith(("http://", "https://")) else "")
 
 

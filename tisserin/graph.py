@@ -73,6 +73,8 @@ def fill(text: str, known: dict[str, str], quoted: bool = False) -> str:
     """Replaces the {{names}}. quoted: for a query, where the value is between quotes. ValueError when one is missing."""
     def value(match: re.Match) -> str:
         if match[1] not in known:
+            if match[2] is not None:
+                return match[2]
             raise ValueError(t("{name} is not in what started this workflow", name=match[0]))
         return json.dumps(known[match[1]], ensure_ascii=False)[1:-1] if quoted else known[match[1]]
     return VARIABLE.sub(value, text)

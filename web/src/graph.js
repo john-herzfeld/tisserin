@@ -44,8 +44,7 @@ export const FOLDER = "folder:"
 export const outputsOf = type => type === "alert" ? { firing: t("Start"), resolved: t("End") } : { "": null }
 export const isData = type => ["prompt", "json", "http", "logs", "metric"].includes(type)
 export const appOf = name => name.split(".")[0]
-const NAMES = { github: "GitHub", gitlab: "GitLab" }
-export const appName = app => NAMES[app] ?? app.charAt(0).toUpperCase() + app.slice(1)
+export const appName = app => [...settings.signals, ...settings.actions].find(item => item.app === app)?.appLabel ?? app.charAt(0).toUpperCase() + app.slice(1)
 export const familyOf = (type, value) => type === "action" && appOf(value) === GRAFANA ? "sources" : TYPES[type].family
 const appsOf = list => [...new Set(list.map(item => item.app))].filter(app => app !== GRAFANA)
 

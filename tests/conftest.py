@@ -16,7 +16,12 @@ os.environ.update({
     "PROMETHEUS_URL": "http://127.0.0.1:1",
 })
 if os.environ.get("KAFKA_BOOTSTRAP"):
-    os.environ["TISSERIN_AGENT_QUEUE"] = "kafka:queue"
+    os.environ.update({
+        "TISSERIN_AGENT_QUEUE": "kafka:queue",
+        "TISSERIN_AGENT_OFFICE": "kafka:office | agent={{agent}}, prompt={{text}}, origin={{id}}, level={{level=low}}",
+        "TISSERIN_ANSWER_OFFICE": "kafka:office-finished | id={{origin}}, url=https://office/{{session}}",
+        "TISSERIN_SIGNAL_GRAFANA_ALERT": "status, rule, title, folder=domain, severity, labels",
+    })
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

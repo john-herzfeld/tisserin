@@ -11,7 +11,9 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
+
 from tisserin import app as web, config, db, engine, monitoring
+from tisserin.__main__ import main
 from tisserin.config import ZONE, Target
 from tisserin.graph import Graph, Node, activation_errors, next_time, structure_errors, value_error
 from tisserin.tools import Answer
@@ -259,7 +261,7 @@ def test_a_late_answer_resumes_a_failed_run(client):
     start(client, w, "p")
     [(_, step)] = received(first)
     finish(client, id=step, status="stopped")
-    assert runs(client, w, status="failed")[0]["steps"][0]["error"] == "The tool refused."
+    assert runs(client, w, status="failed")[0]["steps"][0]["error"] == "Stopped"
     finish(client, id=step, result="this time yes")
     assert received(second)[0][0] == "this time yes" and runs(client, w)[0]["status"] == "running"
 
@@ -649,22 +651,59 @@ def test_unknown_answers_are_ignored(client):
     engine.finish("nothing", Answer())
 
 
-@pytest.mark.skipif(not os.environ.get("KAFKA_BOOTSTRAP"), reason="no Kafka")
-def test_kafka(client):
+def test_command_line(client, capsys):
+    w = save(client, graph({"c": ("cron", "0 9 * * *"), "a": ("agent", "echo")}, "c>a"), name="Rhythm").json()
+    main(["schedule", "Rhythm", "--cron", "0 11 * * 1"])
+    assert "0 9 * * * -> 0 11 * * 1. Next: " in capsys.readouterr().out
+    assert client.get(f"/api/workflows/{w['id']}").json()["graph"]["nodes"][0]["value"] == "0 11 * * 1"
+    for cron in ("* * * * *", "0 0 1 1 *", "x"):
+        with pytest.raises(SystemExit):
+            main(["schedule", "Rhythm", "--cron", cron])
+    main(["workflows"])
+    assert next(x for x in json.loads(capsys.readouterr().out) if x["name"] == "Rhythm")["agents"] == ["echo"]
+
+
+needs_kafka = pytest.mark.skipif(not os.environ.get("KAFKA_BOOTSTRAP"), reason="no Kafka")
+
+
+def read(topic, wanted=lambda _: True):
     from confluent_kafka import Consumer
 
     from tisserin import kafka
+    consumer = Consumer({**kafka.SERVERS, "group.id": uuid.uuid4().hex, "auto.offset.reset": "earliest"})
+    consumer.subscribe([topic])
+    try:
+        return until(lambda: (m := consumer.poll(0.5)) and not m.error() and wanted(found := json.loads(m.value())) and found, 30)
+    finally:
+        consumer.close()
+
+
+@needs_kafka
+def test_kafka(client):
+    from tisserin import kafka
     w = save(client, graph({"s": ("signal", "shop.order"), "a": ("agent", "queue"), "b": ("agent", "echo")}, "s>a", "a>b")).json()
-    until(lambda: any(thread.name == "kafka" for thread in threading.enumerate()))
     kafka.create_topics(["tisserin.signals.shop.order", "tisserin.finished"])
     for bad in ([], {}, "text"):
         kafka.send("tisserin.finished", bad)
     kafka.send("tisserin.signals.shop.order", {"text": "one order"})
     runs(client, w)
-    consumer = Consumer({**kafka.SERVERS, "group.id": uuid.uuid4().hex, "auto.offset.reset": "earliest"})
-    consumer.subscribe(["queue"])
-    request = until(lambda: (m := consumer.poll(0.5)) and not m.error() and json.loads(m.value()), 30)
-    consumer.close()
-    assert request["text"] == "one order" and request["agent"] == "queue"
+    request = read("queue", lambda found: found["text"] == "one order")
+    assert request["agent"] == "queue"
     kafka.send("tisserin.finished", {"id": request["id"], "result": "shipped"})
     assert outputs(client, runs(client, w, status="done")[0])[1] == "shipped"
+
+
+@needs_kafka
+def test_a_tool_keeps_its_own_words(client):
+    from tisserin import kafka
+    w = save(client, graph({"g": ("alert", "folder:kitchen"), "a": ("agent", "office")}, "g:firing>a")).json()
+    kafka.create_topics(["tisserin.signals.grafana.alert"])
+    kafka.send("tisserin.signals.grafana.alert", {"id": uuid.uuid4().hex, "text": "too hot", "status": "firing", "rule": "oven", "title": "Oven",
+                                                  "domain": "kitchen", "severity": "critical", "labels": {"host": "mars"}})
+    [run] = runs(client, w)
+    request = read("office", lambda found: found["origin"].startswith(run["id"]))
+    assert request == {"agent": "office", "prompt": "too hot", "origin": f"{run['id']}:a", "level": "low"}
+    assert db.one("SELECT context FROM runs WHERE id = %s", run["id"])["context"]["host"] == "mars"
+    kafka.send("office-finished", {"origin": request["origin"], "session": "s1", "status": "done", "result": "cooler"})
+    [step] = runs(client, w, status="done")[0]["steps"]
+    assert step["url"] == "https://office/s1"
