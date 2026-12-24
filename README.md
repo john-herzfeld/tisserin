@@ -69,7 +69,7 @@ When an agent finishes by itself, outside any workflow, `POST /api/finished` wit
 TISSERIN_SIGNAL_GITHUB_ISSUE=number=issue.number, title=issue.title, author=issue.user.login, text=issue.body
 ```
 
-declares `POST /api/signals/github.issue`. Point any webhook at it. The fields are read in the JSON it sends; they can be filtered, and used as `{{number}}` in later nodes. `text` is what the next node gets; without it, the whole JSON.
+declares `POST /api/signals/github.issue`. Point any webhook at it: the node has a button that copies its address. The fields are read in the JSON it sends; they can be filtered, and used as `{{number}}` in later nodes. `text` is what the next node gets; without it, the whole JSON.
 
 The same event sent twice starts nothing the second time: it is known by its `id` field if you declare one, or by the `Idempotency-Key` or `X-GitHub-Delivery` header.
 
@@ -97,6 +97,22 @@ Alerts can come this way too: declare `TISSERIN_SIGNAL_GRAFANA_ALERT` with at le
 
 An application of several words ends with two underscores: `TISSERIN_SIGNAL_ISSUE_BOARD__ISSUE_CHANGED` is `issue-board.issue-changed`. `TISSERIN_NAMES=issue-board=GitHub, qa=QA Expert` sets what the editor shows.
 
+### Accounts
+
+People can sign in with the accounts they already have (Authentik, Keycloak, Entra ID, Google, Okta…: any OpenID Connect provider). Register a confidential client there, with the redirect address `https://<tisserin>/api/login/callback`, then:
+
+```sh
+TISSERIN_PUBLIC_URL=https://tisserin.example.com
+TISSERIN_OIDC_ISSUER=https://id.example.com
+TISSERIN_OIDC_CLIENT_ID=tisserin
+TISSERIN_OIDC_CLIENT_SECRET=…
+TISSERIN_OIDC_USERS=ana@example.com, @example.org, bob
+```
+
+`TISSERIN_OIDC_USERS` lists who may enter: an address, a whole domain, a user name, or `*` for everyone the provider lets through. An address only counts when the provider says it is verified. Use a user name only if people cannot choose their own. A session lasts 30 days, and ends when its entry is removed from the list. Everyone who enters has the same rights.
+
+`TISSERIN_TOKEN` still works next to it, for scripts. Applications need it, or `TISSERIN_WEBHOOK_TOKEN`.
+
 ## The nodes
 
 A node does one thing. Richer behaviour comes from connecting several.
@@ -118,8 +134,8 @@ Three kinds of cable: *data trigger* starts a node and brings it data, *trigger*
 
 **Whoever can edit a workflow can run your agents and actions with any text.** Treat access to Tisserin like access to these tools.
 
-- Without `TISSERIN_TOKEN`, Tisserin only answers to this computer.
-- Before opening it to a network, set `TISSERIN_TOKEN`, and put it behind HTTPS.
+- Without `TISSERIN_TOKEN` or [accounts](#accounts), Tisserin only answers to this computer.
+- Before opening it to a network, set one of them, and put it behind HTTPS.
 - Give applications another token with `TISSERIN_WEBHOOK_TOKEN`. It goes in `Authorization: Bearer …`, or in `?token=…` for those that only take an address.
 - What a signal brings (the text of an issue, for example) is written by strangers. An agent that reads it can be tricked: give it only the rights it needs.
 - The **HTTP** node reads any address the server can reach, your private network included.
@@ -140,6 +156,10 @@ One process at a time per database.
 ## From a terminal
 
 `tisserin workflows` lists them, `tisserin schedule "Weekly review" --cron "0 9 * * 1"` changes when one runs: an agent can use it to set its own rhythm, from once a day to once a month. With Docker: `docker compose exec tisserin python -m tisserin workflows`.
+
+## Move a workflow
+
+**Export** saves a workflow in a JSON file, **Import** creates one from it, off. The file holds your prompts and the names of your tools, not their settings.
 
 ## Good to know
 

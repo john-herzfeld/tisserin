@@ -31,7 +31,7 @@ globalThis.matchMedia = () => touch
 const { act } = await import("react")
 const { createRoot } = await import("react-dom/client")
 const { settings } = await import("./settings.js")
-Object.assign(settings, { timezone: "Europe/Paris", alerts: true, logs: true, metrics: true, agents: [{ name: "Review <b>", slug: "a1" }],
+Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.example", alerts: true, logs: true, metrics: true, agents: [{ name: "Review <b>", slug: "a1" }],
   signals: [{ name: "news.briefing", app: "news", label: "Briefing", fields: ["reader", "hour"] }],
   actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours"] },
     { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] }] })
@@ -280,6 +280,42 @@ test("app: choose a signal, filter it with a node, replay it", async () => {
   assert.ok(button("Save").disabled)
   await click(button("Run"))
   assert.deepEqual(calls.findLast(([method]) => method === "POST")[2], { node: nodes[0].id, output: "" })
+})
+
+test("the address of a signal is copied", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("app", "News")
+  await pick("Briefing")
+  let copied
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async text => { copied = text } } } })
+  await click(button("Address"))
+  assert.equal(copied, "https://tisserin.example/api/signals/news.briefing")
+  assert.ok(button("Copied"))
+})
+
+test("export, then import", async () => {
+  await mount()
+  await click(button("News"))
+  let file
+  URL.createObjectURL = blob => { file = blob; return "blob:x" }
+  URL.revokeObjectURL = () => {}
+  await click(button("Export"))
+  const text = await file.text()
+  assert.equal(JSON.parse(text).name, "News")
+  await click(button("All"))
+  const load = async content => {
+    const input = document.querySelector("input[type=file]")
+    Object.defineProperty(input, "files", { configurable: true, value: [{ text: async () => content }] })
+    await act(async () => input.dispatchEvent(new window.Event("change", { bubbles: true })))
+    await settle()
+  }
+  await load("{}")
+  assert.match(document.querySelector("[role=alert]").textContent, /not a Tisserin workflow/)
+  await load(text)
+  const [, , sent] = calls.findLast(([method]) => method === "POST")
+  assert.deepEqual([sent.name, sent.graph.nodes.length, sent.graph.edges.length], ["News", 3, 1])
+  assert.ok(button("Save"))
 })
 
 test("menu: families, search with the keyboard, closing", async () => {

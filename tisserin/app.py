@@ -13,12 +13,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import __version__, config, db, engine, kafka, monitoring, tools
+from . import __version__, config, db, engine, kafka, monitoring, sso, tools
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
 from .graph import MAX_STEPS, TIMES, Graph, activation_errors, next_time, structure_errors, value_error, variables
 from .i18n import LANG, MESSAGES, t
@@ -26,7 +26,8 @@ from .web import MAX_BYTES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per address, with its parameters: they may be secret
-COOKIE = "tisserin"
+COOKIE, SIGNING_IN = "tisserin", "tisserin-login"
+log = logging.getLogger("tisserin")
 SESSION = hmac.new(TOKEN.encode(), b"session", hashlib.sha256).hexdigest() if TOKEN else ""
 
 
@@ -60,7 +61,7 @@ def same(given: str, expected: str) -> bool:
 
 
 def check_local(request: Request) -> None:
-    """Without a token, only this computer: neither a foreign page nor a borrowed domain name may use the browser to get in."""
+    """Without a sign-in, only this computer: neither a foreign page nor a borrowed domain name may use the browser to get in."""
     host = urlsplit(f"//{request.headers.get('host', '')}").hostname or ""
     origin = request.headers.get("origin")
     if host not in config.HOSTS or origin and urlsplit(origin).netloc != request.headers["host"]:
@@ -68,15 +69,19 @@ def check_local(request: Request) -> None:
 
 
 def check_user(request: Request) -> None:
-    if not TOKEN:
+    if not TOKEN and not config.OIDC_ISSUER:
         return check_local(request)
-    if not same(request.headers.get("authorization", ""), f"Bearer {TOKEN}") and not same(request.cookies.get(COOKIE, ""), SESSION):
+    cookie = request.cookies.get(COOKIE, "")
+    by_token = TOKEN and (same(request.headers.get("authorization", ""), f"Bearer {TOKEN}") or same(cookie, SESSION))
+    if not by_token and not (config.OIDC_ISSUER and sso.is_open(cookie)):
         raise refuse(401, t("Sign in in another tab, then try again."))
 
 
 def check_tool(request: Request) -> None:
     """Applications and tools: their own token, in a header or, for those that cannot, in the address."""
     if not WEBHOOK_TOKEN:
+        if config.OIDC_ISSUER:
+            raise refuse(401, "set TISSERIN_WEBHOOK_TOKEN")
         return check_local(request)
     given = request.headers.get("authorization", "").removeprefix("Bearer ") or request.query_params.get("token", "")
     if not same(given, WEBHOOK_TOKEN):
@@ -127,6 +132,12 @@ class Place(BaseModel):
     x: float = Field(0, allow_inf_nan=False)
     y: float = Field(0, allow_inf_nan=False)
     collapsed: bool = False
+
+
+class Created(NewWorkflow):
+    """With a graph: a workflow exported here or elsewhere."""
+    graph: Graph = Graph(nodes=[], edges=[])
+    layout: dict[str, Place] = {}
 
 
 class Workflow(NewWorkflow):
@@ -206,7 +217,7 @@ async def receive_finished(request: Request):
 @app.get("/api/language")
 def language():
     """Open: the sign-in page needs it."""
-    return {"lang": LANG, "messages": MESSAGES}
+    return {"lang": LANG, "messages": MESSAGES, "sso": bool(config.OIDC_ISSUER), "token": bool(TOKEN)}
 
 
 @app.post("/api/login", status_code=204)
@@ -214,8 +225,49 @@ def login(body: Login, request: Request, response: Response):
     if not TOKEN or not same(body.token.strip(), TOKEN):
         time.sleep(1)
         raise refuse(401, t("Wrong token."))
-    response.set_cookie(COOKIE, SESSION, max_age=30 * 86400, httponly=True, samesite="strict", 
-                        secure=request.headers.get("x-forwarded-proto", request.url.scheme) == "https")
+    remember(request, response, SESSION)
+
+
+def is_https(request: Request) -> bool:
+    return request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
+
+
+def remember(request: Request, response: Response, session: str) -> None:
+    response.set_cookie(COOKIE, session, max_age=sso.SECONDS, httponly=True, samesite="strict", secure=is_https(request))
+
+
+@app.get("/api/login/start")
+def start_sign_in(request: Request):
+    if not config.OIDC_ISSUER:
+        raise refuse(404, "not found")
+    try:
+        address, kept = sso.begin()
+    except sso.ERRORS as error:
+        log.warning("sign-in: %s does not answer: %r", config.OIDC_ISSUER, error)
+        return RedirectResponse("/#unreachable", 303)
+    answer = RedirectResponse(address, 303)
+    answer.set_cookie(SIGNING_IN, kept, max_age=600, path="/api/login", httponly=True, samesite="lax", secure=is_https(request))
+    return answer
+
+
+@app.get("/api/login/callback")
+def finish_sign_in(request: Request, code: str = "", state: str = "", error: str = ""):
+    if not config.OIDC_ISSUER:
+        raise refuse(404, "not found")
+    try:
+        user = sso.finish(code, state, request.cookies.get(SIGNING_IN, ""))
+        entry = sso.allowed(user)
+        if not entry:
+            log.warning("sign-in: %r (email %r, verified: %r) is not in TISSERIN_OIDC_USERS",
+                        user.get("preferred_username"), user.get("email"), user.get("email_verified"))
+    except sso.ERRORS as problem:
+        log.warning("sign-in refused: %r", error or problem)
+        entry = ""
+    answer = RedirectResponse("/" if entry else "/#refused", 303)
+    if entry:
+        remember(request, answer, sso.session(entry))
+    answer.delete_cookie(SIGNING_IN, path="/api/login")
+    return answer
 
 
 @private.get("/config")
@@ -224,7 +276,7 @@ def read_config():
     def described(name: str, fields: list[str]) -> dict:
         app_name, _, rest = name.partition(".")
         return {"name": name, "app": app_name, "appLabel": config.title(app_name), "label": config.title(rest, name), "fields": fields}
-    return {"timezone": config.ZONE.key, "agents": [{"slug": slug, "name": config.title(slug)} for slug in config.AGENTS],
+    return {"timezone": config.ZONE.key, "address": config.PUBLIC_URL, "agents": [{"slug": slug, "name": config.title(slug)} for slug in config.AGENTS],
             "signals": [described(name, [f for f in signal.fields if f not in ("id", "text")]) for name, signal in config.SIGNALS.items()],
             "actions": [described(name, list(config.settings(name))) | {"defaults": config.settings(name)} for name in sorted(config.ACTIONS)],
             "alerts": bool(config.GRAFANA), "logs": bool(config.LOKI), "metrics": bool(config.PROMETHEUS), "logLabel": config.LOKI_LABEL}
@@ -240,9 +292,15 @@ def list_workflows():
 
 
 @private.post("/workflows", status_code=201)
-def create_workflow(new: NewWorkflow):
+def create_workflow(new: Created):
+    """Always disabled: an imported workflow may name tools that do not exist here."""
+    if errors := structure_errors(new.graph):
+        raise refuse(400, errors[0])
+    ids = {n.id for n in new.graph.nodes}
+    layout = {i: p.model_dump() for i, p in new.layout.items() if i in ids}
     with db.pool.connection() as conn:
-        created = conn.execute("INSERT INTO workflows (name) VALUES (%s) RETURNING id", (new.name,)).fetchone()
+        created = conn.execute("INSERT INTO workflows (name, graph, layout) VALUES (%s, %s, %s) RETURNING id",
+                               (new.name, Jsonb(new.graph.stored()), Jsonb(layout))).fetchone()
         return find(conn, created["id"])
 
 

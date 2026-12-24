@@ -7,6 +7,7 @@ import { api, when } from "./api.js"
 import { cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, link, signature, toFlow, TYPES, variables } from "./graph.js"
 import { AddMenu } from "./menu.jsx"
 import { Editor, NodeSheet, nodeTypes, STEPS } from "./nodes.jsx"
+import { exported, parseExport } from "./transfer.js"
 import { settings, t } from "./settings.js"
 import { Sheet, useTouch } from "./touch.jsx"
 
@@ -39,12 +40,20 @@ function remembered() {
   }
 }
 
-function List({ workflows, open, create }) {
+function List({ workflows, open, create, load }) {
   return (
     <div className="card bg-base-100 shadow-sm"><div className="card-body">
       <div className="flex items-center justify-between">
         <h1 className="card-title">Workflows</h1>
-        <button className="btn btn-primary btn-sm" onClick={create}>{t("New workflow")}</button>
+        <span className="flex gap-2">
+          <label className="btn btn-sm">{t("Import")}
+            <input type="file" accept=".json,application/json" className="sr-only" aria-label={t("Import")} onChange={event => {
+              const [file] = event.target.files
+              event.target.value = "" // the same file can be chosen again
+              if (file) load(file)
+            }} /></label>
+          <button className="btn btn-primary btn-sm" onClick={create}>{t("New workflow")}</button>
+        </span>
       </div>
       {!workflows ? <p>{t("Loading…")}</p> : !workflows.length ? <p>{t("No workflow")}</p> :
         <div className="overflow-x-auto"><table className="table">
@@ -212,11 +221,13 @@ export function App() {
     }
   }, [patch])
 
-  const create = () => attempt(async () => {
-    const workflow = await api("workflows", "POST", { name: t("New workflow") })
+  const insert = content => attempt(async () => {
+    const workflow = await api("workflows", "POST", await content())
     setTabs(all => [...all, openTab(workflow)])
     setActive(workflow.id)
   })
+  const create = () => insert(() => ({ name: t("New workflow") }))
+  const load = file => insert(async () => parseExport(await file.text()))
   const close = target => {
     if (isDirty(target) && !confirm(t("Close “{name}” without saving?", { name: target.name }))) return
     setTabs(all => all.filter(t => t.id !== target.id))
@@ -341,7 +352,7 @@ export function App() {
         <button className="tab" aria-label={t("Create a workflow")} title={t("New workflow")} onClick={create}>+</button>
       </div>}
       {failure && <div role="alert" className="alert alert-error">{failure}</div>}
-      {!tab ? <List workflows={workflows} open={open} create={create} /> : <>
+      {!tab ? <List workflows={workflows} open={open} create={create} load={load} /> : <>
         <div className={touch ? "flex items-center gap-1.5" : "flex flex-wrap items-center gap-2"}>
           {touch && <button className="btn btn-ghost btn-square" aria-label={t("Back")} onClick={() => setActive(null)}>‹</button>}
           <input className={touch ? "input flex-1 min-w-0" : "input input-sm w-64"} aria-label={t("Name of the workflow")} maxLength="80" value={tab.name}
@@ -354,7 +365,8 @@ export function App() {
               aria-label={t("On")} onChange={() => save(tab, !tab.enabled)} />{!touch && t("On")}</label>
           <button className={`btn btn-primary ${touch ? "btn-square" : "btn-sm"}`} aria-label={t("Save")} disabled={busy || !tab.name.trim() || !isDirty(tab)} onClick={() => save(tab)}>{touch ? "✓" : t("Save")}</button>
           {touch ? <button className="btn btn-ghost btn-square" aria-label={t("More")} onClick={() => { unselect(); setMore(true) }}>⋮</button>
-            : <button className="btn btn-sm btn-ghost" onClick={() => destroy(tab)}>{t("Delete")}</button>}
+            : <><button className="btn btn-sm btn-ghost" onClick={() => exported(tab)}>{t("Export")}</button>
+              <button className="btn btn-sm btn-ghost" onClick={() => destroy(tab)}>{t("Delete")}</button></>}
         </div>
         {tab.notice && <div role="alert" className="alert alert-warning">
           <span>{tab.notice.text} {general.map(e => e.text).join(" ")}</span>
@@ -403,6 +415,7 @@ export function App() {
         {touch && more && <Sheet title={tab.name} close={() => setMore(false)}>
           {next && <p>{t("Next: {time}", { time: when(next) })}</p>}
           <Runs runs={runs} cancel={cancel} />
+          <button className="btn w-full" onClick={() => exported(tab)}>{t("Export")}</button>
           <button className="btn btn-error btn-outline w-full" onClick={() => destroy(tab)}>{t("Delete the workflow")}</button>
         </Sheet>}
         {menu && <AddMenu x={menu.x} y={menu.y} families={offered} pick={add} close={() => setMenu(null)} />}

@@ -146,6 +146,13 @@ TOKEN = env("TISSERIN_TOKEN")
 WEBHOOK_TOKEN = env("TISSERIN_WEBHOOK_TOKEN") or TOKEN
 PUBLIC_URL = env("TISSERIN_PUBLIC_URL", f"http://localhost:{env('TISSERIN_PORT', '7474')}").rstrip("/")
 HOSTS = {"localhost", "127.0.0.1", "::1", urlsplit(PUBLIC_URL).hostname or "", *env("TISSERIN_ALLOWED_HOSTS").replace(",", " ").split()}
+OIDC_ISSUER = env("TISSERIN_OIDC_ISSUER").rstrip("/").removesuffix("/.well-known/openid-configuration")
+OIDC_CLIENT_ID, OIDC_CLIENT_SECRET = env("TISSERIN_OIDC_CLIENT_ID"), env("TISSERIN_OIDC_CLIENT_SECRET")
+OIDC_USERS = {u.strip().casefold() for u in env("TISSERIN_OIDC_USERS").split(",") if u.strip()}
+if OIDC_ISSUER:
+    for name in ("TISSERIN_OIDC_CLIENT_ID", "TISSERIN_OIDC_CLIENT_SECRET", "TISSERIN_OIDC_USERS", "TISSERIN_PUBLIC_URL"):
+        if not env(name):
+            raise ConfigError(f"{name}: needed with TISSERIN_OIDC_ISSUER")
 TIMEOUT = number("TISSERIN_TIMEOUT_MINUTES", 60) * 60
 WORKERS = number("TISSERIN_WORKERS", 4)
 URGENT = {s.strip().lower() for s in env("TISSERIN_URGENT", "critical").split(",")}

@@ -7,7 +7,12 @@ const root = createRoot(document.getElementById("planner"))
 // The editor is loaded once the language and the settings are known.
 async function start() {
   const answer = await fetch("/api/config")
-  if (answer.status === 401) return root.render(<Login />)
+  if (answer.status === 401) {
+    const problem = { "#refused": t("This account has no access."), "#unreachable": t("The sign-in service does not answer.") }[location.hash]
+    if (settings.sso && !problem) return location.replace("/api/login/start")
+    return root.render(<Login problem={problem} />)
+  }
+  if (location.hash) history.replaceState(null, "", "/")
   const found = await answer.json()
   if (!answer.ok) return root.render(<div role="alert" className="alert alert-error">{found.detail.message}</div>)
   Object.assign(settings, found)
@@ -15,9 +20,9 @@ async function start() {
   root.render(<App />)
 }
 
-function Login() {
+function Login({ problem = "" }) {
   const [token, setToken] = useState("")
-  const [error, setError] = useState("")
+  const [error, setError] = useState(problem)
   const submit = async event => {
     event.preventDefault()
     const answer = await fetch("/api/login", { method: "POST", body: JSON.stringify({ token }), headers: { "content-type": "application/json" } })
@@ -26,10 +31,11 @@ function Login() {
   }
   return (
     <form onSubmit={submit} className="card bg-base-100 shadow-sm max-w-sm mx-auto mt-16"><div className="card-body">
-      <input type="password" autoFocus autoComplete="current-password" className="input w-full" aria-label={t("Token")} placeholder={t("Token")}
-        value={token} onChange={event => setToken(event.target.value)} />
+      {settings.token && <input type="password" autoFocus autoComplete="current-password" className="input w-full" aria-label={t("Token")} placeholder={t("Token")}
+        value={token} onChange={event => setToken(event.target.value)} />}
       {error && <p role="alert" className="text-error">{error}</p>}
-      <button className="btn btn-primary" disabled={!token}>{t("Sign in")}</button>
+      {settings.token && <button className="btn btn-primary" disabled={!token}>{t("Sign in")}</button>}
+      {settings.sso && <a className="btn" href="/api/login/start">{t("Sign in with your account")}</a>}
     </div></form>
   )
 }

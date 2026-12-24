@@ -1,8 +1,9 @@
 import { useContext, useState } from "react"
 import { choicesFor } from "./graph.js"
 import { Editor } from "./nodes.jsx"
-import { t } from "./settings.js"
+import { settings, t } from "./settings.js"
 import { isTouch } from "./touch.jsx"
+import { copyAddress } from "./transfer.js"
 
 const plain = text => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase()
 const Count = ({ count }) => count > 0 && <span className="badge badge-xs badge-error" title={t("Firing")}>{count}</span>
@@ -39,6 +40,7 @@ const LABELS = { agent: t("Search for an agent"), signal: t("Search for a signal
 export function Picker({ id, type, value }) {
   const editor = useContext(Editor)
   const [searching, setSearching] = useState(false)
+  const [copied, setCopied] = useState(false)
   const chosen = choicesFor(type, value, editor).find(c => c.value === value)
   const isDraft = !value || ["signal", "action"].includes(type) && !value.includes(".")
   if (isDraft || searching) return <Search label={LABELS[type]} choices={choicesFor(type, value, editor)} cancel={() => setSearching(false)}
@@ -49,6 +51,8 @@ export function Picker({ id, type, value }) {
     {type === "alert" && <span className={`status ${chosen?.count ? "status-error" : "status-success"}`} />}
     <span className="flex-1 opacity-70">{isUnread ? editor.monitoring.error || t("Loading…") : !chosen ? t("Removed")
       : type === "alert" ? chosen.count ? t("{count} firing", { count: chosen.count }) : "OK" : chosen.detail ?? t("Agent")}</span>
+    {type === "signal" && chosen && <button className="btn btn-xs btn-ghost nodrag" onBlur={() => setCopied(false)}
+      onClick={async () => setCopied(await copyAddress(`${settings.address}/api/signals/${value}`))}>{copied ? t("Copied") : t("Address")}</button>}
     <button className="btn btn-xs btn-ghost nodrag" onClick={() => setSearching(true)}>{t("Change")}</button>
   </div>
 }

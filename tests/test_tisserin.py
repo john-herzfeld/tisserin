@@ -1,4 +1,6 @@
 """End to end, with a real database. Agents are played by a web server that answers later, or are small commands."""
+import base64
+import hashlib
 import json
 import os
 import threading
@@ -12,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-from tisserin import app as web, config, db, engine, monitoring
+from tisserin import app as web, config, db, engine, monitoring, sso
 from tisserin.__main__ import main
 from tisserin.config import ZONE, Target
 from tisserin.graph import Graph, Node, activation_errors, next_time, structure_errors, value_error
@@ -148,6 +150,84 @@ def test_a_session_opens_the_api(client, monkeypatch):
     assert "HttpOnly" in browser.post("/api/login", json={"token": "secret"}).headers["set-cookie"]
     assert browser.get("/api/workflows").status_code == 200
     assert TestClient(web.app).get("/api/workflows", headers={"authorization": "Bearer secret"}).status_code == 200
+
+
+@pytest.fixture
+def identity(monkeypatch):
+    """A small OpenID provider. What it says of the person is in .user; what it was asked, in .asked."""
+    class Provider(BaseHTTPRequestHandler):
+        user, asked = {"preferred_username": "Ana"}, {}
+
+        def answer(self, content):
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(content).encode())
+
+        def do_GET(self):
+            if "openid-configuration" in self.path:
+                return self.answer({f"{name}_endpoint": f"{address}/{name}" for name in ("authorization", "token", "userinfo")})
+            Provider.asked["bearer"] = self.headers["authorization"]
+            self.answer(Provider.user)
+
+        def do_POST(self):
+            Provider.asked |= {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["content-length"])).decode()).items()}
+            Provider.asked["basic"] = self.headers["authorization"]
+            self.answer({"access_token": "for-ana"})
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    address = f"http://127.0.0.1:{server.server_port}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for name, value in {"OIDC_ISSUER": address, "OIDC_CLIENT_ID": "tisserin", "OIDC_CLIENT_SECRET": "s", "OIDC_USERS": {"ana"}}.items():
+        monkeypatch.setattr(config, name, value)
+    yield Provider
+    server.shutdown()
+
+
+def sign_in(browser, **changes):
+    asked = {k: v[0] for k, v in parse_qs(urlsplit(browser.get("/api/login/start", follow_redirects=False).headers["location"]).query).items()}
+    answer = browser.get("/api/login/callback", params={"code": "c", "state": asked["state"]} | changes, follow_redirects=False)
+    return asked, answer.headers["location"]
+
+
+def test_sign_in_with_openid(client, identity, monkeypatch):
+    browser = TestClient(web.app, base_url="http://localhost:7474")
+    assert browser.get("/api/workflows").status_code == 401  # even from this computer
+    assert sign_in(browser, state="other")[1] == "/#refused"
+    assert sign_in(browser, code="")[1] == "/#refused"
+    asked, place = sign_in(browser)
+    assert place == "/" and browser.get("/api/workflows").status_code == 200
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(identity.asked["code_verifier"].encode()).digest()).rstrip(b"=").decode()
+    assert asked["code_challenge"] == challenge and identity.asked["redirect_uri"] == asked["redirect_uri"]
+    assert identity.asked["bearer"] == "Bearer for-ana" and identity.asked["basic"].startswith("Basic ")
+    forged = sso.session("ana")[:-1] + "x"
+    assert not sso.is_open(forged) and not sso.is_open("") and not sso.is_open("a.b.c")
+    monkeypatch.setattr(sso.time, "time", lambda: 9e9)
+    assert browser.get("/api/workflows").status_code == 401  # over
+    monkeypatch.undo()
+
+
+def test_who_is_removed_no_longer_enters(client, identity, monkeypatch):
+    browser = TestClient(web.app, base_url="http://localhost:7474")
+    assert sign_in(browser)[1] == "/"
+    monkeypatch.setattr(config, "OIDC_USERS", {"bob"})
+    assert browser.get("/api/workflows").status_code == 401 and sign_in(browser)[1] == "/#refused"
+    monkeypatch.setattr(config, "OIDC_ISSUER", "http://127.0.0.1:1")
+    assert browser.get("/api/login/start", follow_redirects=False).headers["location"] == "/#unreachable"
+
+
+@pytest.mark.parametrize("users, user, entry", [
+    ({"ana"}, {"preferred_username": "ANA"}, "ana"), ({"ana"}, {"preferred_username": "bob"}, ""), ({"ana"}, {}, ""), ({"*"}, {}, "*"),
+    ({"ana@x.org"}, {"email": "Ana@x.org", "email_verified": True}, "ana@x.org"),
+    ({"ana@x.org"}, {"email": "ana@x.org"}, ""),  # not checked by the provider
+    ({"ana@x.org"}, {"preferred_username": "ana@x.org"}, ""),  # a name anyone may take
+    ({"@x.org"}, {"email": "bob@x.org", "email_verified": True}, "@x.org"), ({"@x.org"}, {"email": "bob@evilx.org", "email_verified": True}, "")])
+def test_who_may_sign_in(monkeypatch, users, user, entry):
+    monkeypatch.setattr(config, "OIDC_USERS", users)
+    assert sso.allowed(user) == entry
 
 
 def test_tools_have_their_own_token(client):
@@ -707,3 +787,11 @@ def test_a_tool_keeps_its_own_words(client):
     kafka.send("office-finished", {"origin": request["origin"], "session": "s1", "status": "done", "result": "cooler"})
     [step] = runs(client, w, status="done")[0]["steps"]
     assert step["url"] == "https://office/s1"
+
+
+def test_import(client):
+    graph = {"nodes": [{"id": "p", "type": "prompt", "value": "Hi"}, {"id": "a", "type": "agent", "value": "elsewhere"}], "edges": [{"source": "p", "target": "a"}]}
+    made = client.post("/api/workflows", json={"name": "Copy", "graph": graph, "layout": {"p": {"x": 5}, "gone": {"x": 1}}, "enabled": True}).json()
+    assert made["graph"] == graph and not made["enabled"] and list(made["layout"]) == ["p"]
+    graph["edges"].append({"source": "a", "target": "gone"})
+    assert client.post("/api/workflows", json={"name": "Copy", "graph": graph}).status_code == 400
