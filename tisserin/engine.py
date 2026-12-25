@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from psycopg.types.json import Jsonb
 
 from . import calendars, config, db, kafka, monitoring, tools
-from .graph import FIRING, GATHER, MAX_STEPS, READ, RESOLVED, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, fill, items, key_value, meets, merge, next_time, pick, rework, timestamp, together, variables
+from .graph import FIRING, GATHER, ITEMS, MAX_HELD, MAX_STEPS, NOW, ON_TRIGGER, READ, RESOLVED, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, fill, items, key_value, meets, merge, next_time, pick, rework, timestamp, together, variables
 from .i18n import said, t
 from .monitoring import ALERT, ERRORS
 from .tools import Answer, Job
@@ -46,8 +46,12 @@ def sync_triggers(conn, workflow_id: int, graph: Graph, enabled: bool) -> None:
             at = next_time(kind, value)
         conn.execute("INSERT INTO triggers (workflow_id, node_id, type, value, next_at) VALUES (%s, %s, %s, %s, %s)",
                      (workflow_id, node.id, kind, value, at))
-    groups = [n.id for n in graph.nodes if n.type == "collect"] if enabled else []
-    conn.execute("DELETE FROM held WHERE workflow_id = %s AND node_id <> ALL(%s)", (workflow_id, groups))
+    holding = [n for n in graph.nodes if n.type == "collect" and n.value != ITEMS] if enabled else []
+    conn.execute("DELETE FROM held WHERE workflow_id = %s AND node_id <> ALL(%s)", (workflow_id, [n.id for n in holding]))
+    for node in holding:
+        if node.value != ON_TRIGGER and not node.off:  # it waited for a trigger before
+            conn.execute("""UPDATE held SET due_at = now() + make_interval(mins => %s)
+                            WHERE workflow_id = %s AND node_id = %s AND due_at = 'infinity'""", (node.minutes(), workflow_id, node.id))
 
 
 def start_run(conn, workflow_id: int, graph: dict, source: str, *, signal: str = "", output: str | None = None,
@@ -122,6 +126,9 @@ class Progress:
             if not found:
                 self.add(node, parent, "skipped")
         elif self.graph.holds(node.id):
+            if node.value == ON_TRIGGER and self.conn.execute("SELECT count(*) AS n FROM held WHERE workflow_id = %s AND node_id = %s",
+                                                              (self.run["workflow_id"], node.id)).fetchone()["n"] >= MAX_HELD:
+                return self.add(node, parent, "failed", input=data, error=t("{count} items already wait for the trigger.", count=MAX_HELD))
             self.hold(node, data)
             self.add(node, parent, "done", output=data)
         elif node.type in GATHER:
@@ -137,12 +144,18 @@ class Progress:
             self.add(node, parent, "queued", input=data)
 
     def hold(self, node: Node, data: str) -> None:
-        """Keeps the data until the delay is over."""
+        """Keeps the data until the delay is over, or the trigger comes."""
+        minutes = None if node.value == ON_TRIGGER else node.minutes()
         self.conn.execute("""INSERT INTO held (workflow_id, node_id, content, due_at)
-                             VALUES (%s, %s, %s, now() + make_interval(mins => %s))""",
+                             VALUES (%s, %s, %s, coalesce(now() + make_interval(mins => %s::int), 'infinity'))""",
                           (self.run["workflow_id"], node.id, Jsonb({
                               "text": data, "context": self.run["context"], "ancestors": self.run["ancestors"]}),
-                           node.minutes()))
+                           minutes))
+
+    def release(self, node: Node, parent: str) -> None:
+        """What a "collect" holds leaves now. What the cable brings does not matter."""
+        self.conn.execute("UPDATE held SET due_at = now() WHERE workflow_id = %s AND node_id = %s", (self.run["workflow_id"], node.id))
+        self.add(node, parent, "done", branch=NOW)
 
     def advance(self) -> None:
         """As far as possible."""
@@ -154,11 +167,18 @@ class Progress:
                     continue
                 if self.graph.holds(step["node_id"]) and step["node_id"] != self.run["source"]:
                     continue  # the rest leaves later
-                started = {s["node_id"] for s in self.steps.values() if s["parent"] == step["key"]}
-                for target in self.graph.fired(step["node_id"], self.output_of(step)):
+                started = {(s["node_id"], s["branch"] == NOW) for s in self.steps.values() if s["parent"] == step["key"]}
+                for edge in self.graph.leaving(step["node_id"], self.output_of(step)):
+                    target, now = edge.target, edge.input == NOW
+                    if now and self.graph.node(target).off:
+                        continue
                     # Read for a union, a source nothing starts does not start its other cables.
-                    if target not in started and not self.fetched_for_union(step) and not self.joined(target, step):
-                        self.activate(self.graph.node(target), step["key"], step["output"])
+                    if (target, now) not in started and not self.fetched_for_union(step) and not self.joined(target, step):
+                        if now:
+                            self.release(self.graph.node(target), step["key"])
+                        else:
+                            self.activate(self.graph.node(target), step["key"], step["output"])
+                        started.add((target, now))
                         moved = True
             if not moved:  # everything that can arrive now has
                 waiting = [s for s in self.steps.values() if s["status"] == "waiting"]
@@ -474,7 +494,7 @@ def mark_ended(conn, signal: dict) -> None:
 
 
 def fire_held() -> None:
-    """What a "collect" holds leaves together, once the first arrived has waited."""
+    """What a "collect" holds leaves together, once the first arrived has waited, or when its trigger comes."""
     while True:
         with db.pool.connection() as conn:
             due = conn.execute("""SELECT h.*, w.graph FROM held h JOIN workflows w ON w.id = h.workflow_id

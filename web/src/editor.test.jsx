@@ -485,6 +485,22 @@ test("preview: what went through in the last run", async () => {
   assert.match(document.querySelector("pre[aria-label=Preview]").textContent, /Nothing came here/)
 })
 
+test("collect: a trigger has its own input, which goes with it", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("Flow", "Collect")
+  const inputs = () => all(".react-flow__handle.target").map(h => h.dataset.handleid ?? "")
+  assert.equal(inputs().length, 1)
+  await choose(document.querySelector("[aria-label='Wait for']"), "trigger")
+  assert.deepEqual([inputs().at(-1), document.querySelector("[aria-label=Format]").value], ["now", "text"])
+  const nodes = [["c", "cron", "0 9 * * *"], ["k", "collect", "trigger"]].map(([id, type, value]) => ({ id, type, data: { value } }))
+  const cable = cableOf({ source: "c", target: "k", targetHandle: "now" })
+  assert.ok(canConnect(cable, nodes, []))
+  assert.equal(cableKind(cable, nodes, [cable]), "trigger")
+  await addNode("Flow", "If")
+  assert.deepEqual(all("[aria-label=Condition] optgroup").map(g => [g.label, g.children.length]), [["Compare", 6], ["Type", 6], ["Empty", 2]])
+})
+
 test("text: a separator typed or brought, a number only when it is asked", async () => {
   await mount()
   await click(button("Other"))

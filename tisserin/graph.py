@@ -23,6 +23,7 @@ DRAFTS = ("trigger", "source", "actionable")  # just added in the editor: become
 CONDITIONS = ("is", "is-not", "contains", "contains-not", "greater", "less", "empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")
 ALONE = ("empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")  # these compare with nothing
 ITEMS, MAX_ITEMS = "items", 100
+ON_TRIGGER, NOW, MAX_HELD = "trigger", "now", 1000  # a "collect" that waits for a cable on its input "now"
 MATH = {"add": operator.add, "subtract": operator.sub, "multiply": operator.mul, "divide": operator.truediv, "min": min, "max": max, "round": None}
 FIRING, RESOLVED, FOLDER = "firing", "resolved", "folder:"
 START, END, CATEGORY = "start", "end", "category:"
@@ -47,7 +48,7 @@ class Node(BaseModel):
                   "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable"]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
-    # prompt, json: the text; logs: LogQL; metric: PromQL; foreach: how many items at most; collect: "items", or minutes; if: one of CONDITIONS; math: one of MATH;
+    # prompt, json: the text; logs: LogQL; metric: PromQL; foreach: how many items at most; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
     # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2"; split, strip…: see TEXT, "case" being case sensitive.
     value: str = Field("", max_length=100_000)
     # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes"; event: "before", in minutes; kafka: {field: path in the message};
@@ -73,6 +74,8 @@ class Node(BaseModel):
             return tuple(name + n for n in self.pairs for name in ("key", "value"))
         if self.type == "if":
             return ("",) if self.value in ALONE else ("", "value")
+        if self.type == "collect":
+            return ("", NOW) if self.value == ON_TRIGGER else ("",)
         if self.type == "math":
             return ("", "value")
         if self.type == "keyvalue":
@@ -185,10 +188,14 @@ class Graph(BaseModel):
 
     def fired(self, node_id: str, output: str | None = None) -> list[str]:
         """What a node starts, by one of its outputs or by all."""
-        return [e.target for e in self.edges if e.source == node_id and output in (None, e.output) and e.fires]
+        return [e.target for e in self.leaving(node_id, output)]
+
+    def leaving(self, node_id: str, output: str | None = None) -> list[Edge]:
+        """The cables that start something; those that make a "collect" leave come last."""
+        return sorted((e for e in self.edges if e.source == node_id and output in (None, e.output) and e.fires), key=lambda e: e.input == NOW)
 
     def holds(self, node_id: str) -> bool:
-        """A "collect" that waits for some time ends a run, and starts another."""
+        """A "collect" that waits for some time, or for a trigger, ends a run and starts another."""
         node = self.node(node_id)
         return node.type == "collect" and node.value != ITEMS and not node.off
 
@@ -516,7 +523,7 @@ def value_error(node: Node) -> str | None:
         return t("Items: from 1 to {limit}.", limit=MAX_ITEMS)
     if node.type == "collect" and node.params.get("format", "json") not in ("json", "text"):
         return t("Choose a format.")
-    if node.type == "logs" or node.type == "collect" and node.value != ITEMS:
+    if node.type == "logs" or node.type == "collect" and node.value not in (ITEMS, ON_TRIGGER):
         try:
             node.minutes()
         except ValueError:
@@ -569,6 +576,8 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
             add(node, t("Missing trigger."))
         elif node.type in ("action", "tojson", "foreach", "collect", "preview") and not inputs or node.type in ("if", "math", "keyvalue", *TEXT) and not any(e.fires for e in inputs):
             add(node, t("Input not connected."))
+        elif node.type == "collect" and node.value == ON_TRIGGER and {e.input for e in inputs} != {"", NOW}:
+            add(node, t("Missing trigger.") if any(e.input == "" for e in inputs) else t("Input not connected."))
         elif node.type == "tojson" and not any(e.fires and not graph.static(graph.node(e.source)) for e in inputs):
             add(node, t("Nothing starts it."))
         elif inputs and node.id not in reached and any(not graph.static(graph.node(e.source)) for e in inputs if e.fires):

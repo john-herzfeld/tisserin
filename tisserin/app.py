@@ -371,7 +371,7 @@ def start(workflow_id: int, body: Start):
         path = graph.reachable(node.id, body.output)
         needed = path | {e.source for e in graph.edges if e.target in path and graph.static(graph.node(e.source))}
         errors = [{"node": n.id, "text": text} for n in graph.nodes if n.id in needed and not n.off and (text := value_error(n))]
-        if not any(graph.node(i).type in ENDS for i in path):
+        if not any(graph.node(i).type in ENDS or graph.holds(i) for i in path):
             errors.append({"node": node.id, "text": t("Leads to no agent, action or preview.")})
         if graph.activations(node.id, body.output) > MAX_STEPS:
             errors.append({"node": node.id, "text": t("Over {count} steps.", count=MAX_STEPS)})

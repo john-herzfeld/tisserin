@@ -557,6 +557,41 @@ def test_collect_waits_for_some_time(client):
     assert not db.query("SELECT 1 FROM held WHERE workflow_id = %s", w["id"])
 
 
+def test_collect_waits_for_a_trigger(client):
+    name = agent()
+    g = graph({"g": ("alert", "folder:lab"), "c": ("cron", "0 18 * * *"), "k": ("collect", "trigger"), "a": ("agent", name)}, "g:firing>k", "c>k@now", "k>a")
+    w = save(client, g)
+    assert w.status_code == 200, w.text
+    w = w.json()
+    held = lambda: db.one("SELECT count(*) AS n FROM held WHERE workflow_id = %s", w["id"])["n"]
+    start(client, w, "c")  # nothing has arrived: nothing leaves
+    alert(client, folder="lab", host="mars")
+    alert(client, folder="lab", host="venus")
+    assert until(lambda: held() == 2)
+    time.sleep(1)
+    assert name not in REQUESTS and held() == 2
+    start(client, w, "c")
+    text = received(name)[0][0]
+    assert text.startswith("2 grouped") and "mars" in text and "venus" in text and held() == 0
+    # One start on both inputs: what it brings leaves at once.
+    both = agent()
+    w2 = save(client, graph({"p": ("prompt", "x"), "l": ("json", "[1]"), "k": ("collect", "trigger"), "a": ("agent", both)}, "p>l", "l>k", "l>k@now", "k>a"), False).json()
+    start(client, w2, "p")
+    assert received(both)[0][0] == "[1]"
+    # Set to a delay, what waited for the trigger waits for the delay.
+    alert(client, folder="lab", host="pluto")
+    assert until(lambda: held() == 1)
+    changed = w["graph"] | {"nodes": [n | {"value": "30"} if n["id"] == "k" else n for n in w["graph"]["nodes"]], "edges": [e for e in w["graph"]["edges"] if e.get("input") != "now"]}
+    changed["nodes"] = [n for n in changed["nodes"] if n["id"] != "c"]
+    answer = client.put(f"/api/workflows/{w['id']}", json={"name": "W", "version": w["version"], "enabled": True, "graph": changed})
+    assert answer.status_code == 200, answer.text
+    assert db.one("SELECT due_at < now() + interval '31 minutes' AS soon FROM held WHERE workflow_id = %s", w["id"])["soon"]
+    a, c, p = ("agent", "echo"), ("cron", "0 9 * * *"), ("prompt", "x")
+    assert errors({"c": c, "k": ("collect", "trigger"), "a": a}, "c>k@now", "k>a") == {"Input not connected."}
+    assert errors({"c": c, "k": ("collect", "trigger"), "a": a}, "c>k", "k>a") == {"Missing trigger."}
+    assert not structure_errors(Graph.model_validate(g)) and structure_errors(Graph.model_validate(graph({"c": c, "k": ("collect", "60")}, "c>k@now")))
+
+
 @pytest.fixture
 def grafana(monkeypatch):
     seen = []

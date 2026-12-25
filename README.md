@@ -138,13 +138,15 @@ A node does one thing. Richer behaviour comes from connecting several.
 | --- | --- |
 | Connect | **Trigger** (when: a schedule, a date, a calendar event, a signal you declared, an alert, a Kafka message), **Source** (read: a metric, logs), **Actionable** (do: an agent, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
 | Write | **Prompt**, **JSON** |
-| Flow | **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…), **Union** (several texts into one), **Preview** (shows what went through in the last run, and lets it go on) |
+| Flow | **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…, or until a trigger of your choice), **Union** (several texts into one), **Preview** (shows what went through in the last run, and lets it go on) |
 | Values | **Math**, **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable) |
 | Text | **Split** (one piece, or all as a JSON list), **Strip** (what surrounds a text), **Replace**, **Contains** (`true` or `false`), **Length** (characters, words or lines), **Count** (how many times a text appears). `\n` and `\t` can be typed for a line break and a tab |
 
 Three kinds of cable: *data trigger* starts a node and brings it data, *trigger* only starts it, *data* only brings data. A node starts once for each cable that reaches it; use a **Union** to wait for several.
 
 `Split → For Each → If → Collect` keeps the items of a list that meet a condition: those the If stops are left out. When no item is left, nothing after the Collect starts. An agent after a For Each runs once per item: the node sets how many items it accepts, 20 at first, and fails beyond.
+
+A **Collect** that waits for a trigger has a second input, *Collect now*: alerts on one side, a schedule at 18:00 on the other, and the agent gets the alerts of the day in one text. When nothing has arrived, nothing starts.
 
 A node can be turned off (⏻, or `M`): it does nothing, and lets through what it gets. An agent that is off passes its input on, an If lets everything through its true side, and a start starts nothing.
 

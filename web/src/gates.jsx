@@ -7,9 +7,11 @@ import { t } from "./settings.js"
 /** user_login -> User login */
 export const fieldName = name => name === "text" ? t("Text") : name.replaceAll("_", " ").replace(/^./, c => c.toUpperCase())
 
-export const CONDITIONS = [["is", t("is")], ["is-not", t("is not")], ["contains", t("contains")], ["contains-not", t("does not contain")],
-  ["greater", t("is greater than")], ["less", t("is less than")], ["empty", t("is empty")], ["empty-not", t("is not empty")],
-  ["number", t("is a number")], ["digits", t("is only digits")], ["letters", t("is only letters")], ["alphanumeric", t("is only letters and digits")], ["ascii", t("is only ASCII")], ["json", t("is a JSON object or list")]]
+const COMPARE = [["is", t("is")], ["is-not", t("is not")], ["contains", t("contains")], ["contains-not", t("does not contain")],
+  ["greater", t("is greater than")], ["less", t("is less than")]]
+const EMPTY = [["empty", t("is empty")], ["empty-not", t("is not empty")]]
+const KINDS = [["number", t("is a number")], ["digits", t("is only digits")], ["letters", t("is only letters")], ["alphanumeric", t("is only letters and digits")], ["ascii", t("is only ASCII")], ["json", t("is a JSON object or list")]]
+export const CONDITIONS = [...COMPARE, ...EMPTY, ...KINDS]
 /** Tests the data, or a field of what started the workflow. */
 export function IfField({ id, data: { value, params } }) {
   const { known, setData, setValue } = useContext(Editor)
@@ -21,7 +23,10 @@ export function IfField({ id, data: { value, params } }) {
       <option value="">{t("Data")}</option>
       {names.map(name => <option key={name} value={name}>{fieldName(name)}</option>)}
     </select>}
-    <Choice label={t("Condition")} options={CONDITIONS} value={value} onChange={next => setValue(id, next)} />
+    <select className="select select-sm w-full nodrag" aria-label={t("Condition")} value={value} onChange={event => setValue(id, event.target.value)}>
+      {[[t("Compare"), COMPARE], [t("Type"), KINDS], [t("Empty"), EMPTY]].map(([title, options]) => <optgroup key={title} label={title}>
+        {options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}</optgroup>)}
+    </select>
   </>
 }
 
@@ -44,13 +49,13 @@ export function EachField({ id, value }) {
   return <Choice label={t("Limit")} options={[...new Set([value, ...LIMITS])].sort((a, b) => a - b).map(n => [n, t("{n} items at most", { n })])} value={value} onChange={next => setValue(id, next)} />
 }
 
-export const DELAYS = [["items", t("Every item")], ["15", "15 min"], ["60", "1 h"], ["360", "6 h"], ["1440", "24 h"]]
+export const DELAYS = [["items", t("Wait for every item")], ["trigger", t("Wait for a trigger")], ...[["15", "15 min"], ["60", "1 h"], ["360", "6 h"], ["1440", "24 h"]].map(([key, time]) => [key, t("Wait {time}", { time })])]
 export const formatOf = ({ value, params }) => params.format ?? (value === "items" ? "json" : "text")
 export function CollectField({ id, data }) {
   const { setData } = useContext(Editor)
   const { value } = data
   return <>
-    <Choice label={t("Wait for")} options={DELAYS.some(([key]) => key === value) ? DELAYS : [...DELAYS, [value, `${value} min`]]} value={value} onChange={next => setData(id, { value: next, params: {} })} />
+    <Choice label={t("Wait for")} options={DELAYS.some(([key]) => key === value) ? DELAYS : [...DELAYS, [value, t("Wait {time}", { time: `${value} min` })]]} value={value} onChange={next => setData(id, { value: next, params: {} })} />
     <Choice label={t("Format")} options={[["json", t("As a JSON list")], ["text", t("As a text")]]} value={formatOf(data)} onChange={format => setData(id, { params: { format } })} />
   </>
 }

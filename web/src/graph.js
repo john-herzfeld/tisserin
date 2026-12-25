@@ -65,6 +65,7 @@ export const pairsOf = value => value.split(",").filter(Boolean)
 /** The sockets on the left of a node: those of its type, or those of its settings. */
 export function inputsOf({ type, data }) {
   if (type === "keyvalue" && data?.value === "set") return { ...TYPES.keyvalue.inputs, value: [t("Value"), "data"] }
+  if (type === "collect" && data?.value === "trigger") return { ...TYPES.collect.inputs, now: [t("Collect now"), "trigger"] }
   if (type === "split" && data?.value === "number") return { ...TYPES.split.inputs, number: [t("Number"), "data"] }
   if (type === "if" && ALONE.includes(data?.value)) return { "": TYPES.if.inputs[""] }
   if (type === "math" && data?.value === "round") return { "": TYPES.math.inputs[""], value: [t("Decimals"), "data"] }
@@ -72,7 +73,7 @@ export function inputsOf({ type, data }) {
   return TYPES[type].inputs
 }
 /** A socket that takes one cable, or else what is typed in it. */
-export const isSetting = handle => !["", "trigger", "aggregate"].includes(handle ?? "")
+export const isSetting = handle => !["", "trigger", "aggregate", "now"].includes(handle ?? "")
 
 export const GRAFANA = "grafana"
 export const FOLDER = "folder:"
