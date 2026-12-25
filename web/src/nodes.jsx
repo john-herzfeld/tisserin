@@ -1,9 +1,9 @@
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react"
 import { createContext, useContext, useEffect } from "react"
 import { CronField, DateField, LongText, TextInput } from "./fields.jsx"
-import { ActionSettings, AddPair, CollectField, CONDITIONS, DELAYS, EachField, fieldName, formatOf, IfField, LeadField, OperationField, OPERATIONS, RemovePair, SocketField, SocketFields, TextField } from "./gates.jsx"
+import { ActionSettings, AddPair, CollectField, CONDITIONS, DELAYS, EachField, fieldName, formatOf, IfField, LeadField, OperationField, OPERATIONS, RemovePair, shownIn, SocketField, SocketFields, TextField } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
-import { appName, appOf, choicesFor, FAMILIES, familyOf, firstOutput, GRAFANA, inputsOf, isData, isRole, pairsOf, outputsOf, TYPES } from "./graph.js"
+import { actionOf, appName, appOf, choicesFor, FAMILIES, familyOf, firstOutput, GRAFANA, inputsOf, isData, isRole, pairsOf, outputsOf, TYPES } from "./graph.js"
 import { Icon } from "./icons.jsx"
 import { KafkaField } from "./kafka.jsx"
 import { KindField, Picker } from "./pick.jsx"
@@ -78,7 +78,7 @@ function rhythm(value) {
 }
 /** [the name a node has in the add menu, what was chosen in it] */
 function nameOf(type, value, { agents, signals, actions, monitoring }) {
-  const app = (list, item = list.find(i => i.name === value)) => item ? appOf(value) === GRAFANA ? item.label : `${appName(appOf(value))}, ${item.label}` : value
+  const app = (list, item = list.find(i => i.name === value)) => item ? appOf(value) === GRAFANA || item.form ? item.label : `${appName(appOf(value))}, ${item.label}` : value
   const listed = () => choicesFor(type, monitoring).find(c => c.value === value)?.title ?? value
   const chosen = { cron: () => rhythm(value), date: () => t("On a date"), signal: () => app(signals), action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
     alert: () => [t("Alert"), listed()], event: () => [t("Event"), listed()], kafka: () => ["Kafka", value], logs: () => ["Logs", logsName(value)], metric: () => [t("Metric"), metricName(value)],
@@ -97,6 +97,7 @@ function summary(type, { value, params }, editor) {
     return mode === "custom" ? value : mode === "minutes" ? `${step} min` : mode === "hours" ? `${step} h`
       : `${{ days: step === 1 ? t("Every day") : t("{n} d", { n: step }), week: t("Week"), month: t("Month") }[mode]}, ${two(hour)}:${two(minute)}`
   }
+  if (type === "action") return (actionOf(value)?.form ?? []).map(f => shownIn(f, params[f.name])).filter(Boolean).join(" · ")
   if (type === "event") return choicesFor(type, editor.monitoring).find(c => c.value === value)?.note ?? ""
   if (type === "date") return value.replace("T", " ")
   if (type === "foreach") return t("{n} items at most", { n: value })
@@ -132,7 +133,7 @@ export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
       <Tool icon="trash" label={t("Delete")} onClick={() => editor.remove(id)} />
     </>}>
       <Field key={id} id={id} type={type} data={data} />
-      {(["if", "math", "keyvalue", "tojson"].includes(type) || TYPES[type].family === "text") && <SocketFields key={`${id}-sockets`} id={id} type={type} data={data} />}
+      {(["action", "if", "math", "keyvalue", "tojson"].includes(type) || TYPES[type].family === "text") && <SocketFields key={`${id}-sockets`} id={id} type={type} data={data} />}
       {editor.errors.filter(e => e.node === id).map(e => <p key={e.text} className="text-error">{e.text}</p>)}
     </Sheet>
   )
@@ -181,11 +182,11 @@ function Card({ id, type, data, selected }) {
       </div>
       {!collapsed && <div className="py-1.5 space-y-1">
         {outputs.map(output => <Socket key={output} type="source" name={output} kind={sent}
-          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: t("Result"), math: t("Result"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", foreach: t("Item"), collect: formatOf(data) === "json" ? t("List") : t("Text"), split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
+          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: actionOf(value)?.passes ? t("Text") : t("Result"), math: t("Result"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", foreach: t("Item"), collect: formatOf(data) === "json" ? t("List") : t("Text"), split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
         {touch && type !== "preview" ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
           : <div className="px-3 space-y-1"><Field id={id} type={type} data={data} /></div>}
         {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={title}>
-          {!touch && <SocketField id={id} name={input} label={title} params={data.params} />}
+          {!touch && <SocketField id={id} name={input} label={title} params={data.params} action={value} />}
           {!touch && type === "tojson" && <RemovePair id={id} name={input} data={data} />}</Socket>)}
         {!touch && type === "tojson" && <div className="px-3"><AddPair id={id} value={value} /></div>}
       </div>}

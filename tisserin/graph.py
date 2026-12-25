@@ -10,7 +10,7 @@ from typing import Literal
 from cronsim import CronSim, CronSimError
 from pydantic import BaseModel, Field, model_validator
 
-from . import config
+from . import config, mail
 from .config import SLUG, VARIABLE, ZONE
 from .i18n import said, t
 from .web import MAX_BYTES
@@ -32,11 +32,12 @@ TEXT = {"split": (("first", "last", "number", "all"), ("separator", "number")), 
         "contains": (("", "case"), ("find",)), "length": (("characters", "words", "lines"), ()), "count": (("", "case"), ("find",))}
 GATHER = ("union", "collect", "if", "math", "keyvalue", "tojson", *TEXT)  # these wait for all their cables
 OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END)}  # the others have a single one, without a name
+SET = "set."  # the socket of a field of an action: "set.subject"
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
 # A cable starts the node it reaches, except on "aggregate", "key", "value", "find"…, which only bring data.
 INPUTS = {**{kind: () for kind in (*TIMES, "event", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable")}, "trigger": (), "union": ("trigger", "aggregate")}
-ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with")
-SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with")  # sockets that take one cable
+ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with|set\..+")
+SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\..+")  # sockets that take one cable
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
 MAX_STEPS = 1000
 
@@ -68,6 +69,11 @@ class Node(BaseModel):
         return self.type == "collect" and self.value == ITEMS and not self.off
 
     @property
+    def form(self) -> dict[str, config.Setting]:
+        """The fields of an action that describes its own."""
+        return self.type == "action" and self.value in config.ACTIONS and config.ACTIONS[self.value].form or {}
+
+    @property
     def inputs(self) -> tuple[str, ...]:
         """The sockets a cable can reach."""
         if self.type == "tojson":
@@ -80,6 +86,8 @@ class Node(BaseModel):
             return ("", "value")
         if self.type == "keyvalue":
             return ("", "key", "value") if self.value == "set" else ("", "key")
+        if self.type == "action":
+            return ("", *(SET + name for name, setting in self.form.items() if setting.type == "text"))
         if self.type in TEXT:
             return ("", *(name for name in TEXT[self.type][1] if name != "number" or self.value == "number"))
         return INPUTS[self.type]
@@ -185,6 +193,10 @@ class Graph(BaseModel):
     def static(self, node: Node) -> bool:
         """Data nothing starts: available at any time, but it starts nothing."""
         return node.type in DATA and not self.inputs(node.id)
+
+    def gathers(self, node: Node) -> bool:
+        """Does it wait for all its cables? An action does when one brings a field."""
+        return node.type in GATHER or node.type == "action" and any(not e.fires for e in self.inputs(node.id))
 
     def fired(self, node_id: str, output: str | None = None) -> list[str]:
         """What a node starts, by one of its outputs or by all."""
@@ -456,7 +468,8 @@ def structure_errors(graph: Graph) -> list[str]:
         if edge.source not in nodes or edge.target not in nodes:
             return [t("A cable leads to a missing node.")]
         source, target = nodes[edge.source], nodes[edge.target]
-        if edge.input not in target.inputs or edge.output not in source.outputs:
+        gone = target.type == "action" and target.value not in config.ACTIONS and edge.input.startswith(SET)  # a plug-in taken away: its cables stay
+        if edge.input not in target.inputs and not gone or edge.output not in source.outputs:
             return [t("A cable cannot go from {source} to {target}.", source=source.type, target=target.type)]
     single = [(e.target, e.input) for e in graph.edges if SINGLE.fullmatch(e.input)]
     if len(set(single)) != len(single):
@@ -495,10 +508,18 @@ def value_error(node: Node) -> str | None:
     if node.type == "agent" and not (SLUG.fullmatch(node.value) and node.value in config.AGENTS):
         return t("Choose an agent.")
     if node.type == "action" and node.value not in config.ACTIONS:
-        return t("Choose an action.")
+        problem = next((p for p in config.PLUGIN_PROBLEMS if node.value == f"plugin.{p['file'].rpartition('.')[0]}"), None)
+        return f"{problem['file']}: {problem['text']}" if problem else t("Choose an action.")
     allowed = config.settings(node.value) if node.type == "action" else node.params if node.type == "kafka" else {"if": ["field", "value"], "math": ["value"], "logs": ["minutes"], "event": ["before"], "collect": ["format"], "keyvalue": ["key", "value"], "tojson": node.inputs, **{kind: names for kind, (_, names) in TEXT.items()}}.get(node.type, [])
     if unknown := set(node.params) - set(allowed):
         return t("Unknown setting: {names}", names=", ".join(sorted(unknown)))
+    if wrong := [setting.label for name, setting in node.form.items() if not config.fits(setting, node.params.get(name, ""))]:
+        return t("No longer a choice: {names}", names=", ".join(wrong))
+    if node.value == "tisserin.email" and node.type == "action" and (typed := node.params.get("to", "").strip()) and not VARIABLE.search(typed):
+        try:
+            mail.recipients(typed)
+        except ValueError as error:
+            return str(error)
     if node.type == "keyvalue" and node.value not in ("get", "set", "remove"):
         return t("Choose an operation.")
     if node.type == "tojson" and (not re.fullmatch(r"\d{1,4}(,\d{1,4})*", node.value) or len(set(node.pairs)) != len(node.pairs)):
@@ -574,7 +595,7 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
                 add(node, t("Nothing starts it."))
         elif node.type == "union" and not any(e.fires for e in inputs):
             add(node, t("Missing trigger."))
-        elif node.type in ("action", "tojson", "foreach", "collect", "preview") and not inputs or node.type in ("if", "math", "keyvalue", *TEXT) and not any(e.fires for e in inputs):
+        elif node.type in ("tojson", "foreach", "collect", "preview") and not inputs or node.type in ("action", "if", "math", "keyvalue", *TEXT) and not any(e.fires for e in inputs):
             add(node, t("Input not connected."))
         elif node.type == "collect" and node.value == ON_TRIGGER and {e.input for e in inputs} != {"", NOW}:
             add(node, t("Missing trigger.") if any(e.input == "" for e in inputs) else t("Input not connected."))
@@ -591,7 +612,10 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
         for name, text in (("separator", t("Missing separator.")), ("number", t("Missing number.")), ("find", t("Missing text to find."))):
             if not node.off and node.type in TEXT and name in node.inputs and not node.params.get(name) and not any(e.input == name for e in inputs):
                 add(node, text)
-        if node.type in GATHER and node.type != "collect":
+        if not node.off and (missing := [setting.label for name, setting in node.form.items() if setting.default is None and not node.params.get(name, "").strip()
+                                         and not any(e.input == SET + name for e in inputs)]):
+            add(node, t("Missing: {names}", names=", ".join(missing)))
+        if graph.gathers(node) and node.type != "collect":
             brought = [e for e in inputs if not e.fires]
             if not brought and node.type == "union":
                 add(node, t("Missing data."))

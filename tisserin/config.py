@@ -3,8 +3,11 @@ import os
 import re
 import shlex
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import yaml
 
 VARIABLE = re.compile(r"\{\{\s*([\w.-]+)\s*(?:=([^{}]*))?\}\}")  # {{name}}, or {{name=default}}
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,60}")
@@ -29,18 +32,37 @@ def number(name: str, default: int) -> int:
 
 
 @dataclass(frozen=True)
+class Setting:
+    """A field of an action that describes its own."""
+    label: str
+    type: str = "text"  # text, choice or checkboxes
+    choices: dict[str, str] = field(default_factory=dict)  # {value: what is shown}
+    default: str | None = None  # None: it must be set
+    first_line: bool = False  # left empty, it takes the first line of the text, which leaves the text
+
+
+@dataclass(frozen=True)
 class Target:
-    """Where an agent or an action runs: a command, an address, or a Kafka topic."""
+    """Where an agent or an action runs: a command, an address, a Kafka topic, or something built in."""
     kind: str
     command: tuple[str, ...] = ()
     url: str = ""
     headers: dict[str, str] = field(default_factory=dict)
     topic: str = ""
     fields: dict[str, str] = field(default_factory=dict)  # kafka: what to send, when it is not the usual JSON
+    # Plug-ins, and what is built in the same way.
+    title: str = ""
+    form: dict[str, Setting] | None = None
+    method: str = "POST"
+    body: object = None  # http: the JSON to send, when it is not the usual one
+    env: dict[str, str] = field(default_factory=dict)
+    passes: bool = False  # the text goes on, instead of the answer
 
     @property
     def settings(self) -> dict[str, str | None]:
         """The {{names}} it uses, set in the node or taken from what started the workflow, with their default."""
+        if self.form is not None:
+            return {name: setting.default for name, setting in self.form.items()}
         found: dict[str, str | None] = {}
         for match in VARIABLE.finditer(" ".join((*self.command, self.url, *self.fields.values()))):
             if match[1] not in GIVEN and found.get(match[1]) is None:
@@ -122,6 +144,98 @@ def title(slug: str, name: str = "") -> str:
     return text[:1].upper() + text[1:]
 
 
+def only(found: object, allowed: set[str], where: str) -> dict:
+    if not isinstance(found, dict):
+        raise ValueError(f"{where}: expected {', '.join(sorted(allowed))}")
+    if unknown := {str(key) for key in found} - allowed:
+        raise ValueError(f"{where}: unknown {', '.join(sorted(unknown))}")
+    return found
+
+
+def parse_setting(name: str, found: object) -> Setting:
+    found = only({} if found is None else found, {"label", "type", "choices", "default", "optional", "empty"}, name)
+    kind, choices = found.get("type", "text"), found.get("choices") or {}
+    if isinstance(choices, list):
+        choices = {str(choice): str(choice) for choice in choices}
+    if not re.fullmatch(r"[A-Za-z]\w{0,39}", name) or name in GIVEN | RESERVED:
+        raise ValueError(f"{name}: cannot be the name of a field")
+    if kind not in ("text", "choice", "checkboxes") or not isinstance(choices, dict) or bool(choices) != (kind != "text"):
+        raise ValueError(f"{name}: type is text, or choice or checkboxes with choices")
+    if any("," in str(choice) for choice in choices):
+        raise ValueError(f"{name}: no comma in a choice")
+    if "empty" in found and (found["empty"] != "first line" or kind != "text"):
+        raise ValueError(f"{name}: empty can only be: first line")
+    default = found.get("default", "" if found.get("optional") or "empty" in found else None)
+    default = ",".join(map(str, default)) if isinstance(default, list) else default if default is None else str(default)
+    setting = Setting(str(found.get("label") or name.replace("_", " ").capitalize()), kind, {str(k): str(v) for k, v in choices.items()}, default, "empty" in found)
+    if default and not fits(setting, default):
+        raise ValueError(f"{name}: {default} is not one of its choices")
+    return setting
+
+
+def fits(setting: Setting, value: str) -> bool:
+    return setting.type == "text" or not value or set(value.split(",") if setting.type == "checkboxes" else [value]) <= set(setting.choices)
+
+
+def parse_plugin(slug: str, text: str) -> Target:
+    """An action described in a file. ValueError when it cannot work. ${NAME} is TISSERIN_PLUGIN_<FILE>_NAME: a plug-in reads no other variable."""
+    prefix = f"TISSERIN_PLUGIN_{slug.upper().replace('-', '_')}_"
+
+    def secret(match: re.Match) -> str:
+        if not (value := env(prefix + match[1])):
+            raise ValueError(f"{prefix}{match[1]} is not set")
+        return value
+
+    def filled(found: object) -> object:
+        if isinstance(found, dict):
+            return {str(key): filled(value) for key, value in found.items()}
+        return [filled(value) for value in found] if isinstance(found, list) else re.sub(r"\$\{(\w+)\}", secret, found) if isinstance(found, str) else found
+    try:
+        found = only(yaml.safe_load(text), {"name", "fields", "call", "output"}, "the file")
+    except yaml.YAMLError as error:
+        raise ValueError(" ".join(str(error).split())) from error
+    fields = found.get("fields") or {}
+    if not isinstance(found.get("name"), str) or not isinstance(fields, dict):
+        raise ValueError("expected a name, fields and a call")
+    form = {str(name): parse_setting(str(name), given) for name, given in fields.items()}
+    if len(form) > 20 or sum(setting.first_line for setting in form.values()) > 1:
+        raise ValueError("20 fields at most, and a single one that takes the first line")
+    if found.get("output", "answer") not in ("answer", "text"):
+        raise ValueError("output is answer or text")
+    call = only(found.get("call"), {"url", "method", "headers", "json", "command", "env"}, "call")
+    known = {"title": found["name"].strip(), "form": form, "passes": found.get("output") == "text"}
+    if used := {m[1] for m in VARIABLE.finditer(str([call.get(k) for k in ("url", "json", "command")]))} - set(form) - GIVEN:
+        raise ValueError(f"{', '.join(sorted(used))}: not in fields")
+    if any(VARIABLE.search(str(call.get(name))) for name in ("headers", "env")):
+        raise ValueError("no {{name}} in headers or env")
+    if ("url" in call) == ("command" in call) or "command" in call and set(call) - {"command", "env"} or "url" in call and "env" in call:
+        raise ValueError("call is a url, with method, headers and json, or a command, with env")
+    if "command" in call:
+        command = call["command"] if isinstance(call["command"], list) else shlex.split(str(call["command"]))
+        if not command or "${" in str(command):
+            raise ValueError("command: put secrets in env")
+        return Target("command", command=tuple(map(str, command)), env={k: str(v) for k, v in filled(call.get("env") or {}).items()}, **known)
+    url, headers, method = filled(str(call["url"])), filled(call.get("headers") or {}), str(call.get("method", "POST")).upper()
+    if not url.startswith(("http://", "https://")) or not urlsplit(url).hostname or "{{" in urlsplit(url).netloc:
+        raise ValueError("url: expected https://address")
+    if method not in ("POST", "PUT", "PATCH") or not isinstance(headers, dict):
+        raise ValueError("method is POST, PUT or PATCH; headers are {name: value}")
+    return Target("http", url=url, method=method, headers={k: str(v) for k, v in headers.items()}, body=filled(call.get("json")), **known)
+
+
+def read_plugins(folder: Path) -> tuple[dict[str, Target], list[dict[str, str]]]:
+    """The plug-ins, and what is wrong with the others: one that is badly written stops nothing."""
+    found, problems = {}, []
+    for file in sorted([*folder.glob("*.yaml"), *folder.glob("*.yml")]) if folder.is_dir() else []:
+        try:
+            if not SLUG.fullmatch(file.stem):
+                raise ValueError("the name of the file takes a-z, 0-9 and -")
+            found[f"plugin.{file.stem}"] = parse_plugin(file.stem, file.read_text("utf-8"))
+        except (ValueError, OSError, RecursionError) as error:
+            problems.append({"file": file.name, "text": str(error)})
+    return found, problems
+
+
 KAFKA = env("KAFKA_BOOTSTRAP")
 KAFKA_PREFIX = env("KAFKA_PREFIX", "tisserin.")
 KAFKA_SIGNALS = env("KAFKA_SIGNALS", f"{KAFKA_PREFIX}signals.")
@@ -168,6 +282,17 @@ except (ZoneInfoNotFoundError, ValueError) as error:
 
 if GRAFANA:
     ACTIONS = {"grafana.annotate": Target("grafana"), "grafana.silence": Target("grafana"), **ACTIONS}
+
+SMTP, SMTP_PORT = env("SMTP_HOST"), number("SMTP_PORT", 587)
+SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM = env("SMTP_USERNAME"), env("SMTP_PASSWORD"), env("SMTP_FROM")
+SMTP_ALLOWED = {a.strip().casefold() for a in env("SMTP_ALLOWED").split(",") if a.strip()}  # addresses, or @domains; empty: all
+if SMTP:
+    if "@" not in SMTP_FROM:
+        raise ConfigError("SMTP_FROM: needed with SMTP_HOST, such as Tisserin <tisserin@example.com>")
+    ACTIONS["tisserin.email"] = Target("email", title="Email", passes=True, form={
+        "to": Setting("To"), "subject": Setting("Subject", default="", first_line=True)})
+PLUGINS, PLUGIN_PROBLEMS = read_plugins(Path(env("TISSERIN_PLUGINS", "plugins")))
+ACTIONS |= PLUGINS
 
 
 def settings(action: str) -> dict[str, str | None]:

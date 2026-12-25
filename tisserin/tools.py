@@ -2,19 +2,20 @@
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 from urllib.parse import quote
 
 import httpx
 
-from . import config, kafka, monitoring
+from . import config, kafka, mail, monitoring
 from .config import Target
 from .graph import Node, fill
 from .i18n import t
@@ -22,7 +23,7 @@ from .web import MAX_BYTES, body
 
 log = logging.getLogger("tisserin.tools")
 # Not passed on to commands.
-SECRETS = {"DATABASE_URL", "GRAFANA_TOKEN", "LOKI_TOKEN", "PROMETHEUS_TOKEN"}
+SECRETS = {"DATABASE_URL", "GRAFANA_TOKEN", "LOKI_TOKEN", "PROMETHEUS_TOKEN", "SMTP_USERNAME", "SMTP_PASSWORD"}
 
 
 UNREACHABLE = "unreachable"  # the tool got nothing: it can be asked again
@@ -44,8 +45,11 @@ class Job:
     target: Target
     text: str
     context: dict[str, str]
+    brought: dict[str, str] = field(default_factory=dict)  # the fields that came by a cable
 
     def __post_init__(self) -> None:
+        if self.target.form is not None:
+            return self.fill_form(self.target.form)
         if self.node.type == "agent" and not self.text.strip():
             raise ValueError(t("No text to send to this agent."))
         # A setting left empty takes the value of the same name in what started the workflow.
@@ -53,6 +57,17 @@ class Job:
         names = config.settings(self.node.value) if self.node.type == "action" else self.target.settings
         self.params = {name: given.get(name, self.context.get(name, default or "")) for name, default in names.items()}
         if missing := [name for name, default in self.target.settings.items() if default is None and name not in given and name not in self.context]:
+            raise ValueError(t("Missing: {names}", names=", ".join(missing)))
+
+    def fill_form(self, form: dict[str, config.Setting]) -> None:
+        """What a cable brings, or else what is typed, or else the default. Nothing is taken from the start unless {{name}} asks for it."""
+        self.params, known = {}, self.known
+        for name, setting in form.items():
+            value = self.brought.get(name, "").strip() or fill(self.node.params.get(name, ""), known).strip() or setting.default or ""
+            if not value and setting.first_line:
+                value, self.text = first_line(self.text)
+            self.params[name] = value
+        if missing := [setting.label for name, setting in form.items() if setting.default is None and not self.params[name]]:
             raise ValueError(t("Missing: {names}", names=", ".join(missing)))
 
     @property
@@ -63,7 +78,31 @@ class Job:
         given = {"id": self.id, self.node.type: self.node.value, "text": self.text, "at": datetime.now(timezone.utc).isoformat()}
         if self.target.fields:
             return {name: fill(text, {**self.context, **self.params, **given}) for name, text in self.target.fields.items()}
+        if self.target.body is not None:
+            return self.shaped(self.target.body, {**self.params, **given})
         return {**given, "params": self.params, "callback": f"{config.PUBLIC_URL}/api/finished"}
+
+
+    def shaped(self, body: object, known: dict[str, str]) -> object:
+        """The JSON of a plug-in. Checkboxes alone in a text become a list."""
+        if isinstance(body, dict):
+            return {key: self.shaped(value, known) for key, value in body.items()}
+        if isinstance(body, list):
+            return [self.shaped(value, known) for value in body]
+        if not isinstance(body, str):
+            return body
+        if (alone := config.VARIABLE.fullmatch(body.strip())) and (setting := self.target.form.get(alone[1])) and setting.type == "checkboxes":
+            return [choice for choice in known[alone[1]].split(",") if choice]
+        return fill(body, known)
+
+
+def first_line(text: str) -> tuple[str, str]:
+    """A title and the rest: the first line, without its marks. One that is long, or alone, also stays in the text."""
+    line, _, rest = text.strip().partition("\n")
+    title = re.sub(r"^(subject|objet)\s*:\s*", "", line.strip().lstrip("#").strip().strip("*").strip(), flags=re.I).strip("*").strip()
+    if len(title) > 150:
+        return title[:149].rstrip() + "…", text
+    return title, rest.strip() or text
 
 
 class Runner:
@@ -80,7 +119,7 @@ class Runner:
 
     def run(self, job: Job) -> None:
         try:
-            answer = {"command": self.command, "http": self.http, "grafana": self.grafana}[job.target.kind](job)
+            answer = {"command": self.command, "http": self.http, "grafana": self.grafana, "email": self.email}[job.target.kind](job)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             answer = Answer(UNREACHABLE, error=str(error) or type(error).__name__)
         except (ValueError, OSError, httpx.HTTPError, httpx.InvalidURL) as error:
@@ -105,7 +144,7 @@ class Runner:
             if run_id in self.cancelled:
                 return Answer("failed", error=t("Cancelled"))
             process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-                                       env={**kept, "TISSERIN_ID": job.id})
+                                       env={**kept, **job.target.env, "TISSERIN_ID": job.id})
             self.processes[job.id] = process
         try:
             out, err = process.communicate(job.text.encode(), timeout=config.TIMEOUT)
@@ -125,11 +164,11 @@ class Runner:
     def http(self, job: Job) -> Answer | None:
         filled = {name: quote(value, safe="") for name, value in {**job.known, **job.params}.items()}
         end = time.monotonic() + config.TIMEOUT
-        with httpx.stream("POST", fill(job.target.url, filled), json=job.request(), timeout=httpx.Timeout(config.TIMEOUT, connect=20),
+        with httpx.stream(job.target.method, fill(job.target.url, filled), json=job.request(), timeout=httpx.Timeout(config.TIMEOUT, connect=20),
                           headers={"user-agent": "tisserin", "idempotency-key": job.id, **job.target.headers}) as answer:
             text = body(answer, end)
             if not answer.is_success:
-                problem = f"HTTP {answer.status_code}{': ' + text[:400] if text else ''}"
+                problem = refusal(text) or f"HTTP {answer.status_code}{': ' + text[:400] if text else ''}"
                 if answer.status_code == 503:
                     return Answer(UNREACHABLE, error=problem)
                 raise ValueError(problem)
@@ -146,6 +185,15 @@ class Runner:
     def grafana(self, job: Job) -> Answer:
         return Answer(result=monitoring.BUILT_IN[job.node.value](job.context, job.params, job.text))
 
+    def email(self, job: Job) -> Answer:
+        message = mail.compose(mail.recipients(job.params["to"]), job.params["subject"], job.text, job.id)
+        try:
+            server = mail.connect()
+        except OSError as error:  # nothing was sent: it can be tried again
+            return Answer(UNREACHABLE, error=str(error) or type(error).__name__)
+        mail.send(server, message)
+        return Answer()
+
     def stop(self, run_id: str) -> None:
         """A cancelled run: its commands are killed."""
         with self.lock:
@@ -159,6 +207,15 @@ class Runner:
         with self.lock:
             for process in self.processes.values():
                 kill(process)
+
+
+def refusal(text: str) -> str:
+    """The reason a tool gives in {"error": "…"}."""
+    try:
+        found = json.loads(text)
+    except ValueError:
+        return ""
+    return found["error"][:1000].replace("\x00", "") if isinstance(found, dict) and isinstance(found.get("error"), str) else ""
 
 
 def kill(process: subprocess.Popen) -> None:

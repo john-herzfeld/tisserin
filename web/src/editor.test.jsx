@@ -34,7 +34,11 @@ const { settings } = await import("./settings.js")
 Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.example", alerts: true, logs: true, metrics: true, kafka: true, calendars: [{ slug: "team", name: "Our team" }], agents: [{ name: "Review <b>", slug: "a1" }],
   signals: [{ name: "news.briefing", app: "news", label: "Briefing", fields: ["reader", "hour"] }],
   actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours"] },
-    { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] }] })
+    { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] },
+    { name: "plugin.tickets", app: "plugin", label: "New ticket", passes: true, fields: ["team", "level", "title"], form: [
+      { name: "team", label: "Team", type: "checkboxes", choices: [["ops", "Operations"], ["dev", "Development"]], default: null },
+      { name: "level", label: "Level", type: "choice", choices: [["low", "low"], ["high", "high"]], default: "low" },
+      { name: "title", label: "Title", type: "text", choices: [], default: "", firstLine: true }] }] })
 const { App } = await import("./app.jsx")
 const { arrange, become, cableKind, canConnect, fromFlow, reach, link: cableOf, signature, through, toFlow } = await import("./graph.js")
 
@@ -290,7 +294,7 @@ test("what a node is can change: its cables follow when they fit", async () => {
   await mount()
   await click(button("Other"))
   await addNode("Connect", "Actionable")
-  assert.deepEqual([titles(), all(".search-group").map(g => g.textContent)], [["Actionable"], ["Agents", "News", "Grafana"]])
+  assert.deepEqual([titles(), all(".search-group").map(g => g.textContent)], [["Actionable"], ["Agents", "Grafana", "Plug-ins"]])
   await click(button("Save"))
   assert.equal(saves()[0].graph.nodes[0].type, "actionable", "a draft can be saved")
   await pick("Review")
@@ -371,6 +375,31 @@ test("action: the app is chosen in the menu, the action in the node", async () =
   await click(button("Save"))
   const [node] = saves()[0].graph.nodes
   assert.deepEqual([node.type, node.value, node.params], ["action", "news.recent-items", { days: "3" }])
+})
+
+test("a plug-in: its own fields, boxes to check, a cable to a field", async () => {
+  await mount()
+  await click(button("Other"))
+  await addRole("Actionable", "New ticket")
+  assert.deepEqual(titles(), ["Actionable: New ticket"])
+  const boxes = all(".choices input")
+  await click(boxes[1])
+  await click(boxes[0])
+  await choose(document.querySelector("[aria-label=Level]"), "high")
+  assert.equal(document.querySelector("[aria-label=Title]").placeholder, "First line of the text")
+  await type(document.querySelector("[aria-label=Title]"), "Hello")
+  await click(button("Save"))
+  const [node] = saves()[0].graph.nodes
+  assert.deepEqual([node.value, node.params], ["plugin.tickets", { team: "ops,dev", level: "high", title: "Hello" }])
+  await addNode("Write", "Prompt")
+  await link(all(".react-flow__handle.source").at(-1), document.querySelector("[data-handleid='set.title']"))
+  assert.ok(!document.querySelector("[aria-label=Title]"), "brought by the cable")
+  await click(button("Save"))
+  assert.deepEqual(saves().at(-1).graph.edges.map(e => e.input), ["set.title"])
+  await click(button("Choose"))
+  await pick("Review")
+  await click(button("Save"))
+  assert.deepEqual(saves().at(-1).graph.edges, [], "the field is gone")
 })
 
 test("union: waiting is a box, checked at first; collapsing keeps the sockets", async () => {

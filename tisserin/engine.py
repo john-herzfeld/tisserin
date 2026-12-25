@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from psycopg.types.json import Jsonb
 
 from . import calendars, config, db, kafka, monitoring, tools
-from .graph import FIRING, GATHER, ITEMS, MAX_HELD, MAX_STEPS, NOW, ON_TRIGGER, READ, RESOLVED, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, fill, items, key_value, meets, merge, next_time, pick, rework, timestamp, together, variables
+from .graph import FIRING, ITEMS, MAX_HELD, MAX_STEPS, NOW, ON_TRIGGER, READ, RESOLVED, SET, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, fill, items, key_value, meets, merge, next_time, pick, rework, timestamp, together, variables
 from .i18n import said, t
 from .monitoring import ALERT, ERRORS
 from .tools import Answer, Job
@@ -131,7 +131,7 @@ class Progress:
                 return self.add(node, parent, "failed", input=data, error=t("{count} items already wait for the trigger.", count=MAX_HELD))
             self.hold(node, data)
             self.add(node, parent, "done", output=data)
-        elif node.type in GATHER:
+        elif self.graph.gathers(node):
             self.add(node, parent, "waiting", input="" if node.type in ("tojson", "collect") else data)
             key = next(reversed(self.steps))
             # A source nothing starts is read when it is needed.
@@ -197,6 +197,10 @@ class Progress:
             answer, branch = Answer(result=step["input"]), answer.result
             if not any(e.source == node.id and e.output == branch for e in self.graph.edges):
                 answer.status = "skipped"  # nothing on this side
+        if node.type == "action" and answer.status == "done":
+            self.conn.execute("UPDATE steps SET status = 'queued', output = %s WHERE run_id = %s AND key = %s", (answer.result, self.run["id"], step["key"]))
+            step |= {"status": "queued", "output": answer.result}
+            return True
         self.conn.execute("""UPDATE steps SET status = %s, output = %s, error = %s, branch = %s, finished_at = clock_timestamp()
                              WHERE run_id = %s AND key = %s""", (answer.status, answer.result, answer.error, branch, self.run["id"], step["key"]))
         step |= {"status": answer.status, "output": answer.result, "branch": branch}
@@ -241,7 +245,7 @@ class Progress:
         """What a node that waits for its cables gives; None when it must still wait."""
         node = self.graph.node(step["node_id"])
         try:
-            return {"union": self.union, "collect": self.collect, "if": self.choose, "math": self.calculate, "keyvalue": self.key_value, "tojson": self.to_json, **dict.fromkeys(TEXT, self.rework)}[node.type](step, node)
+            return {"union": self.union, "collect": self.collect, "if": self.choose, "math": self.calculate, "keyvalue": self.key_value, "tojson": self.to_json, "action": self.fields, **dict.fromkeys(TEXT, self.rework)}[node.type](step, node)
         except Later:
             return None
         except ValueError as error:
@@ -286,6 +290,11 @@ class Progress:
             raise ValueError(t("Missing key."))
         found = key_value(node.value, step["input"], key, given.get("value") or "")
         return Answer("skipped") if found is None else Answer(result=found)
+
+    def fields(self, step: dict, node: Node) -> Answer:
+        """The fields of an action that come by a cable: they wait in its output until it is sent."""
+        found = {e.input.removeprefix(SET): self.brought(step, e) for e in self.graph.inputs(node.id) if not e.fires}
+        return Answer(result=json.dumps({name: value[1] for name, value in found.items() if value}))
 
     def to_json(self, step: dict, node: Node) -> Answer:
         """A single object. A pair whose key or value will not come, stopped by an "if" for example, is left out."""
@@ -380,7 +389,7 @@ def send_queued() -> None:
         job = None
         with db.pool.connection() as conn:
             step = conn.execute(
-                """SELECT s.run_id::text, s.key, s.node_id, s.input, r.graph, r.context FROM steps s JOIN runs r ON r.id = s.run_id
+                """SELECT s.run_id::text, s.key, s.node_id, s.input, s.output, r.graph, r.context FROM steps s JOIN runs r ON r.id = s.run_id
                    WHERE s.status = 'queued' AND r.status = 'running' AND (s.retry_at IS NULL OR s.retry_at <= now())
                    ORDER BY s.created_at, s.key LIMIT 1 FOR UPDATE OF s SKIP LOCKED""").fetchone()
             if not step:
@@ -394,7 +403,7 @@ def send_queued() -> None:
                 target = (config.AGENTS if node.type == "agent" else config.ACTIONS).get(node.value)
                 if not target:
                     raise ValueError(t("no longer configured"))
-                job = Job(f"{step['run_id']}:{step['key']}", node, target, step["input"], step["context"])
+                job = Job(f"{step['run_id']}:{step['key']}", node, target, step["input"], step["context"], json.loads(step["output"] or "{}") if node.type == "action" else {})
                 if is_kafka := target.kind == "kafka":
                     tools.send(job)
             except ERRORS as problem:
@@ -431,6 +440,9 @@ def settle(conn, run_id: str, key: str, answer: Answer) -> dict | None:
     run = conn.execute("SELECT *, id::text FROM runs WHERE id = %s FOR UPDATE", (run_id,)).fetchone()
     if not run or run["status"] == "cancelled":
         return run
+    node = next((n for n in run["graph"]["nodes"] if n["id"] == key.split("~")[0]), {})
+    if answer.status == "done" and node.get("type") == "action" and node.get("value") in config.ACTIONS and config.ACTIONS[node["value"]].passes:
+        answer.result = conn.execute("SELECT input FROM steps WHERE run_id = %s AND key = %s", (run_id, key)).fetchone()["input"]
     changed = conn.execute(
         """UPDATE steps SET status = %s, output = %s, error = %s, url = %s, finished_at = clock_timestamp()
            WHERE run_id = %s AND key = %s AND status IN ('queued', 'sent', 'failed')""",

@@ -1,6 +1,6 @@
 import { useContext } from "react"
 import { TextInput } from "./fields.jsx"
-import { inputsOf, isSetting, pairsOf } from "./graph.js"
+import { actionOf, inputsOf, isSetting, pairsOf, SET } from "./graph.js"
 import { Editor } from "./nodes.jsx"
 import { t } from "./settings.js"
 
@@ -88,13 +88,15 @@ export function TextField({ id, type, value }) {
 }
 const HINTS = { separator: t("\\n for a line break"), characters: t("Spaces and line breaks"), with: t("Nothing: removes it") }
 
-/** A key or a value typed in its socket, as long as no cable brings it. */
-export function SocketField({ id, name, label, params }) {
+/** A key, a value or a field typed in its socket, as long as no cable brings it. */
+export function SocketField({ id, name, label, params, action }) {
   const { inputs, setData } = useContext(Editor)
   if (!isSetting(name) || inputs.has(`${id}@${name}`)) return null
-  const { [name]: text = "", ...others } = params
-  return <TextInput className="input input-sm flex-1 min-w-0 nodrag" aria-label={label} placeholder={HINTS[name] ?? label} value={text}
-    onChange={next => setData(id, { params: next ? { ...others, [name]: next } : others })} />
+  const key = name.startsWith(SET) ? name.slice(SET.length) : name
+  const field = key !== name && actionOf(action)?.form.find(f => f.name === key)
+  const { [key]: text = "", ...others } = params
+  return <TextInput className="input input-sm flex-1 min-w-0 nodrag" aria-label={label} placeholder={field ? field.firstLine ? t("First line of the text") : field.default ?? "" : HINTS[name] ?? label} value={text}
+    onChange={next => setData(id, { params: next ? { ...others, [key]: next } : others })} />
 }
 
 export function RemovePair({ id, name, data: { value, params } }) {
@@ -116,7 +118,7 @@ export function AddPair({ id, value }) {
 export function SocketFields({ id, type, data }) {
   return <>
     {Object.entries(inputsOf({ type, data })).filter(([name]) => name).map(([name, [label]]) => <div key={name} className="flex items-center gap-1">
-      {name in HINTS && <span className="w-24 shrink-0">{label}</span>}<SocketField id={id} name={name} label={label} params={data.params} />{type === "tojson" && <RemovePair id={id} name={name} data={data} />}</div>)}
+      {(name in HINTS || name.startsWith(SET)) && <span className="w-24 shrink-0">{label}</span>}<SocketField id={id} name={name} label={label} params={data.params} action={data.value} />{type === "tojson" && <RemovePair id={id} name={name} data={data} />}</div>)}
     {type === "tojson" && <AddPair id={id} value={data.value} />}
   </>
 }
@@ -124,7 +126,9 @@ export function SocketFields({ id, type, data }) {
 /** The settings of an action: the {{names}} its command or address uses. Left empty, a setting takes the field of the same name. */
 export function ActionSettings({ id, name, params }) {
   const { actions, known, setData } = useContext(Editor)
-  const { fields, defaults } = actions.find(a => a.name === name) ?? {}
+  const { fields, defaults, form } = actions.find(a => a.name === name) ?? {}
+  if (form) return form.filter(f => f.type !== "text").map(f => <ChoiceField key={f.name} field={f} value={params[f.name] ?? f.default ?? ""}
+    onChange={value => setData(id, { params: { ...params, [f.name]: value } })} />)
   return fields?.map(field => <label key={field} className="input input-sm w-full nodrag">
     <span className="label">{fieldName(field)}</span>
     <TextInput aria-label={field} placeholder={known.some(f => f.name === field) ? `{{${field}}}` : defaults?.[field] ?? ""}
@@ -133,4 +137,22 @@ export function ActionSettings({ id, name, params }) {
         setData(id, { params: text ? { ...others, [field]: text } : others })
       }} />
   </label>)
+}
+
+const chosenIn = value => value.split(",").filter(Boolean)
+export const shownIn = ({ type, choices, default: usual }, value = usual ?? "") => type === "text" ? value
+  : chosenIn(value).map(v => choices.find(([key]) => key === v)?.[1] ?? v).join(", ")
+
+/** A field of an action with its choices. What is no longer a choice stays visible, to be taken away. */
+function ChoiceField({ field: { label, type, choices, default: usual }, value, onChange }) {
+  const chosen = type === "checkboxes" ? chosenIn(value) : [value]
+  const options = [...choices, ...chosen.filter(v => v && !choices.some(([key]) => key === v)).map(v => [v, `${v} (${t("Removed")})`])]
+  if (type === "choice") return <label className="select select-sm w-full nodrag"><span className="label">{label}</span>
+    <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
+      {(!value || usual === "") && <option value="">—</option>}
+      {options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+    </select></label>
+  return <div className="choices nodrag" role="group" aria-label={label}><span className="opacity-70">{label}</span>
+    {options.map(([key, text]) => <label key={key}><input type="checkbox" className="checkbox checkbox-xs checkbox-primary" checked={chosen.includes(key)}
+      onChange={event => onChange(options.map(([k]) => k).filter(k => k === key ? event.target.checked : chosen.includes(k)).join())} />{text}</label>)}</div>
 }

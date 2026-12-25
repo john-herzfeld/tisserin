@@ -1,13 +1,14 @@
 """What the environment may hold, and what it is refused for. Each case runs in a new process: the settings are read once."""
 import json
 import os
+import re
 import subprocess
 import sys
 
 import pytest
 
 from tisserin.i18n import t
-from tisserin.config import parse_target
+from tisserin.config import parse_plugin, parse_target
 
 
 def load(expression: str, **env):
@@ -29,6 +30,18 @@ def test_names_and_targets():
 def test_a_wrong_value_names_its_variable(name, value, said):
     refused = load("1", **{name: value})
     assert refused.returncode and name in refused.stderr and said in refused.stderr and "Traceback" not in refused.stderr
+
+
+@pytest.mark.parametrize("text, said", [
+    ("name: [", "expected"), ("name: A", "call"), ("{name: A, call: {url: https://x}, more: 1}", "unknown more"),
+    ("{name: A, call: {url: 'https://x/{{who}}'}}", "who: not in fields"), ("{name: A, call: {url: 'https://{{who}}/'}, fields: {who: }}", "https"),
+    ("{name: A, call: {url: https://x, command: cat}}", "or a command"), ("{name: A, call: {command: 'cat ${KEY}'}}", "env"),
+    ("{name: A, call: {url: https://x}, fields: {text: }}", "text: cannot"), ("{name: A, call: {url: https://x}, fields: {a: {type: choice}}}", "choices"),
+    ("{name: A, call: {url: https://x}, fields: {a: {type: choice, choices: [b], default: c}}}", "not one of"),
+    ("{name: A, call: {url: https://x, headers: {A: '${TISSERIN_TOKEN}'}}}", "TISSERIN_PLUGIN_MY_APP_TISSERIN_TOKEN is not set")])
+def test_a_wrong_plugin_says_why(text, said):
+    with pytest.raises(ValueError, match=re.escape(said)):
+        parse_plugin("my-app", text)
 
 
 def test_languages():

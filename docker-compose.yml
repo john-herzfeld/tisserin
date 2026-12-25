@@ -14,6 +14,7 @@ services:
       TISSERIN_PUBLIC_URL: ${TISSERIN_PUBLIC_URL:-http://localhost:${TISSERIN_PORT:-7474}}
     # Only this computer. To open it to a network, set TISSERIN_TOKEN first, then TISSERIN_BIND=0.0.0.0.
     ports: ["${TISSERIN_BIND:-127.0.0.1}:${TISSERIN_PORT:-7474}:7474"]
+    volumes: ["./plugins:/app/plugins:ro"]
     extra_hosts: ["host.docker.internal:host-gateway"]  # your computer, for tools that run on it
     depends_on:
       postgres: {condition: service_healthy}

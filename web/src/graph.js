@@ -62,6 +62,8 @@ export const TYPES = {
 /** The conditions that compare with nothing. */
 export const ALONE = ["empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json"]
 export const pairsOf = value => value.split(",").filter(Boolean)
+export const SET = "set."
+export const actionOf = value => settings.actions.find(a => a.name === value)
 /** The sockets on the left of a node: those of its type, or those of its settings. */
 export function inputsOf({ type, data }) {
   if (type === "keyvalue" && data?.value === "set") return { ...TYPES.keyvalue.inputs, value: [t("Value"), "data"] }
@@ -70,6 +72,8 @@ export function inputsOf({ type, data }) {
   if (type === "if" && ALONE.includes(data?.value)) return { "": TYPES.if.inputs[""] }
   if (type === "math" && data?.value === "round") return { "": TYPES.math.inputs[""], value: [t("Decimals"), "data"] }
   if (type === "tojson" && data) return Object.fromEntries(pairsOf(data.value).flatMap(n => [["key" + n, [t("Key"), "data"]], ["value" + n, [t("Value"), "data-trigger"]]]))
+  if (type === "action") return { "": actionOf(data?.value)?.form ? [t("Text"), "data-trigger"] : ACTIVATED[""],
+    ...Object.fromEntries((actionOf(data?.value)?.form ?? []).filter(f => f.type === "text").map(f => [SET + f.name, [f.label, "data"]])) }
   return TYPES[type].inputs
 }
 /** A socket that takes one cable, or else what is typed in it. */
@@ -125,6 +129,7 @@ export function variables(nodes, signals, rules) {
   return [...new Map(found.map(field => [field.name, field])).values()]
 }
 
+const madeBy = ({ app, name }) => name === "tisserin.email" ? "Tisserin" : app === GRAFANA ? "Grafana" : t("Plug-ins")
 /** What a Trigger, a Source or an Actionable can be: [{ value, type, start, title, detail }]. start: the first value of the node; detail: the group. */
 export function kindsOf(role, { agents, signals, actions }) {
   const kind = (type, title, detail, start = "") => ({ value: type, type, start, title, detail })
@@ -135,7 +140,7 @@ export function kindsOf(role, { agents, signals, actions }) {
       ...named("signal", signals.filter(s => s.app !== GRAFANA), s => appName(s.app)),
       ...settings.alerts ? [kind("alert", t("Alert"), "Grafana")] : [], ...settings.kafka ? [kind("kafka", t("Message of a topic"), "Kafka")] : []],
     source: () => [...settings.metrics ? [kind("metric", t("Metric"), "Prometheus")] : [], ...settings.logs ? [kind("logs", "Logs", "Loki")] : []],
-    actionable: () => [...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents") })), ...named("action", actions, a => appName(a.app))],
+    actionable: () => [...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents") })), ...["Tisserin", "Grafana", t("Plug-ins")].flatMap(group => named("action", actions.filter(a => madeBy(a) === group).map(a => group !== t("Plug-ins") || a.form ? a : { ...a, label: `${appName(a.app)} · ${a.label}` }), () => group))],
   }[role]()
   const groups = [...new Set(found.map(k => k.detail))]
   return groups.flatMap(group => found.filter(k => k.detail === group))

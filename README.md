@@ -48,6 +48,34 @@ USER tisserin
 
 The keys these programs expect (`ANTHROPIC_API_KEY`, `GH_TOKEN`…) go in `.env` too. Or run Tisserin [without Docker](#without-docker) to use the programs of your computer. From a container, your computer is `host.docker.internal`.
 
+### Plug-ins
+
+An action with its own fields is a file in `plugins/`, read at start. It only describes a call: what needs code goes in your own service, or in a command. `plugins/tickets.yaml`:
+
+```yaml
+name: New ticket
+fields:
+  team: {label: Team, type: checkboxes, choices: {ops: Operations, dev: Development}}
+  level: {label: Level, type: choice, choices: [low, high], default: low}
+  title: {label: Title, empty: first line}
+call:
+  url: https://tickets.example.com/api/new
+  headers: {Authorization: "Bearer ${TOKEN}"}
+  json: {title: "{{title}}", teams: "{{team}}", level: "{{level}}", body: "{{text}}"}
+output: text
+```
+
+- **fields**: a `text` field is typed in the node or brought by a cable; `choice` and `checkboxes` take their `choices`. A field must be set, unless it has a `default` or is `optional: true`. With `empty: first line`, a field left empty takes the first line of the text, which then leaves the text.
+- **call**: a `url`, with `method` (POST, PUT or PATCH), `headers` and `json`; without `json`, the tool receives [the usual one](#what-a-tool-receives-over-http). Or a `command`, with `env`. `{{name}}` is a field, `{{text}}` the text that arrives, `{{id}}` and `{{at}}` the step and the time. Checkboxes alone in a value make a list.
+- **output**: `answer`, what the tool answers, or `text`, to let the text go on.
+- `${TOKEN}` is `TISSERIN_PLUGIN_TICKETS_TOKEN` in `.env`. A plug-in reads no other variable, so a file can be shared, and one you were given cannot take your other secrets. Still read it first: it receives the text of your workflows, and a command runs where Tisserin runs.
+
+A file that is badly written is left out, and the list of workflows says why.
+
+### Email
+
+With `SMTP_HOST` and `SMTP_FROM`, an **Actionable** can be an Email, sent by any SMTP server: addresses separated by commas, a subject (the first line of the text when it is empty), and the text, in Markdown. The text then goes on to the next node. `SMTP_ALLOWED` limits who can be written to.
+
 ### What a tool receives over HTTP
 
 ```json
@@ -136,7 +164,7 @@ A node does one thing. Richer behaviour comes from connecting several.
 
 | Family | Nodes |
 | --- | --- |
-| Connect | **Trigger** (when: a schedule, a date, a calendar event, a signal you declared, an alert, a Kafka message), **Source** (read: a metric, logs), **Actionable** (do: an agent, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
+| Connect | **Trigger** (when: a schedule, a date, a calendar event, a signal you declared, an alert, a Kafka message), **Source** (read: a metric, logs), **Actionable** (do: an agent, an email, a plug-in, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
 | Write | **Prompt**, **JSON** |
 | Flow | **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…, or until a trigger of your choice), **Union** (several texts into one), **Preview** (shows what went through in the last run, and lets it go on) |
 | Values | **Math**, **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable) |

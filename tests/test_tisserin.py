@@ -3,9 +3,11 @@ import base64
 import hashlib
 import json
 import os
+import smtplib
 import threading
 import time
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -14,11 +16,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-from tisserin import app as web, calendars, config, db, engine, monitoring, sso
+from tisserin import app as web, calendars, config, db, engine, mail, monitoring, sso
 from tisserin.__main__ import main
 from tisserin.config import ZONE, Target
 from tisserin.graph import Graph, Node, activation_errors, as_value, calculate, key_value, meets, next_time, structure_errors, value_error, rework
-from tisserin.tools import Answer
+from tisserin.tools import Answer, first_line
 
 from .conftest import HOOK
 
@@ -609,6 +611,86 @@ def test_collect_leaves_as_soon_as_a_reading_triggers_it(client, monkeypatch):
     assert datetime.fromisoformat(last["created_at"]) - datetime.fromisoformat(first["created_at"]) < timedelta(seconds=3)
 
 
+def ran(client, g, source="p"):
+    w = save(client, g, False).json()
+    start(client, w, source)
+    return until(lambda: (r := runs(client, w)[0])["status"] != "running" and r)
+
+
+def test_a_plugin_has_its_own_fields(client, monkeypatch):
+    seen = []
+    server, address = serve(lambda handler, body: seen.append((handler.path, handler.headers["authorization"], json.loads(body))) or (200, '{"result": "sent"}'))
+    monkeypatch.setitem(config.ACTIONS, "plugin.tickets", replace(config.ACTIONS["plugin.tickets"], url=address + "/{{level}}"))
+    offered = client.get("/api/config").json()
+    [ticket] = [a for a in offered["actions"] if a["name"] == "plugin.tickets"]
+    assert (ticket["label"], ticket["passes"], [(f["name"], f["type"], f["default"]) for f in ticket["form"]]) == (
+        "New ticket", True, [("team", "checkboxes", None), ("level", "choice", "low"), ("title", "text", "")])
+    assert offered["pluginProblems"] == [{"file": "broken.yaml", "text": "TISSERIN_PLUGIN_BROKEN_DATABASE_URL is not set"}]
+    # The first line is the title, and the text goes on as it came.
+    base = lambda **params: with_params(graph({"p": ("prompt", "## **It broke**\n\nSee the logs."), "j": ("preview", ""), "t": ("action", "plugin.tickets"), "z": ("preview", "")}, "p>j", "j>t", "t>z"), "t", **params)
+    run = ran(client, base(team="ops,dev"))
+    assert run["status"] == "done" and outputs(client, run)[-1] == "## **It broke**\n\nSee the logs."
+    assert seen.pop() == ("/low", "Bearer t0k", {"title": "It broke", "to": ["ops", "dev"], "about": "ops,dev: See the logs.", "fixed": [1, True]})
+    # A cable brings the title, even when it comes later than the text.
+    name = agent()
+    late = with_params(graph({"p": ("prompt", "the text"), "j": ("preview", ""), "a": ("agent", name), "t": ("action", "plugin.tickets"), "z": ("preview", "")},
+                             "p>j", "j>t", "j>a", "a>t@set.title", "t>z"), "t", team="ops", level="high")
+    w = save(client, late, False).json()
+    start(client, w, "p")
+    _, step = received(name)[0]
+    assert not seen
+    finish(client, id=step, result="From the agent")
+    runs(client, w, 1, "done")
+    assert seen.pop() == ("/high", "Bearer t0k", {"title": "From the agent", "to": ["ops"], "about": "ops: the text", "fixed": [1, True]})
+    server.shutdown()
+    said = lambda g: {e["text"] for e in activation_errors(Graph.model_validate(g))}
+    assert said(base()) >= {"Missing: Team"} and said(base(team="ops,gone")) >= {"No longer a choice: Team"}
+    assert structure_errors(Graph.model_validate(graph({"p": ("prompt", "x"), "t": ("action", "plugin.tickets")}, "p>t@set.team")))
+    broken = graph({"p": ("prompt", "x"), "t": ("action", "plugin.broken")}, "p>t", "p>t@set.x")
+    assert not structure_errors(Graph.model_validate(broken)) and any("broken.yaml" in text for text in said(broken))
+
+
+def test_a_plugin_refused_or_a_command(client, monkeypatch):
+    server, address = serve(lambda *_: (422, '{"error": "Already sent."}'))
+    monkeypatch.setitem(config.ACTIONS, "plugin.tickets", replace(config.ACTIONS["plugin.tickets"], url=address))
+    g = lambda action, **params: with_params(graph({"p": ("prompt", "x"), "j": ("preview", ""), "t": ("action", action), "z": ("preview", "")}, "p>j", "j>t", "t>z"), "t", **params)
+    run = ran(client, g("plugin.tickets", team="ops"))
+    assert run["status"] == "failed" and run["steps"][-1]["error"] == "Already sent."
+    server.shutdown()
+    assert outputs(client, ran(client, g("plugin.shout", word="$(id)")))[-1] == "$(id)! k3y"
+
+
+def test_email(client, monkeypatch):
+    sent = []
+
+    class Server(smtplib.SMTP):
+        def __init__(self): pass
+        def __exit__(self, *_): pass
+        def ehlo(self): pass
+        def has_extn(self, name): return False
+        def send_message(self, message): sent.append(message); return {}
+    monkeypatch.setattr(mail, "connect", Server)
+    g = lambda text, **params: with_params(graph({"p": ("prompt", text), "j": ("preview", ""), "t": ("action", "tisserin.email"), "z": ("preview", "")}, "p>j", "j>t", "t>z"), "t", **params)
+    run = ran(client, g("Subject: Weekly report\n\n**Fine**, <b>all</b> ![x](https://spy.example/i.png)", to="ana@example.com, Bob <bob@example.com>"))
+    assert run["status"] == "done", run
+    [message] = sent
+    assert (message["To"], message["Subject"], message["From"]) == ("ana@example.com, bob@example.com", "Weekly report", "Tisserin <tisserin@example.com>")
+    html = message.get_body(("html",)).get_content()
+    assert "<strong>Fine</strong>" in html and "<b>" not in html and "<img" not in html
+    assert message.get_body(("plain",)).get_content().startswith("**Fine**")
+    said = lambda **params: {e["text"] for e in activation_errors(Graph.model_validate(g("x", **params)))}
+    assert said() >= {"Missing: To"} and said(to="ana@example.com, nobody") >= {"Not an email address: ana@example.com, nobody"} and said(to="a@else.example") >= {"Not in SMTP_ALLOWED: a@else.example"}
+    monkeypatch.setattr(config, "SMTP_USERNAME", "u")
+    run = ran(client, g("x", to="ana@example.com"))
+    assert run["status"] == "failed" and "does not encrypt" in run["steps"][-1]["error"] and len(sent) == 1
+
+
+@pytest.mark.parametrize("text, title, rest", [("One\nTwo", "One", "Two"), ("Alone", "Alone", "Alone"), ("# Objet : A\n\nB", "A", "B"),
+                                               ("x" * 200 + "\nB", "x" * 149 + "…", "x" * 200 + "\nB")])
+def test_first_line(text, title, rest):
+    assert first_line(text) == (title, rest)
+
+
 @pytest.fixture
 def grafana(monkeypatch):
     seen = []
@@ -950,7 +1032,7 @@ def test_config(client):
     found = client.get("/api/config").json()
     assert found["timezone"] == "Europe/Paris" and {"slug": "echo", "name": "Echo"} in found["agents"]
     assert {s["name"]: s["fields"] for s in found["signals"]}["github.issue"] == ["number", "title", "author", "labels_list"]
-    assert {a["name"]: a["fields"] for a in found["actions"]} == {"grafana.annotate": [], "grafana.silence": ["hours"], "tickets.create": ["project"]}
+    assert {a["name"]: a["fields"] for a in found["actions"] if "form" not in a} == {"grafana.annotate": [], "grafana.silence": ["hours"], "tickets.create": ["project"]}
 
 
 def test_unknown_answers_are_ignored(client):

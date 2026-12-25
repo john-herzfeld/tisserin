@@ -1,0 +1,10 @@
+# Copy to ntfy.yaml, then docker compose restart. TISSERIN_PLUGIN_NTFY_TOKEN goes in .env.
+name: Phone notification
+fields:
+  topic: {label: Topic}
+  title: {label: Title, empty: first line}
+call:
+  url: https://ntfy.sh/
+  headers: {Authorization: "Bearer ${TOKEN}"}
+  json: {topic: "{{topic}}", title: "{{title}}", message: "{{text}}"}
+output: text

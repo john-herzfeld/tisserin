@@ -1,5 +1,7 @@
 """The environment is read once, at import: it is set here, before anything else."""
 import os
+import tempfile
+from pathlib import Path
 
 os.environ.update({
     "TISSERIN_TIMEZONE": "Europe/Paris",
@@ -16,6 +18,27 @@ os.environ.update({
     "LOKI_URL": "http://127.0.0.1:1",
     "PROMETHEUS_URL": "http://127.0.0.1:1",
 })
+PLUGINS = Path(tempfile.mkdtemp())
+(PLUGINS / "tickets.yaml").write_text("""
+name: New ticket
+fields:
+  team: {label: Team, type: checkboxes, choices: {ops: Operations, dev: Development}}
+  level: {type: choice, choices: [low, high], default: low}
+  title: {label: Title, empty: first line}
+call:
+  url: "http://127.0.0.1:1/{{level}}"
+  headers: {Authorization: "Bearer ${TOKEN}"}
+  json: {title: "{{title}}", to: "{{team}}", about: "{{team}}: {{text}}", fixed: [1, true]}
+output: text
+""")
+(PLUGINS / "shout.yaml").write_text("""
+name: Shout
+fields: {word: }
+call: {command: [sh, -c, 'printf "%s %s %s" "$1" "$KEY" "$TISSERIN_PLUGIN_SHOUT_KEY"', x, "{{word}}!"], env: {KEY: "${KEY}"}}
+""")
+(PLUGINS / "broken.yaml").write_text("name: Broken\ncall: {url: https://x.example, headers: {A: '${DATABASE_URL}'}}")
+os.environ.update({"TISSERIN_PLUGINS": str(PLUGINS), "TISSERIN_PLUGIN_TICKETS_TOKEN": "t0k", "TISSERIN_PLUGIN_SHOUT_KEY": "k3y",
+                   "SMTP_HOST": "127.0.0.1", "SMTP_PORT": "1", "SMTP_FROM": "Tisserin <tisserin@example.com>", "SMTP_ALLOWED": "@example.com"})
 if os.environ.get("KAFKA_BOOTSTRAP"):
     os.environ.update({
         "TISSERIN_AGENT_QUEUE": "kafka:queue",

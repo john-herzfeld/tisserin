@@ -64,6 +64,7 @@ function List({ workflows, open, create, load }) {
           <button className="btn btn-primary btn-sm" onClick={create}>{t("New workflow")}</button>
         </span>
       </div>
+      {settings.pluginProblems.map(({ file, text }) => <div key={file} role="alert" className="alert alert-warning">{t("Plug-in {file}: {text}", { file, text })}</div>)}
       {!workflows ? <p>{t("Loading…")}</p> : !workflows.length ? <p>{t("No workflow")}</p> :
         <div className="overflow-x-auto"><table className="table">
           <thead><tr><th>{t("Name")}</th><th>{t("Status")}</th><th className="max-sm:hidden">{t("Next")}</th><th>{t("Last")}</th></tr></thead>

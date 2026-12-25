@@ -33,6 +33,8 @@ SESSION = hmac.new(TOKEN.encode(), b"session", hashlib.sha256).hexdigest() if TO
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    for problem in config.PLUGIN_PROBLEMS:
+        log.warning("plug-in %s: %s", problem["file"], problem["text"])
     db.pool.open(wait=True)
     db.migrate()
     engine.upgrade()
@@ -286,9 +288,16 @@ def read_config():
     def described(name: str, fields: list[str]) -> dict:
         app_name, _, rest = name.partition(".")
         return {"name": name, "app": app_name, "appLabel": config.title(app_name), "label": config.title(rest, name), "fields": fields}
+
+    def offered(name: str, target: config.Target) -> dict:
+        found = described(name, list(config.settings(name))) | {"defaults": config.settings(name)}
+        if target.form is None:
+            return found
+        return found | {"label": target.title, "passes": target.passes, "form": [
+            {"name": key, "label": s.label, "type": s.type, "choices": list(s.choices.items()), "default": s.default, "firstLine": s.first_line} for key, s in target.form.items()]}
     return {"timezone": config.ZONE.key, "address": config.PUBLIC_URL, "agents": [{"slug": slug, "name": config.title(slug)} for slug in config.AGENTS],
             "signals": [described(name, [f for f in signal.fields if f not in ("id", "text")]) for name, signal in config.SIGNALS.items()],
-            "actions": [described(name, list(config.settings(name))) | {"defaults": config.settings(name)} for name in sorted(config.ACTIONS)],
+            "actions": [offered(name, target) for name, target in sorted(config.ACTIONS.items())], "pluginProblems": config.PLUGIN_PROBLEMS,
             "calendars": [{"slug": slug, "name": config.title(slug)} for slug in config.CALENDARS], "alerts": bool(config.GRAFANA), "logs": bool(config.LOKI), "metrics": bool(config.PROMETHEUS), "kafka": bool(config.KAFKA), "logLabel": config.LOKI_LABEL}
 
 
