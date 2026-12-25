@@ -178,7 +178,7 @@ A **Collect** that waits for a trigger has a second input, *Collect now*: alerts
 
 A node can be turned off (⏻, or `M`): it does nothing, and lets through what it gets. An agent that is off passes its input on, an If lets everything through its true side, and a start starts nothing.
 
-`Shift+A` or a right click adds a node, `Shift+D` duplicates, `X` deletes, `Ctrl+S` saves. **Tidy up** places all the nodes from left to right, `Ctrl+Z` puts them back. On a phone, touch a node to set it.
+`Shift+A` or a right click adds a node, `Shift+D` duplicates, `X` deletes, `Ctrl+S` saves. `Ctrl+Z` undoes, `Ctrl+Shift+Z` does again. **Tidy up** places all the nodes from left to right. On a phone, touch a node to set it.
 
 ## Security
 

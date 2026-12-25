@@ -42,6 +42,7 @@ Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.e
 const { App } = await import("./app.jsx")
 const { arrange, become, cableKind, canConnect, fromFlow, reach, link: cableOf, signature, through, toFlow } = await import("./graph.js")
 
+const { redo, remember, undo } = await import("./history.js")
 const { routes, unmoved } = await import("./routes.js")
 const { nameFor, pathsOf } = await import("./kafka.jsx")
 const { pretty } = await import("./preview.jsx")
@@ -573,6 +574,56 @@ test("tidy up: from left to right, and back with Ctrl+Z", async () => {
   assert.deepEqual(["c", "m", "s", "k"].map(id => found[id].x), [0, 400, 800, 1200])
   assert.equal(found.p.x, 800, "next to what it serves")
   assert.ok(found.p.y >= found.s.y + 220)
+})
+
+test("everything done to the graph can be undone, and done again", async () => {
+  await mount()
+  await click(button("News"))
+  const nodes = () => all("[data-node]").length, cables = () => all(".react-flow__edge").length
+  const key = (name, options = {}) => press(name, { ctrlKey: true, ...options })
+  assert.ok(button("Undo").disabled && button("Redo").disabled)
+  const [first, linked] = [nodes(), cables()]
+  await click(document.querySelector("[data-node=p] [aria-label='Delete this node']"))
+  assert.deepEqual([nodes(), cables()], [first - 1, 0])
+  await key("z")
+  assert.deepEqual([nodes(), cables()], [first, linked], "with its cables, in one go")
+  assert.ok(button("Save").disabled, "back to what was saved")
+  await key("z", { shiftKey: true })
+  assert.equal(nodes(), first - 1)
+  await click(button("Undo"))
+  await addNode("Values", "Math")
+  assert.ok(button("Redo").disabled, "a new edit closes the other way")
+  const text = document.querySelector("[data-node=p] textarea")
+  for (const value of ["G", "Go", "Go!"]) await type(text, value)
+  await key("z")
+  assert.equal(document.querySelector("[data-node=p] textarea").value, "Hello", "a text typed at once is one edit")
+  await key("y")
+  assert.equal(document.querySelector("[data-node=p] textarea").value, "Go!")
+  await key("z"), await key("z"), await key("z")
+  assert.equal(nodes(), first)
+  assert.ok(button("Undo").disabled)
+})
+
+test("saving does not close the way back", async () => {
+  await mount()
+  await click(button("News"))
+  await click(document.querySelector("[data-node=p] [aria-label='Delete this node']"))
+  await click(button("Save"))
+  await press("z", { ctrlKey: true })
+  assert.ok(document.querySelector("[data-node=p]") && !button("Save").disabled)
+  await click(button("Save"))
+  assert.equal(saves().at(-1).graph.nodes.length, 3)
+})
+
+test("a drag is one edit, with the cable it was dropped on", () => {
+  const data = {}, at = (x, dragging) => ({ nodes: [{ id: "a", type: "preview", data, position: { x, y: 0 }, dragging }], edges: [] })
+  let tab = at(0, false)
+  for (const [x, time] of [[5, 1000], [9, 1010], [30, 9000]]) tab = remember(tab, { ...tab, ...at(x, true) }, false, time)
+  tab = remember(tab, { ...tab, edges: [cableOf({ source: "a", target: "a" })] }, true, 9001)
+  assert.equal(tab.past.length, 1)
+  tab = undo(tab)
+  assert.deepEqual([tab.nodes[0].position.x, tab.edges.length], [0, 0])
+  assert.deepEqual([redo(tab).nodes[0].position.x, redo(tab).edges.length], [30, 1])
 })
 
 test("a cable says how many times it was used in the last run that could reach it", async () => {

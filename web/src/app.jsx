@@ -6,6 +6,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
 import { cableUnder, edgeTypes } from "./cable.jsx"
 import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, inputsOf, link, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
+import { canRedo, canUndo, redo, remember, undo } from "./history.js"
+import { Icon } from "./icons.jsx"
 import { AddMenu } from "./menu.jsx"
 import { Editor, NodeSheet, nodeTypes, STEPS } from "./nodes.jsx"
 import { exported, parseExport } from "./transfer.js"
@@ -149,8 +151,9 @@ export function App() {
   const pointer = useRef(null) // last position of the mouse over the graph
   const tab = tabs.find(t => t.id === active)
 
-  const patch = useCallback((id, change) => setTabs(all => all.map(t =>
-    t.id === id ? { ...t, ...(typeof change === "function" ? change(t) : change) } : t)), [])
+  const patch = useCallback((id, change, joined) => setTabs(all => all.map(t =>
+    t.id === id ? remember(t, { ...t, ...(typeof change === "function" ? change(t) : change) }, joined) : t)), [])
+  const step = useCallback((id, move) => setTabs(all => all.map(t => t.id === id ? move(t) : t)), [])
   const attempt = useCallback(async action => {
     try {
       setFailure("")
@@ -299,20 +302,20 @@ export function App() {
         link({ ...e, source: copies.get(e.source), target: copies.get(e.target) }))] }
   }), [patch])
 
-  /** All the nodes from left to right. Ctrl+Z puts them back, until one is moved. */
+  /** All the nodes from left to right. */
   const tidy = () => {
     patch(tab.id, t => {
       const places = arrange(t.nodes, t.edges, id => t.nodes.find(n => n.id === id).measured)
-      return { before: Object.fromEntries(t.nodes.map(n => [n.id, n.position])), nodes: t.nodes.map(n => ({ ...n, position: places[n.id] })) }
+      return { nodes: t.nodes.map(n => ({ ...n, position: places[n.id] })) }
     })
     setTimeout(() => flow.current?.fitView({ maxZoom: 1, padding: 0.1 }), 50)
   }
   useEffect(() => {
     const onKey = event => {
       const key = event.key.toLowerCase()
-      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === "z" && tab?.before && !isTyping(event.target)) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && tab && ["z", "y"].includes(key) && !isTyping(event.target)) { // in a text, the browser does it
         event.preventDefault()
-        patch(tab.id, t => ({ before: null, nodes: t.nodes.map(n => ({ ...n, position: t.before?.[n.id] ?? n.position })) }))
+        step(tab.id, key === "y" || event.shiftKey ? redo : undo)
       }
       if ((event.ctrlKey || event.metaKey) && key === "s") {
         event.preventDefault()
@@ -339,7 +342,7 @@ export function App() {
     addEventListener("keydown", onKey)
     addEventListener("keydown", onMute)
     return () => { removeEventListener("keydown", onKey); removeEventListener("keydown", onMute) }
-  }, [tab, busy, save, duplicate, patch])
+  }, [tab, busy, save, duplicate, patch, step])
   useEffect(() => { setMenu(null); setMore(false) }, [active])
 
   const cables = useMemo(() => tab?.edges.map(e => ({
@@ -404,7 +407,9 @@ export function App() {
             onChange={event => patch(tab.id, { name: event.target.value })} />
           {touch ? <button className="btn btn-square" aria-label={t("Add")} onClick={openAdd}>+</button>
             : <><button className="btn btn-sm" title={t("Shift+A")} onClick={openAdd}>{t("Add")}</button>
-              <button className="btn btn-sm btn-ghost" title={t("All the nodes from left to right. Ctrl+Z to undo.")} disabled={!tab.nodes.length} onClick={tidy}>{t("Tidy up")}</button><span className="flex-1" /></>}
+              <button className="btn btn-sm btn-ghost" title={t("All the nodes from left to right")} disabled={!tab.nodes.length} onClick={tidy}>{t("Tidy up")}</button>
+              <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Undo")} title={t("Undo (Ctrl+Z)")} disabled={!canUndo(tab)} onClick={() => step(tab.id, undo)}><Icon name="undo" /></button>
+              <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Redo")} title={t("Redo (Ctrl+Shift+Z)")} disabled={!canRedo(tab)} onClick={() => step(tab.id, redo)}><Icon name="redo" /></button><span className="flex-1" /></>}
           <label className="label">
             <input type="checkbox" className="toggle toggle-success toggle-sm" checked={tab.enabled} disabled={busy || !tab.name.trim()}
               aria-label={t("On")} onChange={() => save(tab, !tab.enabled)} />{!touch && t("On")}</label>
@@ -431,12 +436,11 @@ export function App() {
               onNodeDragStop={(_, node, dragged) => {
                 const id = under(node, dragged)
                 setAimed(null)
-                if (tab.before) patch(tab.id, { before: null })
                 if (id) patch(tab.id, t => {
                   const edge = t.edges.find(e => e.id === id)
                   const edges = edge && through(edge, node, t.nodes, t.edges)
                   return edges ? { edges } : {}
-                })
+                }, true)
               }}
               onInit={instance => { flow.current = instance }}
               onNodesChange={changes => patch(tab.id, t => ({ nodes: changes.applyTo(t.nodes) }))}
@@ -473,6 +477,10 @@ export function App() {
         {touch && more && <Sheet title={tab.name} close={() => setMore(false)}>
           {next && <p>{t("Next: {time}", { time: when(next) })}</p>}
           <Runs runs={runs} cancel={cancel} />
+          <div className="join w-full">
+            <button className="btn join-item flex-1" disabled={!canUndo(tab)} onClick={() => step(tab.id, undo)}><Icon name="undo" />{t("Undo")}</button>
+            <button className="btn join-item flex-1" disabled={!canRedo(tab)} onClick={() => step(tab.id, redo)}><Icon name="redo" />{t("Redo")}</button>
+          </div>
           <button className="btn w-full" disabled={!tab.nodes.length} onClick={() => { setMore(false); tidy() }}>{t("Tidy up")}</button>
           <button className="btn w-full" onClick={() => exported(tab)}>{t("Export")}</button>
           <button className="btn btn-error btn-outline w-full" onClick={() => destroy(tab)}>{t("Delete the workflow")}</button>
