@@ -1,15 +1,43 @@
-import { BaseEdge, EdgeToolbar, getSmoothStepPath } from "@xyflow/react"
+import { BaseEdge, EdgeLabelRenderer, EdgeToolbar, useEdges, useNodesStore } from "@xyflow/react"
 import { useContext } from "react"
 import { Icon } from "./icons.jsx"
 import { Editor } from "./nodes.jsx"
+import { draw, labels, routes, unmoved } from "./routes.js"
 import { t } from "./settings.js"
+
+let known = { of: "", ways: {}, places: {}, boxes: [] }
+/** The way of every cable, found again when something moves. While a node is dragged, only of those it touches: all of them would be too slow. */
+function find(nodeLookup, edges) {
+  const boxes = [], sockets = {}
+  let dragged = false
+  for (const [id, { measured, dragging, internals: { positionAbsolute: { x, y }, handleBounds } }] of nodeLookup) {
+    if (!measured?.width || !handleBounds) continue
+    dragged ||= dragging
+    boxes.push({ id, x, y, width: measured.width, height: measured.height })
+    for (const h of handleBounds.source ?? []) sockets[`${id}:${h.id ?? ""}`] = [x + h.x + h.width, y + h.y + h.height / 2]
+    for (const h of handleBounds.target ?? []) sockets[`${id}@${h.id ?? ""}`] = [x + h.x, y + h.y + h.height / 2]
+  }
+  const cables = edges.flatMap(e => {
+    const from = `${e.source}:${e.sourceHandle ?? ""}`, a = sockets[from], b = sockets[`${e.target}@${e.targetHandle ?? ""}`]
+    return a && b ? [{ id: e.id, from, x1: a[0], y1: a[1], x2: b[0], y2: b[1] }] : []
+  })
+  const of = JSON.stringify([boxes, cables, !!dragged])
+  if (known.of !== of) {
+    const ways = routes(boxes, cables, dragged ? unmoved(known, boxes, cables) : {})
+    known = { of, ways, places: labels(ways, boxes), boxes }
+  }
+  return known
+}
 
 /** A cable; once clicked, a cross removes it. */
 function Cable({ id, selected, interactionWidth, ...ends }) {
-  const { cut } = useContext(Editor)
-  const [path, x, y] = getSmoothStepPath({ ...ends, borderRadius: 6 })
+  const { cut, counts } = useContext(Editor)
+  const edges = useEdges()
+  const { ways, places } = useNodesStore(state => find(state.nodeLookup, edges))
+  const way = ways[id] ?? [[ends.sourceX, ends.sourceY], [ends.targetX, ends.targetY]], [x, y] = places[id] ?? way[0], count = counts[id]
   return <>
-    <BaseEdge id={id} path={path} interactionWidth={interactionWidth} />
+    <BaseEdge id={id} path={draw(way)} interactionWidth={interactionWidth} />
+    {count > 1 && !selected && <EdgeLabelRenderer><span className="cable-count" style={{ transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` }}>×{count}</span></EdgeLabelRenderer>}
     <EdgeToolbar edgeId={id} x={x} y={y} isVisible={!!selected} className="nodrag nopan" style={{ pointerEvents: "all", zIndex: 1001 }}>
       <button className="cable-cut" aria-label={t("Delete this cable")} title={t("Delete this cable")} onClick={() => cut(id)}><Icon name="close" /></button>
     </EdgeToolbar>

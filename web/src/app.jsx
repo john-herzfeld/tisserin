@@ -5,7 +5,7 @@ import { createPortal } from "react-dom"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
 import { cableUnder, edgeTypes } from "./cable.jsx"
-import { become, cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, inputsOf, canReach, link, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
+import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, inputsOf, link, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
 import { AddMenu } from "./menu.jsx"
 import { Editor, NodeSheet, nodeTypes, STEPS } from "./nodes.jsx"
 import { exported, parseExport } from "./transfer.js"
@@ -298,9 +298,21 @@ export function App() {
         link({ ...e, source: copies.get(e.source), target: copies.get(e.target) }))] }
   }), [patch])
 
+  /** All the nodes from left to right. Ctrl+Z puts them back, until one is moved. */
+  const tidy = () => {
+    patch(tab.id, t => {
+      const places = arrange(t.nodes, t.edges, id => t.nodes.find(n => n.id === id).measured)
+      return { before: Object.fromEntries(t.nodes.map(n => [n.id, n.position])), nodes: t.nodes.map(n => ({ ...n, position: places[n.id] })) }
+    })
+    setTimeout(() => flow.current?.fitView({ maxZoom: 1, padding: 0.1 }), 50)
+  }
   useEffect(() => {
     const onKey = event => {
       const key = event.key.toLowerCase()
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && key === "z" && tab?.before && !isTyping(event.target)) {
+        event.preventDefault()
+        patch(tab.id, t => ({ before: null, nodes: t.nodes.map(n => ({ ...n, position: t.before?.[n.id] ?? n.position })) }))
+      }
       if ((event.ctrlKey || event.metaKey) && key === "s") {
         event.preventDefault()
         if (tab && !busy && tab.name.trim() && isDirty(tab)) save(tab)
@@ -337,11 +349,16 @@ export function App() {
 
   // An empty graph has nothing to fit: without a first view, the first node added would jump to the center.
   if (tab && !tab.nodes.length) views.current[tab.id] ??= { x: 0, y: 0, zoom: 1 }
+  // What a node or a cable shows comes from the last run that could reach it.
+  const { reached, lastFor } = useMemo(() => {
+    const known = {}, reached = id => known[id] ??= reach(id, tab.nodes, tab.edges)
+    return { reached, lastFor: id => runs.find(r => r.steps.some(s => s.node_id === id) || reached(r.source).nodes.has(id)) }
+  }, [tab?.nodes, tab?.edges, runs])
   const editor = useMemo(() => tab && {
     agents, signals, actions, monitoring, busy, launch,
     known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), signals, monitoring.rules), errors: tab.errors,
-    lastFor: id => runs.find(r => r.steps.some(s => s.node_id === id) || canReach(r.source, id, tab.nodes, tab.edges)),
-    steps: Object.fromEntries((runs[0]?.steps ?? []).map(s => [s.node_id, s])),
+    lastFor, steps: Object.fromEntries(tab.nodes.map(n => [n.id, lastFor(n.id)?.steps.findLast(s => s.node_id === n.id)])),
+    counts: Object.fromEntries(tab.edges.map(e => [e.id, runs.find(r => reached(r.source).cables.has(e.id))?.passed?.[`${e.source}:${e.sourceHandle ?? ""}`] ?? 0])),
     inputs: new Set(tab.edges.flatMap(e => [e.target, `${e.target}@${e.targetHandle ?? ""}`])),
     setValue: (id, value) => patch(tab.id, t => ({
       // Another action does not have the same settings.
@@ -385,7 +402,8 @@ export function App() {
           <input className={touch ? "input flex-1 min-w-0" : "input input-sm w-64"} aria-label={t("Name of the workflow")} maxLength="80" value={tab.name}
             onChange={event => patch(tab.id, { name: event.target.value })} />
           {touch ? <button className="btn btn-square" aria-label={t("Add")} onClick={openAdd}>+</button>
-            : <><button className="btn btn-sm" title={t("Shift+A")} onClick={openAdd}>{t("Add")}</button><span className="flex-1" /></>}
+            : <><button className="btn btn-sm" title={t("Shift+A")} onClick={openAdd}>{t("Add")}</button>
+              <button className="btn btn-sm btn-ghost" title={t("All the nodes from left to right. Ctrl+Z to undo.")} disabled={!tab.nodes.length} onClick={tidy}>{t("Tidy up")}</button><span className="flex-1" /></>}
           <label className="label">
             <input type="checkbox" className="toggle toggle-success toggle-sm" checked={tab.enabled} disabled={busy || !tab.name.trim()}
               aria-label={t("On")} onChange={() => save(tab, !tab.enabled)} />{!touch && t("On")}</label>
@@ -412,6 +430,7 @@ export function App() {
               onNodeDragStop={(_, node, dragged) => {
                 const id = under(node, dragged)
                 setAimed(null)
+                if (tab.before) patch(tab.id, { before: null })
                 if (id) patch(tab.id, t => {
                   const edge = t.edges.find(e => e.id === id)
                   const edges = edge && through(edge, node, t.nodes, t.edges)
@@ -453,6 +472,7 @@ export function App() {
         {touch && more && <Sheet title={tab.name} close={() => setMore(false)}>
           {next && <p>{t("Next: {time}", { time: when(next) })}</p>}
           <Runs runs={runs} cancel={cancel} />
+          <button className="btn w-full" disabled={!tab.nodes.length} onClick={() => { setMore(false); tidy() }}>{t("Tidy up")}</button>
           <button className="btn w-full" onClick={() => exported(tab)}>{t("Export")}</button>
           <button className="btn btn-error btn-outline w-full" onClick={() => destroy(tab)}>{t("Delete the workflow")}</button>
         </Sheet>}

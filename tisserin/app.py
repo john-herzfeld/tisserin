@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__, calendars, config, db, engine, kafka, monitoring, sso, tools
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
-from .graph import ENDS, MAX_STEPS, OUTPUTS, TIMES, Graph, activation_errors, next_time, structure_errors, value_error, variables
+from .graph import ENDS, MAX_STEPS, NOW, OUTPUTS, TIMES, Graph, activation_errors, next_time, structure_errors, value_error, variables
 from .i18n import LANG, MESSAGES, t
 from .web import MAX_BYTES
 
@@ -401,7 +401,12 @@ def list_runs(workflow_id: int):
                         JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id
                         WHERE s.run_id = ANY(%s::uuid[]) AND n.node->>'type' IN ('agent', 'action', 'logs', 'metric', 'union', 'group', 'foreach', 'collect', 'if', 'math', 'keyvalue', 'tojson', 'preview', 'split', 'strip', 'replace', 'contains', 'length', 'count')
                         ORDER BY s.created_at, s.key""", [r["id"] for r in runs])
+    # How many times each output was taken, for the counts on the cables.
+    passed = db.query("""SELECT s.run_id::text, s.node_id, CASE WHEN s.node_id = r.source THEN r.output ELSE s.branch END AS output, count(*) AS n
+                         FROM steps s JOIN runs r ON r.id = s.run_id
+                         WHERE s.run_id = ANY(%s::uuid[]) AND s.status = 'done' AND s.branch <> %s GROUP BY 1, 2, 3""", [r["id"] for r in runs], NOW)
     for run in runs:
+        run["passed"] = {f"{p['node_id']}:{p['output']}": p["n"] for p in passed if p["run_id"] == run["id"]}
         run["steps"] = [s for s in steps if s["run_id"] == run["id"]]
     return runs
 

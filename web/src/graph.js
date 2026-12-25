@@ -183,23 +183,37 @@ export const link = ({ source, target, sourceHandle, targetHandle }) => ({
 
 const clean = ({ value = "", params, wait = true, off = false }) => ({ value, params: params ?? {}, wait, off })
 
-/** A place for each node without one (workflow made outside the editor): a column for each rank, from left to right. */
-function arrange(graph) {
-  const rank = new Map()
+/** A place for each node, from left to right: a column for each rank, each node level with those that lead to it. */
+export function arrange(nodes, edges, sizeOf = () => ({})) {
+  const rank = new Map(), into = id => edges.filter(e => e.target === id), from = id => edges.filter(e => e.source === id)
   const rankOf = id => {
-    if (!rank.has(id)) rank.set(id, Math.max(-1, ...graph.edges.filter(e => e.target === id).map(e => rankOf(e.source))) + 1)
+    if (!rank.has(id)) rank.set(id, Math.max(-1, ...into(id).map(e => rankOf(e.source))) + 1)
     return rank.get(id)
   }
-  const rows = {}
-  return Object.fromEntries(graph.nodes.map(({ id }) => {
-    const column = rankOf(id)
-    rows[column] = (rows[column] ?? -1) + 1
-    return [id, { x: column * 460, y: rows[column] * 280 }]
-  }))
+  nodes.forEach(n => rankOf(n.id))
+  // What nothing starts stands next to what it serves.
+  const ranks = new Map(nodes.map(({ id }) => [id, !into(id).length && from(id).length ? Math.min(...from(id).map(e => rank.get(e.target))) - 1 : rank.get(id)]))
+  const places = {}
+  let x = 0
+  for (const column of [...new Set(ranks.values())].sort((a, b) => a - b)) {
+    const wanted = id => {
+      const before = into(id).filter(e => places[e.source])
+      return before.length ? before.reduce((sum, e) => sum + places[e.source].y, 0) / before.length : null
+    }
+    const found = nodes.filter(n => ranks.get(n.id) === column).map(({ id }) => ({ id, y: wanted(id), size: { width: 288, height: 220, ...sizeOf(id) } }))
+    let y = -Infinity
+    for (const one of found.sort((a, b) => (a.y ?? Infinity) - (b.y ?? Infinity) || 0)) {
+      y = Math.max(y, one.y ?? (y === -Infinity ? 0 : y))
+      places[one.id] = { x, y: Math.round(y) }
+      y += one.size.height + 60
+    }
+    x += Math.max(...found.map(f => f.size.width)) + 112
+  }
+  return places
 }
 
 export function toFlow({ graph, layout = {} }) {
-  const places = { ...arrange(graph), ...layout }
+  const places = { ...arrange(graph.nodes, graph.edges), ...layout }
   return {
     nodes: graph.nodes.map(({ id, type, ...rest }) => (
       { id, type, position: { x: places[id].x, y: places[id].y }, data: { ...clean(rest), collapsed: places[id].collapsed ?? false } })),
@@ -207,15 +221,15 @@ export function toFlow({ graph, layout = {} }) {
   }
 }
 
-/** Whether a run that starts at this node can come to the other. A "collect" that waits ends it: what it holds leaves in another run. */
-export function canReach(start, id, nodes, edges) {
-  const seen = new Set([start]), byId = Object.fromEntries(nodes.map(n => [n.id, n]))
+/** The nodes and the cables a run that starts at this node can come to. A "collect" that waits ends it: what it holds leaves in another run. */
+export function reach(start, nodes, edges) {
+  const seen = new Set([start]), cables = new Set(), byId = Object.fromEntries(nodes.map(n => [n.id, n]))
   for (const current of seen) {
     const { type, data } = byId[current] ?? {}
     if (current === start || type !== "collect" || data.value === "items" || data.off)
-      for (const e of edges) if (e.source === current) seen.add(e.target)
+      for (const e of edges) if (e.source === current) { seen.add(e.target); cables.add(e.id) }
   }
-  return seen.has(id)
+  return { nodes: seen, cables }
 }
 
 /** graph: what the engine runs; layout: where the editor draws it. */

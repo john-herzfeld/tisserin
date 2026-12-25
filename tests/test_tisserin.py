@@ -592,6 +592,14 @@ def test_collect_waits_for_a_trigger(client):
     assert not structure_errors(Graph.model_validate(g)) and structure_errors(Graph.model_validate(graph({"c": c, "k": ("collect", "60")}, "c>k@now")))
 
 
+def test_a_run_counts_what_left_by_each_output(client):
+    w = save(client, with_params(graph({"p": ("prompt", '["1", "2", "x"]'), "e": ("foreach", "20"), "i": ("if", "number"), "k": ("collect", "trigger"), "z": ("preview", "")},
+                                       "p>e", "e>i", "i:true>k", "i:false>k@now", "k>z"), "i"), False).json()
+    start(client, w, "p")
+    last, first = runs(client, w, 2, "done")
+    assert first["passed"] == {"p:": 1, "e:": 3, "i:true": 2, "i:false": 1, "k:": 2} and last["passed"] == {"k:": 1, "z:": 1}
+
+
 def test_collect_leaves_as_soon_as_a_reading_triggers_it(client, monkeypatch):
     monkeypatch.setattr(monitoring, "metric", lambda query: "up 1")
     w = save(client, graph({"m": ("metric", "up"), "k": ("collect", "trigger"), "p": ("preview", "")}, "m>k", "m>k@now", "k>p"), False).json()

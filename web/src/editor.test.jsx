@@ -36,8 +36,9 @@ Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.e
   actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours"] },
     { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] }] })
 const { App } = await import("./app.jsx")
-const { become, cableKind, canConnect, fromFlow, canReach, link: cableOf, signature, through, toFlow } = await import("./graph.js")
+const { arrange, become, cableKind, canConnect, fromFlow, reach, link: cableOf, signature, through, toFlow } = await import("./graph.js")
 
+const { routes, unmoved } = await import("./routes.js")
 const { nameFor, pathsOf } = await import("./kafka.jsx")
 const { pretty } = await import("./preview.jsx")
 const { buildMetric, parseMetric } = await import("./grafana.jsx")
@@ -493,8 +494,67 @@ test("preview: what went through in the last run", async () => {
 test("a run stops at a collect that waits, and leaves from it", () => {
   const nodes = value => [["c", "cron", ""], ["k", "collect", value], ["p", "preview", ""]].map(([id, type, value]) => ({ id, type, data: { value } }))
   const edges = [cableOf({ source: "c", target: "k", targetHandle: "now" }), cableOf({ source: "k", target: "p" })]
-  assert.deepEqual(["c", "k", "gone"].map(id => canReach(id, "p", nodes("trigger"), edges)), [false, true, false])
-  assert.ok(canReach("c", "p", nodes("items"), edges))
+  assert.deepEqual(["c", "k", "gone"].map(id => reach(id, nodes("trigger"), edges).nodes.has("p")), [false, true, false])
+  assert.ok(reach("c", nodes("items"), edges).cables.has(edges[1].id))
+})
+
+const box = (id, x, y) => ({ id, x, y, width: 288, height: 200 })
+const wire = (id, a, b, from = a.id) => ({ id, from, x1: a.x + 288, y1: a.y + 40, x2: b.x, y2: b.y + 120 })
+
+test("cables go around the nodes, each on its own line", () => {
+  const boxes = [box("a", 0, 0), box("b", 400, 0), box("c", 800, 0), box("d", 400, 320)]
+  const [a, b, c, d] = boxes, cables = [wire("ab", a, b), wire("bc", b, c), { ...wire("ac", a, c), y2: 170 }, wire("cd", c, d), { ...wire("db", d, b), y2: 170 }]
+  const ways = routes(boxes, cables)
+  for (const cable of cables) {
+    const way = ways[cable.id]
+    assert.deepEqual([way[0], way.at(-1)], [[cable.x1, cable.y1], [cable.x2, cable.y2]])
+    for (let i = 1; i < way.length; i++) {
+      const [[x, y], [u, v]] = [way[i - 1], way[i]]
+      assert.ok(x === u || y === v, "right angles")
+      assert.ok(!boxes.some(b => Math.max(x, u) > b.x && Math.min(x, u) < b.x + b.width && Math.max(y, v) > b.y && Math.min(y, v) < b.y + b.height), `${cable.id} behind a node`)
+      for (const other of cables.filter(o => o.from !== cable.from)) for (let k = 1; k < ways[other.id].length; k++) {
+        const [p, q] = [ways[other.id][k - 1], ways[other.id][k]], axis = y === v ? 0 : 1
+        if (p[1 - axis] === q[1 - axis] && p[1 - axis] === way[i][1 - axis])
+          assert.ok(Math.min(Math.max(p[axis], q[axis]), Math.max(way[i - 1][axis], way[i][axis])) <= Math.max(Math.min(p[axis], q[axis]), Math.min(way[i - 1][axis], way[i][axis])), `${cable.id} on ${other.id}`)
+      }
+    }
+  }
+  // A node dragged away only changes the cables it holds, or stands on.
+  const moved = boxes.map(b => b.id === "d" ? { ...b, y: 700 } : b), again = [cables[0], cables[1], cables[2], wire("cd", c, moved[3]), { ...wire("db", moved[3], b), y2: 170 }]
+  assert.deepEqual(Object.keys(unmoved({ ways, boxes }, moved, again)), ["ab", "bc", "ac"])
+  assert.equal(routes(moved, again, unmoved({ ways, boxes }, moved, again)).ac, ways.ac)
+})
+
+test("tidy up: from left to right, and back with Ctrl+Z", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("Flow", "Preview")
+  await addNode("Flow", "Collect")
+  await addNode("Values", "Math")
+  const places = async () => { await click(button("Save")); return Object.values(saves().at(-1).layout).map(({ x, y }) => [x, y]) }
+  const before = await places()
+  await click(button("Tidy up"))
+  const after = await places()
+  assert.notDeepEqual(after, before)
+  assert.equal(new Set(after.map(String)).size, 3)
+  await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "z", ctrlKey: true, cancelable: true })))
+  assert.deepEqual(await places(), before)
+  const nodes = ["c", "m", "s", "k", "p"].map(id => ({ id })), edges = ["c>m", "m>s", "s>k", "m>k", "p>k"].map(e => ({ source: e[0], target: e[2] }))
+  const found = arrange(nodes, edges)
+  assert.deepEqual(["c", "m", "s", "k"].map(id => found[id].x), [0, 400, 800, 1200])
+  assert.equal(found.p.x, 800, "next to what it serves")
+  assert.ok(found.p.y >= found.s.y + 220)
+})
+
+test("a cable says how many times it was used in the last run that could reach it", async () => {
+  server.workflows[0].graph = { nodes: [{ id: "f", type: "foreach", value: "100" }, { id: "s", type: "split", value: "last", params: { separator: ":" } }, { id: "k", type: "collect", value: "trigger" }, { id: "p", type: "preview" }],
+    edges: [{ source: "f", target: "s" }, { source: "s", target: "k" }, { source: "k", target: "p" }] }
+  const run = (id, source, passed) => ({ id, source, passed, status: "done", created_at: "2026-12-24T10:00:00Z", steps: [] })
+  server.runs = [run("r2", "k", { "k:": 1 }), run("r1", "f", { "f:": 15, "s:": 14, "k:": 14 })]
+  await mount()
+  await click(button(server.workflows[0].name))
+  await act(async () => new Promise(done => setTimeout(done, 50)))
+  assert.deepEqual(all(".cable-count").map(c => c.textContent), ["×15", "×14"])
 })
 
 test("collect: a trigger has its own input, which goes with it", async () => {

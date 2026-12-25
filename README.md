@@ -142,7 +142,7 @@ A node does one thing. Richer behaviour comes from connecting several.
 | Values | **Math**, **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable) |
 | Text | **Split** (one piece, or all as a JSON list), **Strip** (what surrounds a text), **Replace**, **Contains** (`true` or `false`), **Length** (characters, words or lines), **Count** (how many times a text appears). `\n` and `\t` can be typed for a line break and a tab |
 
-Three kinds of cable: *data trigger* starts a node and brings it data, *trigger* only starts it, *data* only brings data. A node starts once for each cable that reaches it; use a **Union** to wait for several.
+Three kinds of cable: *data trigger* starts a node and brings it data, *trigger* only starts it, *data* only brings data. A node starts once for each cable that reaches it; use a **Union** to wait for several. A cable used several times in the last run says so: ×15.
 
 `Split → For Each → If → Collect` keeps the items of a list that meet a condition: those the If stops are left out. When no item is left, nothing after the Collect starts. An agent after a For Each runs once per item: the node sets how many items it accepts, 20 at first, and fails beyond.
 
@@ -150,7 +150,7 @@ A **Collect** that waits for a trigger has a second input, *Collect now*: alerts
 
 A node can be turned off (⏻, or `M`): it does nothing, and lets through what it gets. An agent that is off passes its input on, an If lets everything through its true side, and a start starts nothing.
 
-`Shift+A` or a right click adds a node, `Shift+D` duplicates, `X` deletes, `Ctrl+S` saves. On a phone, touch a node to set it.
+`Shift+A` or a right click adds a node, `Shift+D` duplicates, `X` deletes, `Ctrl+S` saves. **Tidy up** places all the nodes from left to right, `Ctrl+Z` puts them back. On a phone, touch a node to set it.
 
 ## Security
 
