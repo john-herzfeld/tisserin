@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { FAMILIES, familyOf } from "./graph.js"
+import { Icon } from "./icons.jsx"
 import { t } from "./settings.js"
 import { isTouch } from "./touch.jsx"
 
@@ -33,7 +34,7 @@ export function AddMenu({ x, y, families, ready, pick, close }) {
   }
   const Item = ({ item }) => (
     <li role="none"><button role="menuitem" className="flex items-center gap-2 w-full text-left" data-entry="" onClick={() => pick(item)}>
-      <span className="size-2.5 shrink-0 rounded-xs" style={{ background: FAMILIES[familyOf(item.type)].color }} /><span className="truncate flex-1">{item.label}</span>{item.hint && <small className="opacity-60">{item.hint}</small>}</button></li>)
+      <Icon name={familyOf(item.type)} className="size-3.5 shrink-0" style={{ color: FAMILIES[familyOf(item.type)].color }} /><span className="truncate flex-1">{item.label}</span>{item.hint && <small className="opacity-60">{item.hint}</small>}</button></li>)
 
   return <>
     <div className="fixed inset-0 z-40" onPointerDown={close} onContextMenu={event => { event.preventDefault(); close() }} />

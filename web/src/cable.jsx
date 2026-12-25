@@ -1,4 +1,4 @@
-import { BaseEdge, EdgeToolbar, getBezierPath } from "@xyflow/react"
+import { BaseEdge, EdgeToolbar, getSmoothStepPath } from "@xyflow/react"
 import { useContext } from "react"
 import { Icon } from "./icons.jsx"
 import { Editor } from "./nodes.jsx"
@@ -7,7 +7,7 @@ import { t } from "./settings.js"
 /** A cable; once clicked, a cross removes it. */
 function Cable({ id, selected, interactionWidth, ...ends }) {
   const { cut } = useContext(Editor)
-  const [path, x, y] = getBezierPath(ends)
+  const [path, x, y] = getSmoothStepPath({ ...ends, borderRadius: 6 })
   return <>
     <BaseEdge id={id} path={path} interactionWidth={interactionWidth} />
     <EdgeToolbar edgeId={id} x={x} y={y} isVisible={!!selected} className="nodrag nopan" style={{ pointerEvents: "all", zIndex: 1001 }}>

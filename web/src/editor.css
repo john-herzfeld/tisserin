@@ -1,7 +1,7 @@
 /* React Flow in the colors of daisyUI, light and dark. */
 .react-flow {
   --xy-background-color: var(--color-base-200);
-  --xy-background-pattern-color: color-mix(in oklab, var(--color-base-content) 9%, transparent);
+  --xy-background-pattern-color: color-mix(in oklab, var(--color-base-content) 7%, transparent);
   --xy-edge-stroke: color-mix(in oklab, var(--color-base-content) 50%, transparent);
   --xy-edge-stroke-selected: var(--color-primary);
   --xy-edge-stroke-width: 2;
@@ -14,36 +14,42 @@
   --xy-controls-button-color-hover: var(--color-base-content);
   --xy-controls-button-border-color: var(--color-base-300);
 }
-.react-flow__handle { width: 14px; height: 14px; }
+.react-flow .grid-wide { --xy-background-pattern-color: color-mix(in oklab, var(--color-base-content) 10%, transparent); background: none; }
 .react-flow__attribution { background: transparent; }
 
-/* A kind of cable: a color, and a shape of socket or line, so as not to depend on color alone. */
-.react-flow, .cable-legend {
-  --cable-data-trigger: #a855f7;
-  --cable-trigger: #f59e0b;
-  --cable-data: #0ea5e9;
-}
-.react-flow__edge-path { stroke-width: 2.5; }
-.cable-data-trigger { --xy-edge-stroke: var(--cable-data-trigger); --cable: var(--cable-data-trigger); }
-.cable-trigger { --xy-edge-stroke: var(--cable-trigger); --cable: var(--cable-trigger); }
+/* A kind of cable: a line, and a shape of socket. */
+.react-flow { --cable-ink: var(--color-base-content); --cable-data: var(--color-info); }
+.react-flow__edge-path { stroke-width: 1.7; }
+:is(.cable-data-trigger, .cable-trigger) { --xy-edge-stroke: var(--cable-ink); --cable: var(--cable-ink); }
 .cable-data { --xy-edge-stroke: var(--cable-data); --cable: var(--cable-data); }
-.cable-trigger .react-flow__edge-path { stroke-dasharray: 7 4; }
-.react-flow__edge.selected .react-flow__edge-path { stroke: var(--color-base-content); }
-.react-flow__handle { width: 13px; height: 13px; border: 1.5px solid var(--color-base-100); }
-.react-flow__handle.socket-data-trigger { background: var(--cable-data-trigger); }
-.react-flow__handle.socket-data { background: var(--cable-data); }
-.react-flow__handle.socket-trigger { background: var(--cable-trigger); border-radius: 2px; transform: translate(-50%, -50%) rotate(45deg); }
-.cable-legend svg { width: 28px; height: 6px; }
-.cable-legend line { stroke: var(--cable); stroke-width: 3; }
-.cable-legend .cable-trigger line { stroke-dasharray: 7 4; }
+.cable-trigger .react-flow__edge-path { stroke-dasharray: 6 4; }
+.react-flow__edge.selected .react-flow__edge-path { stroke: var(--color-primary); stroke-width: 3; }
+.react-flow__handle { width: 12px; height: 12px; border: 2px solid var(--color-base-100); border-radius: 3px; outline: 1px solid var(--cable-ink); background: var(--cable-ink); }
+.react-flow__handle.socket-data { border-radius: 50%; outline-color: var(--cable-data); background: var(--cable-data); }
+.react-flow__handle.socket-trigger { background: var(--color-base-100); }
+.react-flow__handle.target.socket-trigger { transform: translate(-50%, -50%) rotate(45deg); }
 
-/* The nodes, as in Blender's shader editor: a header in the color of the family, a line for each socket. */
+/* The double frame, and the title block. */
+.plan-frame { margin: 4px 4px 1.25rem; overflow: hidden; }
+.plan-frame, .add-menu { border: 1px solid var(--line); border-radius: var(--radius-box); outline: 1px solid color-mix(in oklab, var(--line) 50%, transparent); outline-offset: 3px; }
+.title-block { pointer-events: none; }
+.title-block table { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-box); border-spacing: 0; border-collapse: separate; background: var(--color-base-100); color: var(--calm); font-size: 0.6875rem; }
+.title-block td { max-width: 14rem; padding: 0.3rem 0.75rem; border: solid var(--line); border-width: 0 1px 1px 0; }
+.title-block td:last-child { border-right: 0; }
+.title-block tr:last-child td { border-bottom: 0; }
+.title-block b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-base-content); font-size: 0.8125rem; font-weight: 500; }
+.title-block svg { display: inline-block; width: 28px; height: 6px; margin-right: 0.5rem; }
+.title-block line { stroke: var(--cable); stroke-width: 2; }
+.title-block .cable-trigger line { stroke-dasharray: 6 4; }
+@media (max-width: 900px) { .title-block { display: none; } }
+
+/* The nodes: a header with the tint of the family, a line for each socket. */
 .planner-node {
   width: 18rem;
-  border-radius: 0.5rem;
+  border-radius: var(--radius-box);
   background: var(--color-base-100);
   color: var(--color-base-content);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25), 0 0 0 1px var(--color-base-300);
+  box-shadow: 0 0 0 1px var(--line);
 }
 /* Long texts have room, and the field follows their length. */
 .planner-node.is-wide { width: 21rem; }
@@ -54,29 +60,32 @@
 .search-results .search-group { padding: 0.35rem 0.5rem 0.1rem; font-size: 0.75rem; opacity: 0.6; cursor: default; }
 .search-group ~ [role="option"] { padding-left: 1rem; }
 .search-results li[aria-selected="true"] { background: var(--color-base-300); }
-.query-result { max-height: 10rem; overflow: auto; padding: 0.375rem; border-radius: 0.375rem; background: var(--color-base-200); font-size: 0.6875rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
+.query-result { max-height: 10rem; overflow: auto; padding: 0.375rem; border-radius: 0.375rem; border: 1px solid var(--line); background: var(--field); font-family: var(--font-mono); font-size: 0.6875rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
 .planner-node :is(input, textarea) { cursor: text; user-select: text; }
 .planner-node :is(input[type="checkbox"], input[type="date"]) { cursor: pointer; }
 .planner-node.is-off > :not(.node-header) { opacity: 0.45; }
-.planner-node.is-off .node-header { background: color-mix(in oklab, var(--family) 30%, var(--color-neutral)); }
+.planner-node.is-off .node-header { border-top-color: var(--line); background: var(--color-base-300); color: var(--calm); }
 .planner-node.is-off .node-header > span { text-decoration: line-through; }
-.planner-node.is-selected { box-shadow: 0 2px 8px rgb(0 0 0 / 0.25), 0 0 0 2px var(--color-base-content); }
-.planner-node.is-wrong { box-shadow: 0 2px 8px rgb(0 0 0 / 0.25), 0 0 0 2px var(--color-error); }
+.planner-node.is-selected { box-shadow: 0 0 0 1px var(--color-base-content); outline: 1px solid var(--color-base-content); outline-offset: 3px; }
+.planner-node.is-wrong { box-shadow: 0 0 0 2px var(--color-error); }
 .node-header {
   position: relative;
   display: flex;
   align-items: center;
   gap: 0.375rem;
-  min-height: 1.75rem;
+  min-height: 2rem;
   padding: 0 0.5rem;
-  border-radius: 0.5rem 0.5rem 0 0;
-  background: var(--family);
-  color: white;
+  border-top: 3px solid var(--family);
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-box) var(--radius-box) 0 0;
+  background: light-dark(color-mix(in srgb, var(--family) 13%, var(--color-base-100)), color-mix(in srgb, var(--family) 20%, var(--color-base-100)));
   font-size: 0.8125rem;
   font-weight: 600;
 }
-.node-button { cursor: pointer; padding: 0 0.25rem; opacity: 0.85; }
-.node-button:hover { opacity: 1; }
+.node-glyph { color: var(--family); }
+.node-chosen { margin-left: 0.5rem; color: var(--calm); font-weight: 400; }
+.node-button { cursor: pointer; padding: 0 0.2rem; color: var(--calm); }
+.node-button:hover { color: var(--color-base-content); }
 .node-button:disabled { cursor: default; opacity: 0.4; }
 .socket-row { position: relative; display: flex; align-items: center; gap: 0.25rem; min-height: 1.5rem; padding: 0 0.875rem; font-size: 0.75rem; }
 /* Fields next to a socket are aligned. */
@@ -85,14 +94,14 @@
 .socket-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .add-menu { position: fixed; z-index: 50; width: min(34rem, 100vw - 1rem); padding: 0.375rem; overflow-y: auto;
-  border: 1px solid var(--color-base-300); border-radius: 0.5rem; background: var(--color-base-100); box-shadow: 0 8px 24px rgb(0 0 0 / 0.3); }
+  background: var(--color-base-100); }
 .add-families { columns: 3; column-gap: 0.5rem; }
 .add-families section { break-inside: avoid; padding-bottom: 0.5rem; }
-.add-families h3 { padding: 0.125rem 0.75rem; font-size: 0.75rem; opacity: 0.6; }
+.add-families h3 { margin: 0 0.5rem 0.2rem; border-bottom: 1px solid var(--color-base-300); color: var(--calm); font-size: 0.75rem; font-weight: 500; }
 
 /* A cable that was clicked, and one a dragged node would go on. */
 .cable-cut { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: var(--color-error); color: var(--color-error-content); box-shadow: 0 2px 6px rgb(0 0 0 / 0.3); cursor: pointer; }
-.is-aimed .react-flow__edge-path { stroke: var(--color-base-content); stroke-width: 5; }
+.is-aimed .react-flow__edge-path { stroke: var(--color-primary); stroke-width: 5; }
 
 /* With a finger: the editor takes the whole screen, and fields are 16 px, or iOS zooms as soon as one is entered. */
 #planner { touch-action: manipulation; }
@@ -101,7 +110,7 @@
 .planner-full > :not(.sheet, .add-menu):first-child { padding-inline: 0.5rem; }
 body:has(.planner-full) { overflow: hidden; overscroll-behavior: none; }
 .sheet { position: fixed; inset: auto 0 0; z-index: 35; display: flex; flex-direction: column; max-width: 36rem; max-height: 60dvh; margin-inline: auto;
-  border-radius: 1rem 1rem 0 0; background: var(--color-base-100); box-shadow: 0 -4px 24px rgb(0 0 0 / 0.35); }
+  border-radius: 1rem 1rem 0 0; background: var(--color-base-100); box-shadow: 0 -1px 0 var(--line); }
 .sheet > header { display: flex; align-items: center; padding: 0.25rem 0.5rem 0.25rem 1rem; border-top: 4px solid var(--family, var(--color-base-300)); border-radius: 1rem 1rem 0 0; font-weight: 600; }
 .sheet-body { display: flex; flex-direction: column; gap: 0.5rem; overflow-y: auto; overscroll-behavior: contain; padding: 0.25rem 1rem max(1rem, env(safe-area-inset-bottom)); }
 .sheet .search-results { max-height: none; margin: 0; font-size: 1rem; }
@@ -110,7 +119,7 @@ body:has(.planner-full) { overflow: hidden; overscroll-behavior: none; }
 .sheet .card { box-shadow: none; }
 .sheet .btn-xs { --size: 2.25rem; font-size: 0.875rem; }
 @media (pointer: coarse), (max-width: 640px) {
-  #planner :is(input, select, textarea), .modal textarea { font-size: 16px; }
+  #planner :is(input, select, textarea, button.select), .modal textarea { font-size: 16px; }
   #planner :is(.input, .select):is(.input-sm, .select-sm, .input-xs) { --size: 2.5rem; }
   .react-flow__handle { width: 20px; height: 20px; }
   .react-flow__handle::after { content: ""; position: absolute; inset: -12px; }

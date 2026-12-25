@@ -5,13 +5,13 @@ import { morning } from "./schedule.js"
 import { settings, t } from "./settings.js"
 
 export const FAMILIES = {
-  trigger: { label: t("Trigger"), color: "#be185d" },
-  source: { label: t("Source"), color: "#0f766e" },
-  actionable: { label: t("Actionable"), color: "#15803d" },
-  write: { label: t("Write"), color: "#1d4ed8" },
-  flow: { label: t("Flow"), color: "#6d28d9" },
-  values: { label: t("Values"), color: "#7c3aed" },
-  text: { label: t("Text"), color: "#a21caf" },
+  trigger: { label: t("Trigger"), color: "var(--family-trigger)" },
+  source: { label: t("Source"), color: "var(--family-source)" },
+  actionable: { label: t("Actionable"), color: "var(--family-actionable)" },
+  write: { label: t("Write"), color: "var(--family-write)" },
+  flow: { label: t("Flow"), color: "var(--family-flow)" },
+  values: { label: t("Values"), color: "var(--family-values)" },
+  text: { label: t("Text"), color: "var(--family-text)" },
 }
 /** Their nodes are chosen in the node itself: what a user declares goes there. */
 export const isRole = family => ["trigger", "source", "actionable"].includes(family)

@@ -266,7 +266,7 @@ const choose = async (element, value) => {
 
 const results = () => all("[role=option]").map(o => o.textContent)
 const pick = text => click(all("[role=option]").find(o => o.textContent.includes(text)))
-const titles = () => all(".node-header .truncate").map(t => t.textContent)
+const titles = () => all(".node-header .truncate").map(t => t.title)
 
 test("app: choose a signal, filter it with a node, replay it", async () => {
   await mount()

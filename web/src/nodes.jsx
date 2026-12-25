@@ -14,7 +14,6 @@ import { Sheet, useTouch } from "./touch.jsx"
 
 export const Editor = createContext(null)
 
-const PLAY = "▶\uFE0E" // as text, not as an emoji
 export const STEPS = {
   waiting: [t("Waiting"), "badge-ghost"], queued: [t("Queued"), "badge-ghost"], sent: [t("Running"), "badge-info"],
   done: [t("Done"), "badge-success"], failed: [t("Failed"), "badge-error"], skipped: [t("Stopped"), "badge-ghost"] }
@@ -77,7 +76,7 @@ function rhythm(value) {
   return mode === "custom" ? "Cron" : mode === "minutes" ? t("Every {time}", { time: `${step} min` }) : step === 1 ? RHYTHMS[mode]
     : t("Every {time}", { time: mode === "hours" ? `${step} h` : t("{n} d", { n: step }) })
 }
-/** The name a node has in the add menu, then what was chosen in it. */
+/** [the name a node has in the add menu, what was chosen in it] */
 function nameOf(type, value, { agents, signals, actions, monitoring }) {
   const app = (list, item = list.find(i => i.name === value)) => item ? appOf(value) === GRAFANA ? item.label : `${appName(appOf(value))}, ${item.label}` : value
   const listed = () => choicesFor(type, monitoring).find(c => c.value === value)?.title ?? value
@@ -86,8 +85,9 @@ function nameOf(type, value, { agents, signals, actions, monitoring }) {
     math: () => OPERATIONS.math.find(([key]) => key === value)?.[1], keyvalue: () => OPERATIONS.keyvalue.find(([key]) => key === value)?.[1] }[type]?.()
   const node = FAMILIES[isRole(familyOf(type)) ? familyOf(type) : ""]?.label ?? TYPES[type].label
   const name = Array.isArray(chosen) ? chosen.filter(Boolean).join(", ") : chosen
-  return name ? t("{node}: {name}", { node, name }) : node
+  return [node, name || ""]
 }
+const titleOf = (...node) => { const [role, name] = nameOf(...node); return name ? t("{node}: {name}", { node: role, name }) : role }
 
 const two = number => String(number).padStart(2, "0")
 /** The setting of a node in a line, when its fields are in the sheet. */
@@ -124,7 +124,7 @@ export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
   const editor = useContext(Editor)
   const step = editor.steps[id]
   return (
-    <Sheet title={nameOf(type, data.value, editor)} color={FAMILIES[familyOf(type)].color} close={close} tools={<>
+    <Sheet title={titleOf(type, data.value, editor)} color={FAMILIES[familyOf(type)].color} close={close} tools={<>
       {launchable(id, type, data, editor) && <Tool icon="run" label={t("Run")} disabled={editor.busy} onClick={() => editor.launch(id, firstOutput(type))} />}
       {step?.url && <a className="btn btn-ghost btn-square btn-sm" href={step.url} target="_blank" rel="noreferrer" aria-label={t("Open")}><Icon name="open" /></a>}
       <Tool icon="power" label={data.off ? t("Turn on") : t("Turn off")} onClick={() => editor.setData(id, { off: !data.off })} />
@@ -157,7 +157,7 @@ function Card({ id, type, data, selected }) {
   const shape = `${collapsed} ${outputs.join()} ${Object.keys(entries).map(name => name + inputs.has(`${id}@${name}`)).join()}`
   useEffect(() => updateInternals(id), [id, shape, updateInternals])
 
-  const name = nameOf(type, value, editor)
+  const name = titleOf(type, value, editor), [role, chosen] = nameOf(type, value, editor)
   const place = (index, count) => ({ position: "absolute", insetInline: 0, top: `${(index + 1) * 100 / (count + 1)}%`, height: 0, padding: 0, minHeight: 0 })
   return (
     <div data-node={id} style={{ "--family": FAMILIES[family].color }}
@@ -165,13 +165,14 @@ function Card({ id, type, data, selected }) {
       <div className={`node-header ${collapsed ? "rounded-b-md" : ""}`} onDoubleClick={() => touch || setData(id, { collapsed: !collapsed })}>
         {!touch && <button className="node-button nodrag" aria-label={collapsed ? t("Expand this node") : t("Collapse this node")} aria-expanded={!collapsed}
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}
-        <span className="truncate flex-1" title={name}>{name}</span>
+        <Icon name={family} className="size-3.5 shrink-0 node-glyph" />
+        <span className="truncate flex-1" title={name}>{role}{chosen && <span className="node-chosen">{chosen}</span>}</span>
         {step && !off && !step.off && <a className={`badge badge-xs ${STEPS[step.status][1]}`} title={step.error || t("Last run")}
           href={step.url || undefined} target="_blank" rel="noreferrer">{STEPS[step.status][0]}</a>}
         {canLaunch && !touch && <button className="node-button nodrag" disabled={busy} onClick={() => launch(id, firstOutput(type))} aria-label={t("Run")}
-          title={isSignal ? t("Replay the last one") : t("Run")}>{PLAY}</button>}
-        {!touch && <button className="node-button nodrag" aria-label={off ? t("Turn on") : t("Turn off")} title={off ? t("Turn on") : t("Turn off")} onClick={() => setData(id, { off: !off })}><Icon name="power" className="size-3" /></button>}
-        {!touch && <button className="node-button nodrag" aria-label={t("Delete this node")} title={t("Delete this node")} onClick={() => remove(id)}><Icon name="trash" className="size-3" /></button>}
+          title={isSignal ? t("Replay the last one") : t("Run")}><Icon name="run" className="size-3.5" /></button>}
+        {!touch && <button className="node-button nodrag" aria-label={off ? t("Turn on") : t("Turn off")} title={off ? t("Turn on") : t("Turn off")} onClick={() => setData(id, { off: !off })}><Icon name="power" className="size-3.5" /></button>}
+        {!touch && <button className="node-button nodrag" aria-label={t("Delete this node")} title={t("Delete this node")} onClick={() => remove(id)}><Icon name="trash" className="size-3.5" /></button>}
         {collapsed && <>
           {outputs.map((output, i) => <Socket key={output} type="source" name={output} kind={sent} style={place(i, outputs.length)} />)}
           {Object.entries(entries).map(([input, [, kind]], i, every) =>

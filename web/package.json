@@ -5,10 +5,13 @@
   "scripts": {
     "css": "tailwindcss -i src/style.css -o dist/style.css --minify",
     "js": "esbuild src/main.jsx --bundle --minify --jsx=automatic --target=es2022 --define:process.env.NODE_ENV='\"production\"' --outfile=dist/app.js",
-    "build": "npm run js && npm run css && cp public/* dist/",
+    "build": "npm run js && npm run css && cp public/* dist/ && npm run fonts",
+    "fonts": "mkdir -p dist/fonts && cp node_modules/@fontsource/inter/files/inter-latin-[456]00-normal.woff2 node_modules/@fontsource/inter/files/inter-latin-ext-[456]00-normal.woff2 node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2 node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-400-normal.woff2 dist/fonts/",
     "test": "esbuild src/editor.test.jsx --bundle --jsx=automatic --format=esm --platform=node --external:jsdom --external:react --external:react-dom --loader:.css=empty --banner:js='import { createRequire } from \"node:module\"; const require = createRequire(import.meta.url);' --outfile=test/editor.test.js && node --test test/editor.test.js"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "6.0.0",
+    "@fontsource/inter": "6.0.0",
     "@tailwindcss/cli": "4.3.5",
     "@xyflow/react": "13.1.0",
     "daisyui": "5.8.3",

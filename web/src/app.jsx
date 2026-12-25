@@ -1,4 +1,4 @@
-import { Background, BackgroundVariant, Controls, ReactFlow, SelectionMode } from "@xyflow/react"
+import { Background, BackgroundVariant, Controls, Panel, ReactFlow, SelectionMode } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import "./editor.css"
 import { createPortal } from "react-dom"
@@ -368,7 +368,7 @@ export function App() {
   const next = tab?.triggers.map(t => t.next_at).filter(Boolean).sort((a, b) => new Date(a) - new Date(b))[0]
   return (
     <div className={touch && tab ? "planner-full" : "space-y-4"}>
-      {!(touch && tab) && <div role="tablist" className="tabs tabs-box overflow-x-auto flex-nowrap">
+      {!(touch && tab) && <div role="tablist" className="tabs tabs-border overflow-x-auto flex-nowrap">
         <button role="tab" className={`tab ${tab ? "" : "tab-active"}`} aria-selected={!tab} onClick={() => setActive(null)}>{t("All")}</button>
         {tabs.map(one => <div key={one.id} className={`tab gap-2 flex-nowrap whitespace-nowrap ${one.id === active ? "tab-active" : ""}`}>
           <button role="tab" aria-selected={one.id === active} onClick={() => setActive(one.id)}>
@@ -385,7 +385,6 @@ export function App() {
             onChange={event => patch(tab.id, { name: event.target.value })} />
           {touch ? <button className="btn btn-square" aria-label={t("Add")} onClick={openAdd}>+</button>
             : <><button className="btn btn-sm" title={t("Shift+A")} onClick={openAdd}>{t("Add")}</button><span className="flex-1" /></>}
-          {next && !touch && <span className="text-sm opacity-70">{t("Next: {time}", { time: when(next) })}</span>}
           <label className="label">
             <input type="checkbox" className="toggle toggle-success toggle-sm" checked={tab.enabled} disabled={busy || !tab.name.trim()}
               aria-label={t("On")} onChange={() => save(tab, !tab.enabled)} />{!touch && t("On")}</label>
@@ -398,7 +397,7 @@ export function App() {
           <span>{tab.notice.text} {general.map(e => e.text).join(" ")}</span>
           {tab.notice.conflict && <button className="btn btn-sm" onClick={() => reload(tab)}>{t("Reload")}</button>}
         </div>}
-        <div ref={canvas} className={touch ? "flex-1 min-h-0" : "h-[70vh] rounded-box border border-base-300 overflow-hidden"}
+        <div ref={canvas} className={touch ? "flex-1 min-h-0" : "plan-frame h-[74vh]"}
           onPointerMove={event => { pointer.current = { x: event.clientX, y: event.clientY } }}
           onPointerLeave={() => { pointer.current = null }}
           onContextMenu={event => {
@@ -435,9 +434,14 @@ export function App() {
               onReconnectEnd={(_, edge, __, { toHandle }) => toHandle || patch(tab.id, t => ({ edges: t.edges.filter(e => e.id !== edge.id) }))}
               defaultViewport={views.current[tab.id]} fitView={!views.current[tab.id]} fitViewOptions={touch ? { nodes: start, maxZoom: 0.8 } : { maxZoom: 1, padding: 0.2 }}
               onMoveEnd={(_, view) => { views.current[tab.id] = view }}
-              multiSelectionKeyCode="Shift" selectionKeyCode={null} panOnDrag={touch || [1]} selectionOnDrag={!touch} selectNodesOnDrag={!touch} connectionRadius={touch ? 40 : 20} selectionMode={SelectionMode.Partial} zoomOnDoubleClick={false}
+              multiSelectionKeyCode="Shift" selectionKeyCode={null} panOnDrag={touch || [1]} selectionOnDrag={!touch} selectNodesOnDrag={!touch} connectionRadius={touch ? 40 : 20} selectionMode={SelectionMode.Partial} zoomOnDoubleClick={false} connectionLineType="smoothstep" attributionPosition="top-right"
               deleteKeyCode={["Delete", "Backspace", "x"]} minZoom={0.2}>
-              <Background variant={BackgroundVariant.Lines} gap={24} />
+              <Background id="fine" variant={BackgroundVariant.Lines} gap={24} />
+              <Background id="wide" className="grid-wide" variant={BackgroundVariant.Lines} gap={120} />
+              {!touch && <Panel position="bottom-right" className="title-block"><table><tbody>
+                <tr><td>{t("Workflow")}<b>{tab.name}</b></td><td>{t("Next")}<b>{next ? when(next) : "—"}</b></td><td>{t("Last run")}<b>{runs[0] ? RUNS[runs[0].status][0] : "—"}</b></td></tr>
+                <tr>{Object.entries(CABLES).map(([kind, label]) => <td key={kind} className={`cable-${kind}`}><svg aria-hidden="true"><line x1="0" y1="3" x2="28" y2="3" /></svg>{label}</td>)}</tr>
+              </tbody></table></Panel>}
               <Controls showInteractive={false} showZoom={!touch} fitViewOptions={{ maxZoom: 1, padding: "24px" }} />
             </ReactFlow>
           </Editor.Provider>
@@ -452,11 +456,7 @@ export function App() {
           <button className="btn btn-error btn-outline w-full" onClick={() => destroy(tab)}>{t("Delete the workflow")}</button>
         </Sheet>}
         {menu && <AddMenu x={menu.x} y={menu.y} families={offered} ready={made.filter(fits)} pick={add} close={() => setMenu(null)} />}
-        {!touch && <><div className="cable-legend flex flex-wrap gap-x-6 gap-y-1 text-sm">
-          {Object.entries(CABLES).map(([kind, label]) => <span key={kind} className={`cable-${kind} flex items-center gap-2`}>
-            <svg aria-hidden="true"><line x1="0" y1="3" x2="28" y2="3" /></svg>{label}</span>)}
-        </div>
-        <Runs runs={runs} cancel={cancel} /></>}
+        {!touch && <Runs runs={runs} cancel={cancel} />}
       </>}
     </div>
   )
