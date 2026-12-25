@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 from . import config
 from .config import SLUG, VARIABLE, ZONE
 from .i18n import said, t
+from .web import MAX_BYTES
 
 TIMES, ACTIONABLE = ("cron", "date"), ("agent", "action")
 ENDS = (*ACTIONABLE, "preview")  # what a workflow may lead to
@@ -23,12 +24,16 @@ CONDITIONS = ("is", "is-not", "contains", "contains-not", "greater", "less", "em
 MATH = {"add": operator.add, "subtract": operator.sub, "multiply": operator.mul, "divide": operator.truediv, "min": min, "max": max, "round": None}
 FIRING, RESOLVED, FOLDER = "firing", "resolved", "folder:"
 START, END, CATEGORY = "start", "end", "category:"
+# The nodes that work on a text: what "value" can be, and their sockets besides the text itself.
+TEXT = {"split": (("first", "last", "number", "all"), ("separator", "number")), "strip": (("both", "start", "end"), ("characters",)), "replace": (("",), ("find", "with")),
+        "contains": (("", "case"), ("find",)), "length": (("characters", "words", "lines"), ()), "count": (("", "case"), ("find",))}
+GATHER = ("union", "if", "math", "keyvalue", "tojson", *TEXT)  # these wait for all their cables
 OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END)}  # the others have a single one, without a name
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
-# A cable starts the node it reaches, except on "aggregate", "key" and "value", which only bring data.
+# A cable starts the node it reaches, except on "aggregate", "key", "value", "find"…, which only bring data.
 INPUTS = {**{kind: () for kind in (*TIMES, "event", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "group", "preview")}, "union": ("trigger", "aggregate")}
-ONLY_DATA = re.compile(r"aggregate|value|key\d*")
-SINGLE = re.compile(r"(key|value)\d*")  # sockets that take one cable
+ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with")
+SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with")  # sockets that take one cable
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
 MAX_STEPS = 200
 
@@ -36,14 +41,15 @@ MAX_STEPS = 200
 class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
-    type: Literal["signal", "alert", "kafka", "cron", "date", "event", "agent", "action", "prompt", "json", "http", "logs", "metric", "union", "group", "if", "math", "keyvalue", "tojson", "preview"]
+    type: Literal["signal", "alert", "kafka", "cron", "date", "event", "agent", "action", "prompt", "json", "http", "logs", "metric", "union", "group", "if", "math", "keyvalue", "tojson", "preview",
+                  "split", "strip", "replace", "contains", "length", "count"]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
     # prompt, json: the text; http: the address; logs: LogQL; metric: PromQL; group: minutes; if: one of CONDITIONS; math: one of MATH;
-    # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2".
+    # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2"; split, strip…: see TEXT, "case" being case sensitive.
     value: str = Field("", max_length=100_000)
     # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes"; event: "before", in minutes; kafka: {field: path in the message};
-    # keyvalue: "key", "value"; tojson: "key1", "value1"…, when no cable brings them; action: its settings. {{name}} is a field of what started the run.
+    # keyvalue: "key", "value"; tojson: "key1", "value1"…, when no cable brings them; split, strip…: see TEXT; action: its settings. {{name}} is a field of what started the run.
     params: dict[str, str] = Field(default_factory=dict, max_length=20)
     # union only: wait for the aggregates still running in the same run.
     wait: bool = True
@@ -65,6 +71,8 @@ class Node(BaseModel):
             return ("", "value")
         if self.type == "keyvalue":
             return ("", "key", "value") if self.value == "set" else ("", "key")
+        if self.type in TEXT:
+            return ("", *(name for name in TEXT[self.type][1] if name != "number" or self.value == "number"))
         return INPUTS[self.type]
 
     @property
@@ -203,9 +211,10 @@ class Graph(BaseModel):
         return found
 
 
-ORDER = {"prompt": 0, "union": 1, "json": 2, "http": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "group": 3, "keyvalue": 2, "tojson": 2, "math": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5}
+ORDER = {"prompt": 0, "union": 1, "json": 2, "http": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "group": 3, "keyvalue": 2, "tojson": 2, "math": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
 TITLES = {"json": "JSON", "tojson": "JSON", "keyvalue": "Data", "math": "Result", "http": "Answer of {name}", "signal": "Signal {name}", "alert": "Grafana alert", "kafka": "Message of {name}", "event": "Event", "logs": "Logs {name}",
-          "metric": "Metric {name}", "action": "Result of {name}", "agent": "Output of {name}", "cron": "Date and time", "date": "Date and time"}
+          "metric": "Metric {name}", "action": "Result of {name}", "agent": "Output of {name}", "cron": "Date and time", "date": "Date and time",
+          "split": "Text", "strip": "Text", "replace": "Text", "contains": "Result", "length": "Number", "count": "Number"}
 
 
 def merge(parts: list[tuple[Node, str]]) -> str:
@@ -278,6 +287,36 @@ def calculate(operation: str, a: str, b: str) -> str:
         else:
             found = MATH[operation](x, y)
         return format((found or Decimal(0)).normalize(), "f")
+
+
+def position(text: str) -> int:
+    found = number(text)
+    if found != int(found) or found < 1:
+        raise ValueError(t("Pieces are numbered from 1."))
+    return int(found)
+
+
+def rework(kind: str, how: str, text: str, given: dict[str, str]) -> str | None:
+    """What a node of TEXT gives. None when there is no such piece. ValueError when it cannot be done."""
+    if kind == "length":
+        return str(len(text) if how == "characters" else len(text.split()) if how == "words" else len(text.splitlines()))
+    if kind == "strip":
+        return {"both": text.strip, "start": text.lstrip, "end": text.rstrip}[how](given["characters"] or None)
+    if not (wanted := given["separator" if kind == "split" else "find"]):
+        raise ValueError(t("Missing separator.") if kind == "split" else t("Missing text to find."))
+    if kind == "split":
+        pieces = text.split(wanted)
+        if how == "all":
+            return json.dumps(pieces, ensure_ascii=False)
+        at = {"first": 1, "last": len(pieces)}.get(how) or position(given["number"])
+        return pieces[at - 1] if at <= len(pieces) else None
+    if kind == "replace":
+        if len(text) + text.count(wanted) * (len(given["with"]) - len(wanted)) > MAX_BYTES:
+            raise ValueError(t("Text over 900 kB."))
+        return text.replace(wanted, given["with"])
+    if how != "case":
+        text, wanted = text.lower(), wanted.lower()
+    return str(text.count(wanted)) if kind == "count" else "true" if wanted in text else "false"
 
 
 def pick(body: object, path: str) -> object:
@@ -395,7 +434,7 @@ def value_error(node: Node) -> str | None:
         return t("Choose an agent.")
     if node.type == "action" and node.value not in config.ACTIONS:
         return t("Choose an action.")
-    allowed = config.settings(node.value) if node.type == "action" else node.params if node.type == "kafka" else {"if": ["field", "value"], "math": ["value"], "logs": ["minutes"], "event": ["before"], "keyvalue": ["key", "value"], "tojson": node.inputs}.get(node.type, [])
+    allowed = config.settings(node.value) if node.type == "action" else node.params if node.type == "kafka" else {"if": ["field", "value"], "math": ["value"], "logs": ["minutes"], "event": ["before"], "keyvalue": ["key", "value"], "tojson": node.inputs, **{kind: names for kind, (_, names) in TEXT.items()}}.get(node.type, [])
     if unknown := set(node.params) - set(allowed):
         return t("Unknown setting: {names}", names=", ".join(sorted(unknown)))
     if node.type == "keyvalue" and node.value not in ("get", "set", "remove"):
@@ -404,13 +443,18 @@ def value_error(node: Node) -> str | None:
         return t("Add a key.")
     if node.type == "if" and node.value not in CONDITIONS:
         return t("Choose a condition.")
-    if node.type == "math" and node.value not in MATH:
+    if node.type == "math" and node.value not in MATH or node.type in TEXT and node.value not in TEXT[node.type][0]:
         return t("Choose an operation.")
     if node.type == "math" or node.type == "if" and node.value in ("greater", "less"):
         typed = node.params.get("value", "").strip()
         try:
             if typed and not VARIABLE.search(typed):
                 number(typed)
+        except ValueError as error:
+            return str(error)
+    if node.type == "split" and node.value == "number" and (typed := node.params.get("number", "").strip()) and not VARIABLE.search(typed):
+        try:
+            position(typed)
         except ValueError as error:
             return str(error)
     if node.type in ("group", "logs"):
@@ -469,7 +513,7 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
                 add(node, t("Nothing starts it."))
         elif node.type == "union" and not any(e.fires for e in inputs):
             add(node, t("Missing trigger."))
-        elif node.type in ("action", "tojson", "group", "preview") and not inputs or node.type in ("if", "math", "keyvalue") and not any(e.fires for e in inputs):
+        elif node.type in ("action", "tojson", "group", "preview") and not inputs or node.type in ("if", "math", "keyvalue", *TEXT) and not any(e.fires for e in inputs):
             add(node, t("Input not connected."))
         elif node.type == "tojson" and not any(e.fires and not graph.static(graph.node(e.source)) for e in inputs):
             add(node, t("Nothing starts it."))
@@ -481,7 +525,10 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
         if not node.off and (node.type == "if" and "value" in node.inputs or node.type == "math" and node.value != "round") and not (
                 node.params.get("value", "").strip() or any(e.input == "value" for e in inputs)):
             add(node, t("Missing value."))
-        if node.type in ("union", "if", "math", "keyvalue", "tojson"):
+        for name, text in (("separator", t("Missing separator.")), ("number", t("Missing number.")), ("find", t("Missing text to find."))):
+            if not node.off and node.type in TEXT and name in node.inputs and not node.params.get(name) and not any(e.input == name for e in inputs):
+                add(node, text)
+        if node.type in GATHER:
             brought = [e for e in inputs if not e.fires]
             if not brought and node.type == "union":
                 add(node, t("Missing data."))

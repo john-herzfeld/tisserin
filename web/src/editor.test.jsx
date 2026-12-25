@@ -36,7 +36,7 @@ Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.e
   actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours"] },
     { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] }] })
 const { App } = await import("./app.jsx")
-const { cableKind, canConnect, fromFlow, signature, toFlow } = await import("./graph.js")
+const { cableKind, canConnect, fromFlow, link: cableOf, signature, through, toFlow } = await import("./graph.js")
 
 const { nameFor, pathsOf } = await import("./kafka.jsx")
 const { pretty } = await import("./preview.jsx")
@@ -101,8 +101,7 @@ const rightClick = async (x = 300, y = 200) => {
 }
 async function addNode(family, label) {
   await rightClick()
-  await click(document.querySelector(`[data-family=${family}]`))
-  await click(all("[data-submenu] button").find(b => b.textContent === label))
+  await click(all(`[data-family=${family}] button`).find(b => b.textContent === label))
 }
 const press = async (key, options = {}) => {
   await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options })))
@@ -327,9 +326,8 @@ test("menu: families, search with the keyboard, closing", async () => {
   await mount()
   await click(button("Other"))
   await press("A", { shiftKey: true })
-  assert.deepEqual(all("[data-family]").map(b => b.dataset.family), ["app", "time", "actionable", "sources", "data", "transform"])
-  await click(document.querySelector("[data-family=actionable]"))
-  assert.deepEqual(all("[data-submenu] button").map(b => b.textContent), ["Agent", "News"])
+  assert.deepEqual(all("[data-family]").map(b => b.dataset.family), ["app", "time", "actionable", "sources", "data", "transform", "text"])
+  assert.deepEqual(all("[data-family=actionable] button").map(b => b.textContent), ["Agent", "News"])
   const search = document.querySelector("[aria-label='Search for a node']")
   await type(search, "agént")
   await act(async () => search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
@@ -468,28 +466,63 @@ test("preview: what went through in the last run", async () => {
   assert.match(document.querySelector("pre[aria-label=Preview]").textContent, /Nothing came here/)
 })
 
-test("menu: a family opens and closes", async () => {
+test("text: a separator typed or brought, a number only when it is asked", async () => {
   await mount()
   await click(button("Other"))
-  await rightClick()
-  const family = document.querySelector("[data-family=data]"), submenu = () => document.querySelector("[data-submenu]")
-  const enter = async pointerType => {
-    const event = new window.MouseEvent("pointerover", { bubbles: true })
-    Object.defineProperty(event, "pointerType", { value: pointerType })
-    await act(async () => family.dispatchEvent(event))
-  }
-  await enter("touch")
-  await click(family)
-  assert.ok(submenu())
-  await click(family)
-  assert.ok(!submenu())
-  await enter("mouse")
-  assert.ok(submenu(), "a mouse opens it by passing over")
-  await click(family)
-  assert.ok(submenu(), "its first click changes nothing")
-  await click(family)
-  assert.ok(!submenu())
+  await addNode("text", "Split")
+  assert.deepEqual([titles(), !!document.querySelector("[aria-label=Number]")], [["Split"], false])
+  await type(document.querySelector("[aria-label=Separator]"), ";")
+  await choose(document.querySelector("[aria-label=Keep]"), "number")
+  await type(document.querySelector("[aria-label=Number]"), "2")
+  await addNode("text", "Count")
+  await type(document.querySelector("[aria-label=Find]"), " ")
+  await click(document.querySelector("[type=checkbox].checkbox"))
+  await click(button("Save"))
+  assert.deepEqual(saves()[0].graph.nodes.map(n => [n.type, n.value, n.params]), [["split", "number", { separator: ";", number: "2" }], ["count", "case", { find: " " }]])
 })
+
+test("a clicked cable shows a cross, which removes it", async () => {
+  await mount()
+  await click(button("News"))
+  assert.ok(!button("Delete this cable"))
+  await act(async () => document.querySelector(".react-flow__edge").dispatchEvent(new window.MouseEvent("click", { bubbles: true })))
+  await settle()
+  await click(button("Delete this cable"))
+  await click(button("Save"))
+  assert.deepEqual([saves()[0].graph.edges, saves()[0].graph.nodes.length], [[], 3])
+})
+
+test("a node put on a cable goes between its two ends", async () => {
+  const node = (id, type, value = "") => ({ id, type, data: { value }, position: { x: 0, y: 0 } })
+  const nodes = [node("s", "signal"), node("a", "agent"), node("i", "if", "is"), node("m", "math", "add"), node("c", "cron"), node("p", "prompt")]
+  const edge = cableOf({ source: "s", target: "a" })
+  const put = (id, ...more) => through(edge, nodes.find(n => n.id === id), nodes, [edge, ...more])?.map(e => e.id)
+  assert.deepEqual(put("m"), ["s:>m@", "m:>a@"])
+  assert.deepEqual(put("i"), ["s:>i@", "i:true>a@"])
+  assert.deepEqual(put("m", cableOf({ source: "p", target: "m", targetHandle: "value" })), ["p:>m@value", "s:>m@", "m:>a@"])
+  assert.equal(put("c"), undefined, "nothing goes into it")
+  assert.equal(put("a"), undefined, "its own cable")
+  assert.equal(put("m", cableOf({ source: "m", target: "p" })), undefined, "already linked")
+
+  await mount()
+  await click(button("News"))
+  const prototype = Object.getPrototypeOf(document.createElementNS("http://www.w3.org/2000/svg", "path"))
+  prototype.getTotalLength = () => 10
+  prototype.getPointAtLength = () => ({ x: 720, y: 110 })
+  await rightClick()
+  await click(all("[data-family=text] button").find(b => b.textContent === "Strip"))
+  const strip = all("[data-node]").at(-1), id = strip.dataset.node
+  const send = (target, name, x, y) => act(async () => target.dispatchEvent(new window.MouseEvent(name, { bubbles: true, cancelable: true, view: window, button: 0, clientX: x, clientY: y })))
+  const { x, y } = fromTransform(strip.closest(".react-flow__node"))
+  await send(strip.querySelector(".truncate"), "mousedown", 0, 0)
+  await send(window, "mousemove", 10, 10)
+  await send(window, "mousemove", 720 - 140 - x, 110 - 75 - y)
+  await send(window, "mouseup", 720 - 140 - x, 110 - 75 - y)
+  await settle()
+  await click(button("Save"))
+  assert.deepEqual(saves()[0].graph.edges.map(e => [e.source, e.target]), [["c", id], [id, "p"]])
+})
+const fromTransform = element => { const [, x, y] = element.style.transform.match(/(-?[\d.]+)px, ?(-?[\d.]+)px/); return { x: +x, y: +y } }
 
 test("duplicate the selection", async () => {
   await mount()
@@ -701,6 +734,7 @@ test("with a finger: a node is set in a sheet, and only moves when selected", as
   assert.equal(all(".react-flow__node.draggable").length, 0)
   await click(document.querySelector("[data-node=p] .node-header"))
   assert.deepEqual(all(".react-flow__node.draggable").map(n => n.dataset.id), ["p"])
+  assert.deepEqual(all(".sheet > header button").map(b => b.getAttribute("aria-label")), ["Turn off", "Duplicate", "Delete", "Close"])
   await type(document.querySelector(".sheet textarea"), "Good evening")
   await click(button("Close"))
   assert.ok(!document.querySelector(".sheet"))

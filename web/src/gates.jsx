@@ -1,6 +1,6 @@
 import { useContext } from "react"
 import { TextInput } from "./fields.jsx"
-import { inputsOf, pairsOf } from "./graph.js"
+import { inputsOf, isSetting, pairsOf } from "./graph.js"
 import { Editor } from "./nodes.jsx"
 import { t } from "./settings.js"
 
@@ -60,12 +60,27 @@ export function OperationField({ id, type, value }) {
   return <Choice label={t("Operation")} options={OPERATIONS[type]} value={value} onChange={next => setValue(id, next)} />
 }
 
+const TEXTS = {
+  split: [t("Keep"), [["first", t("Keep the first piece")], ["last", t("Keep the last piece")], ["number", t("Keep piece number…")], ["all", t("Keep all, as a JSON list")]]],
+  strip: [t("Side"), [["both", t("Both sides")], ["start", t("At the start")], ["end", t("At the end")]]],
+  length: [t("Unit"), [["characters", t("Characters")], ["words", t("Words")], ["lines", t("Lines")]]],
+}
+export function TextField({ id, type, value }) {
+  const { setValue } = useContext(Editor)
+  if (type in TEXTS) return <Choice label={TEXTS[type][0]} options={TEXTS[type][1]} value={value} onChange={next => setValue(id, next)} />
+  return type !== "replace" && <label className="label text-xs whitespace-normal nodrag">
+    <input type="checkbox" className="checkbox checkbox-xs" checked={value === "case"} onChange={event => setValue(id, event.target.checked ? "case" : "")} />
+    {t("Case sensitive")}
+  </label>
+}
+const HINTS = { separator: t("\\n for a line break"), characters: t("Spaces and line breaks"), with: t("Nothing: removes it") }
+
 /** A key or a value typed in its socket, as long as no cable brings it. */
 export function SocketField({ id, name, label, params }) {
   const { inputs, setData } = useContext(Editor)
-  if (!/^(key|value)/.test(name) || inputs.has(`${id}@${name}`)) return null
+  if (!isSetting(name) || inputs.has(`${id}@${name}`)) return null
   const { [name]: text = "", ...others } = params
-  return <TextInput className="input input-sm flex-1 min-w-0 nodrag" aria-label={label} placeholder={label} value={text}
+  return <TextInput className="input input-sm flex-1 min-w-0 nodrag" aria-label={label} placeholder={HINTS[name] ?? label} value={text}
     onChange={next => setData(id, { params: next ? { ...others, [name]: next } : others })} />
 }
 
@@ -88,7 +103,7 @@ export function AddPair({ id, value }) {
 export function SocketFields({ id, type, data }) {
   return <>
     {Object.entries(inputsOf({ type, data })).filter(([name]) => name).map(([name, [label]]) => <div key={name} className="flex items-center gap-1">
-      <SocketField id={id} name={name} label={label} params={data.params} />{type === "tojson" && <RemovePair id={id} name={name} data={data} />}</div>)}
+      {name in HINTS && <span className="w-24 shrink-0">{label}</span>}<SocketField id={id} name={name} label={label} params={data.params} />{type === "tojson" && <RemovePair id={id} name={name} data={data} />}</div>)}
     {type === "tojson" && <AddPair id={id} value={data.value} />}
   </>
 }

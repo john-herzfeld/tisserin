@@ -12,6 +12,7 @@ export const FAMILIES = {
   sources: { label: t("Sources"), color: "#0f766e" },
   data: { label: t("Data"), color: "#1d4ed8" },
   transform: { label: t("Transform"), color: "#6d28d9" },
+  text: { label: t("Text"), color: "#a21caf" },
 }
 
 export const CABLES = {
@@ -22,6 +23,7 @@ export const CABLES = {
 
 // inputs: { saved name: [label, kind of cable] }.
 const TRIGGERED = { "": [t("Trigger"), "trigger"] }
+const TEXT = { "": [t("Text"), "data-trigger"] }, FIND = [t("Find"), "data"]
 const ACTIVATED = { "": [t("Input"), "data-trigger"] }
 export const TYPES = {
   signal: { label: t("Signal"), family: "app", inputs: {} },
@@ -44,18 +46,26 @@ export const TYPES = {
   keyvalue: { label: t("Key Value"), family: "transform", inputs: { "": ["JSON", "data-trigger"], key: [t("Key"), "data"] } },
   preview: { label: t("Preview"), family: "transform", inputs: { "": [t("Data"), "data-trigger"] } },
   tojson: { label: t("To JSON"), family: "transform", inputs: { key1: [t("Key"), "data"], value1: [t("Value"), "data-trigger"] } },
+  split: { label: t("Split"), family: "text", inputs: { ...TEXT, separator: [t("Separator"), "data"] } },
+  strip: { label: t("Strip"), family: "text", inputs: { ...TEXT, characters: [t("Characters"), "data"] } },
+  replace: { label: t("Replace"), family: "text", inputs: { ...TEXT, find: FIND, with: [t("With"), "data"] } },
+  contains: { label: t("Contains"), family: "text", inputs: { ...TEXT, find: FIND } },
+  length: { label: t("Length"), family: "text", inputs: TEXT },
+  count: { label: t("Count"), family: "text", inputs: { ...TEXT, find: FIND } },
 }
 
 export const pairsOf = value => value.split(",").filter(Boolean)
 /** The sockets on the left of a node: those of its type, or those of its settings. */
 export function inputsOf({ type, data }) {
   if (type === "keyvalue" && data?.value === "set") return { ...TYPES.keyvalue.inputs, value: [t("Value"), "data"] }
+  if (type === "split" && data?.value === "number") return { ...TYPES.split.inputs, number: [t("Number"), "data"] }
   if (type === "if" && data?.value.startsWith("empty")) return { "": TYPES.if.inputs[""] }
   if (type === "math" && data?.value === "round") return { "": TYPES.math.inputs[""], value: [t("Decimals"), "data"] }
   if (type === "tojson" && data) return Object.fromEntries(pairsOf(data.value).flatMap(n => [["key" + n, [t("Key"), "data"]], ["value" + n, [t("Value"), "data-trigger"]]]))
   return TYPES[type].inputs
 }
-const isSingle = handle => /^(key|value)\d*$/.test(handle ?? "")
+/** A socket that takes one cable, or else what is typed in it. */
+export const isSetting = handle => !["", "trigger", "aggregate"].includes(handle ?? "")
 
 const GRAFANA = "grafana" // an app like another for the engine, a family here
 export const FOLDER = "folder:"
@@ -126,6 +136,7 @@ export function catalog({ signals, actions }) {
     ["data", simple("prompt", "json", "http")],
     ["transform", [...simple("union"), { type: "if", value: "is", label: t("If"), output: "true" }, { type: "group", value: "60", label: t("Group") },
       { type: "math", value: "add", label: t("Math") }, { type: "keyvalue", value: "get", label: t("Key Value") }, { type: "tojson", value: "1", label: t("To JSON") }, ...simple("preview")]],
+    ["text", [["split", "first"], ["strip", "both"], ["replace", ""], ["contains", ""], ["length", "characters"], ["count", ""]].map(([type, value]) => ({ type, value, label: TYPES[type].label }))],
   ]
 }
 
@@ -206,7 +217,7 @@ export function canConnect(cable, nodes, edges) {
   if (!source || !target) return false
   return (cable.targetHandle ?? "") in inputsOf(target)
     && (cable.sourceHandle ?? "") in outputsOf(source.type)
-    && !edges.some(e => e.id === link(cable).id || isSingle(cable.targetHandle) && e.target === cable.target && e.targetHandle === cable.targetHandle)
+    && !edges.some(e => e.id === link(cable).id || isSetting(cable.targetHandle) && e.target === cable.target && e.targetHandle === cable.targetHandle)
     && !leadsTo(edges, target.id, source.id)
 }
 
@@ -218,4 +229,14 @@ export function cableTo(from, node, item, nodes, edges) {
     return input in inputsOf(node) ? link({ source: from.node, sourceHandle: from.handle, target: node.id, targetHandle: input }) : null
   }
   return link({ source: node.id, sourceHandle: item.output, target: from.node, targetHandle: from.handle })
+}
+
+/** The cables once a node is put on one of them, which then goes through it; null when it does not fit, or is already linked. */
+export function through(edge, node, nodes, edges) {
+  if (edge.source === node.id || edge.target === node.id || edges.some(e => e.source === node.id || e.target === node.id && !isSetting(e.targetHandle))) return null
+  const others = edges.filter(e => e.id !== edge.id)
+  const before = cableTo({ type: "source", node: edge.source, handle: edge.sourceHandle }, node, {}, nodes, others)
+  if (!before || !canConnect(before, nodes, others)) return null
+  const after = link({ source: node.id, sourceHandle: firstOutput(node.type), target: edge.target, targetHandle: edge.targetHandle })
+  return canConnect(after, nodes, [...others, before]) ? [...others, before, after] : null
 }

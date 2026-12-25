@@ -142,6 +142,7 @@ A node does one thing. Richer behaviour comes from connecting several.
 | Sources | **Alert**, **Kafka**, **Logs**, **Metric**, **Silence**, **Annotate** |
 | Data | **Prompt**, **JSON**, **HTTP** (reads an address) |
 | Transform | **Union** (several texts into one), **If** (sends the data to one of two sides), **Group** (holds what arrives, then sends it together; urgent alerts do not wait), **Math**, **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable), **Preview** (shows what went through in the last run, and lets it go on) |
+| Text | **Split** (one piece, or all as a JSON list), **Strip** (what surrounds a text), **Replace**, **Contains** (`true` or `false`), **Length** (characters, words or lines), **Count** (how many times a text appears). `\n` and `\t` can be typed for a line break and a tab |
 
 Three kinds of cable: *data trigger* starts a node and brings it data, *trigger* only starts it, *data* only brings data. A node starts once for each cable that reaches it; use a **Union** to wait for several.
 

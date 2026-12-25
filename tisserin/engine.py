@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from psycopg.types.json import Jsonb
 
 from . import calendars, config, db, kafka, monitoring, tools
-from .graph import FIRING, READ, RESOLVED, TIMES, Edge, Graph, Node, as_value, calculate, fill, key_value, meets, merge, next_time, pick, timestamp, variables
+from .graph import FIRING, GATHER, READ, RESOLVED, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, fill, key_value, meets, merge, next_time, pick, rework, timestamp, variables
 from .i18n import said, t
 from .monitoring import ALERT, ERRORS
 from .tools import Answer, Job
@@ -112,7 +112,7 @@ class Progress:
         elif node.type == "group":
             self.hold(node, data)
             self.add(node, parent, "done", output=data)
-        elif node.type in ("union", "if", "math", "keyvalue", "tojson"):
+        elif node.type in GATHER:
             self.add(node, parent, "waiting", input="" if node.type == "tojson" else data)
             key = next(reversed(self.steps))
             # An address nothing starts is read when it is needed.
@@ -187,7 +187,7 @@ class Progress:
         """What a node that waits for its cables gives; None when it must still wait."""
         node = self.graph.node(step["node_id"])
         try:
-            return {"union": self.union, "if": self.choose, "math": self.calculate, "keyvalue": self.key_value, "tojson": self.to_json}[node.type](step, node)
+            return {"union": self.union, "if": self.choose, "math": self.calculate, "keyvalue": self.key_value, "tojson": self.to_json, **dict.fromkeys(TEXT, self.rework)}[node.type](step, node)
         except Later:
             return None
         except ValueError as error:
@@ -211,6 +211,11 @@ class Progress:
     def calculate(self, step: dict, node: Node) -> Answer:
         return Answer(result=calculate(node.value, step["input"], self.given(step, node, "value") or ""))
 
+    def rework(self, step: dict, node: Node) -> Answer:
+        given = {name: self.given(step, node, name) for name in node.inputs if name}
+        found = None if None in given.values() else rework(node.type, node.value, step["input"], given)
+        return Answer("skipped") if found is None else Answer(result=found)
+
     def key_value(self, step: dict, node: Node) -> Answer:
         given = {name: self.given(step, node, name) for name in node.inputs if name}
         if not (key := (given["key"] or "").strip()):
@@ -233,7 +238,10 @@ class Progress:
         """What a cable brings to this socket, or else what was typed."""
         edge = next((e for e in self.graph.inputs(node.id) if e.input == name), None)
         if not edge:
-            return fill(node.params.get(name, ""), self.run["context"])
+            typed = node.params.get(name, "")
+            if node.type in TEXT:  # typed on a single line
+                typed = typed.replace("\\n", "\n").replace("\\t", "\t")
+            return fill(typed, self.run["context"])
         found = self.brought(step, edge)
         return found and found[1]
 

@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from tisserin import app as web, calendars, config, db, engine, monitoring, sso
 from tisserin.__main__ import main
 from tisserin.config import ZONE, Target
-from tisserin.graph import Graph, Node, activation_errors, as_value, calculate, key_value, meets, next_time, structure_errors, value_error
+from tisserin.graph import Graph, Node, activation_errors, as_value, calculate, key_value, meets, next_time, structure_errors, value_error, rework
 from tisserin.tools import Answer
 
 from .conftest import HOOK
@@ -1052,6 +1052,30 @@ def test_a_filter_becomes_an_if(client):
     assert found["nodes"][1:3] == [{"id": "k", "type": "if", "value": "is", "params": {"field": "author", "value": "ana"}, "off": True},
                                    {"id": "l", "type": "if", "value": "contains", "params": {"value": "x"}}]
     assert [e.get("output") for e in found["edges"]] == [None, "true", "true"]
+
+
+def test_text(client):
+    """What each node of the family gives, its settings typed or brought by a cable."""
+    def given(kind, how, text, **values):
+        return rework(kind, how, text, values)
+    assert [given("split", how, "a;b;c", separator=";", number="2") for how in ("first", "last", "number", "all")] == ["a", "c", "b", '["a", "b", "c"]']
+    assert given("split", "number", "a", separator=";", number="2") is None
+    assert [given("strip", how, " \n a ", characters="") for how in ("both", "start", "end")] == ["a", "a ", " \n a"] and given("strip", "both", "--a-", characters="-") == "a"
+    assert given("replace", "", "12,50", find=",", **{"with": "."}) == "12.50" and given("replace", "", "a b", find=" ", **{"with": ""}) == "ab"
+    assert [given("contains", how, "An ERROR", find="error") for how in ("", "case")] == ["true", "false"] and given("count", "", "Aa, a", find="a") == "3"
+    assert [given("length", how, "one two\nthree") for how in ("characters", "words", "lines")] == ["13", "3", "2"]
+    for wrong in (dict(kind="split", how="number", text="a", separator=";", number="0"), dict(kind="count", how="", text="a", find=""), dict(kind="replace", how="", text="a" * 900_000, find="a", **{"with": "b" * 900})):
+        with pytest.raises(ValueError):
+            given(wrong.pop("kind"), wrong.pop("how"), wrong.pop("text"), **wrong)
+
+    g = graph({"c": ("cron", "0 9 * * *"), "p": ("prompt", "x\nAna, Lyon"), "s": ("split", "last"), "r": ("replace", ""), "w": ("prompt", " /"), "n": ("length", "characters"), "z": ("preview", "")},
+              "c>p", "p>s", "s>r", "w>r@with", "r>n", "n>z")
+    assert {"Missing separator.", "Missing text to find."} <= {e["text"] for e in save(client, g).json()["detail"]["errors"]}
+    w = save(client, with_params(with_params(g, "s", separator="\\n"), "r", find=","))
+    assert w.status_code == 200, w.text
+    start(client, w.json(), "c")
+    [run] = runs(client, w.json(), status="done")
+    assert dict(zip([s["node_id"] for s in run["steps"]], outputs(client, run))) == {"s": "Ana, Lyon", "r": "Ana / Lyon", "n": "10", "z": "10"}
 
 
 def test_preview(client):

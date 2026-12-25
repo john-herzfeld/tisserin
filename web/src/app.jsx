@@ -4,7 +4,8 @@ import "./editor.css"
 import { createPortal } from "react-dom"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
-import { cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, inputsOf, link, signature, toFlow, TYPES, variables } from "./graph.js"
+import { cableUnder, edgeTypes } from "./cable.jsx"
+import { cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, inputsOf, link, signature, through, toFlow, TYPES, variables } from "./graph.js"
 import { AddMenu } from "./menu.jsx"
 import { Editor, NodeSheet, nodeTypes, STEPS } from "./nodes.jsx"
 import { exported, parseExport } from "./transfer.js"
@@ -107,7 +108,7 @@ function Runs({ runs, cancel }) {
   const [shown, setShown] = useState(null) // { run, key }
   const step = shown && runs.find(r => r.id === shown.run)?.steps.find(s => s.key === shown.key)
   const name = ({ type, value }) => type === "agent" ? agents.find(a => a.slug === value)?.name ?? value
-    : type === "action" ? actions.find(a => a.name === value)?.label ?? value : type === "tojson" ? TYPES[type].label : `${TYPES[type].label} ${value}`
+    : type === "action" ? actions.find(a => a.name === value)?.label ?? value : type === "tojson" || TYPES[type].family === "text" ? TYPES[type].label : `${TYPES[type].label} ${value}`
   return (
     <div className="card bg-base-100 shadow-sm"><div className="card-body">
       <h2 className="card-title">{t("Runs")}</h2>
@@ -117,7 +118,7 @@ function Runs({ runs, cancel }) {
           <tbody>{runs.map(run => <tr key={run.id}>
             <td className="whitespace-nowrap">{when(run.created_at)}</td>
             <td><Badge of={RUNS[run.status]} /></td>
-            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group", "if", "math", "keyvalue", "tojson", "preview"].includes(s.type) || s.status === "failed").map(s => <span key={s.key} title={s.error}>
+            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group", "if", "math", "keyvalue", "tojson", "preview", "split", "strip", "replace", "contains", "length", "count"].includes(s.type) || s.status === "failed").map(s => <span key={s.key} title={s.error}>
               <button className="link" onClick={() => setShown({ run: run.id, key: s.key })}>{name(s)}</button>
               {" "}<Badge of={s.off ? [t("Off"), "badge-ghost"] : STEPS[s.status]} /></span>)}</div></td>
             <td>{run.status === "running" && <button className="btn btn-xs" onClick={() => cancel(run.id)}>{t("Cancel")}</button>}</td>
@@ -135,6 +136,7 @@ export function App() {
   const [runs, setRuns] = useState([])
   const [monitoring, setMonitoring] = useState({ rules: [], sources: [], events: [], error: "", logsError: "", eventsError: "" })
   const [menu, setMenu] = useState(null) // { x, y, from }: where, and the socket of a cable dropped on nothing
+  const [aimed, setAimed] = useState(null) // the cable a dragged node would go on
   const [failure, setFailure] = useState("")
   const [busy, setBusy] = useState(false)
   const [more, setMore] = useState(false) // with a finger: the sheet of the runs
@@ -327,7 +329,10 @@ export function App() {
   useEffect(() => { setMenu(null); setMore(false) }, [active])
 
   const cables = useMemo(() => tab?.edges.map(e => ({
-    ...e, className: `cable-${cableKind(e, tab.nodes, tab.edges)}`, reconnectable: "target" })), [tab?.edges, tab?.nodes])
+    ...e, className: `cable-${cableKind(e, tab.nodes, tab.edges)} ${e.id === aimed ? "is-aimed" : ""}`, reconnectable: "target" })), [tab?.edges, tab?.nodes, aimed])
+  /** The cable under a node that can go on it. */
+  const under = (node, dragged) => dragged.length > 1 ? null
+    : cableUnder(canvas.current, node, new Set(tab.edges.filter(e => through(e, node, tab.nodes, tab.edges)).map(e => e.id)))
 
   // An empty graph has nothing to fit: without a first view, the first node added would jump to the center.
   if (tab && !tab.nodes.length) views.current[tab.id] ??= { x: 0, y: 0, zoom: 1 }
@@ -343,6 +348,7 @@ export function App() {
       errors: t.errors.filter(e => e.node !== id) })),
     setData: (id, change) => patch(tab.id, t => ({ nodes: t.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, ...change } } : n),
       edges: connected(t.edges, id, t.nodes, change) })),
+    cut: id => patch(tab.id, t => ({ edges: t.edges.filter(e => e.id !== id) })),
     remove: id => patch(tab.id, t => ({
       nodes: t.nodes.filter(n => n.id !== id), edges: t.edges.filter(e => e.source !== id && e.target !== id) })),
   }, [tab, runs, busy, monitoring])
@@ -355,7 +361,6 @@ export function App() {
   // With a finger, a node is selected before it moves: elsewhere, the finger drags the view.
   const shown = useMemo(() => touch ? tab?.nodes.map(n => ({ ...n, draggable: n.selected ?? false })) : tab?.nodes, [touch, tab?.nodes])
   const chosen = touch && tab ? tab.nodes.filter(n => n.selected) : []
-  const cut = touch && tab && !chosen.length ? tab.edges.find(e => e.selected) : null
   const start = touch && tab?.nodes.length ? [tab.nodes.reduce((a, b) => b.position.x < a.position.x ? b : a)] : undefined
   const general = tab?.errors.filter(e => !e.node) ?? []
   const next = tab?.triggers.map(t => t.next_at).filter(Boolean).sort((a, b) => new Date(a) - new Date(b))[0]
@@ -400,7 +405,17 @@ export function App() {
             if (!touch) openMenu(event.clientX, event.clientY) // a long press is not a right click
           }}>
           <Editor.Provider value={editor}>
-            <ReactFlow key={tab.id} nodes={shown} edges={cables} nodeTypes={nodeTypes}
+            <ReactFlow key={tab.id} nodes={shown} edges={cables} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+              onNodeDrag={(_, node, dragged) => setAimed(under(node, dragged))}
+              onNodeDragStop={(_, node, dragged) => {
+                const id = under(node, dragged)
+                setAimed(null)
+                if (id) patch(tab.id, t => {
+                  const edge = t.edges.find(e => e.id === id)
+                  const edges = edge && through(edge, node, t.nodes, t.edges)
+                  return edges ? { edges } : {}
+                })
+              }}
               onInit={instance => { flow.current = instance }}
               onNodesChange={changes => patch(tab.id, t => ({ nodes: changes.applyTo(t.nodes) }))}
               onEdgesChange={changes => patch(tab.id, t => ({ edges: changes.applyTo(t.edges) }))}
@@ -428,9 +443,6 @@ export function App() {
         {chosen.length === 1 && <Editor.Provider value={editor}>
           <NodeSheet node={chosen[0]} close={unselect} duplicate={() => duplicate(tab.id)} />
         </Editor.Provider>}
-        {cut && <Sheet title={t("Cable")} close={unselect}>
-          <button className="btn btn-error btn-outline w-full" onClick={() => patch(tab.id, t => ({ edges: t.edges.filter(e => e.id !== cut.id) }))}>{t("Delete")}</button>
-        </Sheet>}
         {touch && more && <Sheet title={tab.name} close={() => setMore(false)}>
           {next && <p>{t("Next: {time}", { time: when(next) })}</p>}
           <Runs runs={runs} cancel={cancel} />

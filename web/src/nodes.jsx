@@ -1,9 +1,10 @@
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react"
 import { createContext, useContext, useEffect } from "react"
 import { CronField, DateField, LongText, TextInput } from "./fields.jsx"
-import { ActionSettings, AddPair, CONDITIONS, fieldName, GroupField, IfField, LeadField, OperationField, OPERATIONS, RemovePair, SocketField, SocketFields } from "./gates.jsx"
+import { ActionSettings, AddPair, CONDITIONS, fieldName, GroupField, IfField, LeadField, OperationField, OPERATIONS, RemovePair, SocketField, SocketFields, TextField } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
 import { appName, appOf, choicesFor, FAMILIES, familyOf, firstOutput, inputsOf, isData, pairsOf, outputsOf, TYPES } from "./graph.js"
+import { Icon } from "./icons.jsx"
 import { KafkaField } from "./kafka.jsx"
 import { Picker } from "./pick.jsx"
 import { PreviewField } from "./preview.jsx"
@@ -14,7 +15,6 @@ import { Sheet, useTouch } from "./touch.jsx"
 export const Editor = createContext(null)
 
 const PLAY = "▶\uFE0E" // as text, not as an emoji
-const Power = () => <svg className="size-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M8 1.5v6M4.2 4a5.5 5.5 0 1 0 7.6 0" /></svg>
 export const STEPS = {
   waiting: [t("Waiting"), "badge-ghost"], queued: [t("Queued"), "badge-ghost"], sent: [t("Running"), "badge-info"],
   done: [t("Done"), "badge-success"], failed: [t("Failed"), "badge-error"], skipped: [t("Stopped"), "badge-ghost"] }
@@ -47,6 +47,12 @@ function Field({ id, type, data }) {
     case "group": return <GroupField id={id} value={value} />
     case "math":
     case "keyvalue": return <OperationField id={id} type={type} value={value} />
+    case "split":
+    case "strip":
+    case "replace":
+    case "contains":
+    case "length":
+    case "count": return <TextField id={id} type={type} value={value} />
     case "tojson": return null
     case "preview": return <PreviewField id={id} />
     case "union": return <label className="label text-xs whitespace-normal nodrag">
@@ -85,6 +91,7 @@ function summary(type, { value, params }, editor) {
   if (type === "kafka") return Object.keys(params).map(fieldName).join(", ")
   if (type === "keyvalue") return params.key ?? ""
   if (type === "tojson") return pairsOf(value).map(n => params["key" + n]).filter(Boolean).join(", ")
+  if (TYPES[type].family === "text") return [params.separator ?? params.characters ?? params.find, params.with ?? (value === "number" ? params.number : "")].filter(Boolean).join(" → ")
   if (type === "metric") return metricSummary(value)
   return ["prompt", "json", "http"].includes(type) ? value : ""
 }
@@ -95,22 +102,23 @@ function launchable(id, type, { value, off }, editor) {
     || ["signal", "alert", "event"].includes(type) && choicesFor(type, value, editor).some(c => c.value === value)
 }
 
+const Tool = ({ icon, label, ...rest }) => <button className="btn btn-ghost btn-square btn-sm" aria-label={label} title={label} {...rest}><Icon name={icon} /></button>
+
 /** With a finger: all that can be done with the selected node. */
 export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
   const editor = useContext(Editor)
   const step = editor.steps[id]
   return (
-    <Sheet title={nameOf(type, data.value, editor)} color={FAMILIES[familyOf(type, data.value)].color} close={close}>
+    <Sheet title={nameOf(type, data.value, editor)} color={FAMILIES[familyOf(type, data.value)].color} close={close} tools={<>
+      {launchable(id, type, data, editor) && <Tool icon="run" label={t("Run")} disabled={editor.busy} onClick={() => editor.launch(id, firstOutput(type))} />}
+      {step?.url && <a className="btn btn-ghost btn-square btn-sm" href={step.url} target="_blank" rel="noreferrer" aria-label={t("Open")}><Icon name="open" /></a>}
+      <Tool icon="power" label={data.off ? t("Turn on") : t("Turn off")} onClick={() => editor.setData(id, { off: !data.off })} />
+      <Tool icon="duplicate" label={t("Duplicate")} onClick={duplicate} />
+      <Tool icon="trash" label={t("Delete")} onClick={() => editor.remove(id)} />
+    </>}>
       <Field key={id} id={id} type={type} data={data} />
-      {["if", "math", "keyvalue", "tojson"].includes(type) && <SocketFields key={`${id}-sockets`} id={id} type={type} data={data} />}
+      {(["if", "math", "keyvalue", "tojson"].includes(type) || TYPES[type].family === "text") && <SocketFields key={`${id}-sockets`} id={id} type={type} data={data} />}
       {editor.errors.filter(e => e.node === id).map(e => <p key={e.text} className="text-error">{e.text}</p>)}
-      <div className="flex flex-wrap gap-2 pt-2">
-        {launchable(id, type, data, editor) && <button className="btn flex-1" disabled={editor.busy} onClick={() => editor.launch(id, firstOutput(type))}>{t("Run")}</button>}
-        {step?.url && <a className="btn flex-1" href={step.url} target="_blank" rel="noreferrer">{t("Open")}</a>}
-        <button className="btn flex-1" onClick={() => editor.setData(id, { off: !data.off })}>{data.off ? t("Turn on") : t("Turn off")}</button>
-        <button className="btn flex-1" onClick={duplicate}>{t("Duplicate")}</button>
-        <button className="btn btn-error btn-outline flex-1" onClick={() => editor.remove(id)}>{t("Delete")}</button>
-      </div>
     </Sheet>
   )
 }
@@ -138,7 +146,7 @@ function Card({ id, type, data, selected }) {
   const place = (index, count) => ({ position: "absolute", insetInline: 0, top: `${(index + 1) * 100 / (count + 1)}%`, height: 0, padding: 0, minHeight: 0 })
   return (
     <div data-node={id} style={{ "--family": FAMILIES[family].color }}
-      className={`planner-node ${["prompt", "json"].includes(type) ? "is-wide" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
+      className={`planner-node ${["prompt", "json"].includes(type) ? "is-wide" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
       <div className={`node-header ${collapsed ? "rounded-b-md" : ""}`} onDoubleClick={() => touch || setData(id, { collapsed: !collapsed })}>
         {!touch && <button className="node-button nodrag" aria-label={collapsed ? t("Expand this node") : t("Collapse this node")} aria-expanded={!collapsed}
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}
@@ -147,8 +155,8 @@ function Card({ id, type, data, selected }) {
           href={step.url || undefined} target="_blank" rel="noreferrer">{STEPS[step.status][0]}</a>}
         {canLaunch && !touch && <button className="node-button nodrag" disabled={busy} onClick={() => launch(id, firstOutput(type))} aria-label={t("Run")}
           title={isSignal ? t("Replay the last one") : t("Run")}>{PLAY}</button>}
-        {!touch && <button className="node-button nodrag" aria-label={off ? t("Turn on") : t("Turn off")} title={off ? t("Turn on") : t("Turn off")} onClick={() => setData(id, { off: !off })}><Power /></button>}
-        {!touch && <button className="node-button nodrag" aria-label={t("Delete this node")} onClick={() => remove(id)}>✕</button>}
+        {!touch && <button className="node-button nodrag" aria-label={off ? t("Turn on") : t("Turn off")} title={off ? t("Turn on") : t("Turn off")} onClick={() => setData(id, { off: !off })}><Icon name="power" className="size-3" /></button>}
+        {!touch && <button className="node-button nodrag" aria-label={t("Delete this node")} title={t("Delete this node")} onClick={() => remove(id)}><Icon name="trash" className="size-3" /></button>}
         {collapsed && <>
           {outputs.map((output, i) => <Socket key={output} type="source" name={output} kind={sent} style={place(i, outputs.length)} />)}
           {Object.entries(entries).map(([input, [, kind]], i, every) =>
@@ -157,7 +165,7 @@ function Card({ id, type, data, selected }) {
       </div>
       {!collapsed && <div className="py-1.5 space-y-1">
         {outputs.map(output => <Socket key={output} type="source" name={output} kind={sent}
-          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: t("Result"), math: t("Result"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
+          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: t("Result"), math: t("Result"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
         {touch && type !== "preview" ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
           : <div className="px-3 space-y-1"><Field id={id} type={type} data={data} /></div>}
         {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={title}>

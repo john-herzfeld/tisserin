@@ -8,10 +8,10 @@ export const isTouch = () => query?.matches ?? false
 export const useTouch = () => useSyncExternalStore(watch, isTouch)
 
 /** A sheet at the bottom of the screen. */
-export function Sheet({ title, color, close, children }) {
+export function Sheet({ title, color, close, tools, children }) {
   return (
     <section className="sheet" role="dialog" aria-label={title} style={{ "--family": color }}>
-      <header><h2 className="flex-1 truncate">{title}</h2><button className="btn btn-ghost btn-circle" aria-label={t("Close")} onClick={close}>✕</button></header>
+      <header><h2 className="flex-1 truncate">{title}</h2>{tools}<button className="btn btn-ghost btn-circle" aria-label={t("Close")} onClick={close}>✕</button></header>
       <div className="sheet-body">{children}</div>
     </section>
   )
