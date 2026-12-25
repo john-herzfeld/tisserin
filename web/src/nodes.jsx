@@ -74,10 +74,10 @@ function rhythm(value) {
     : t("Every {time}", { time: mode === "hours" ? `${step} h` : t("{n} d", { n: step }) })
 }
 /** [the name a node has in the add menu, what was chosen in it] */
-function nameOf(type, value, { agents, signals, actions, monitoring }) {
+function nameOf(type, value, { agents, actions, monitoring }) {
   const app = (list, item = list.find(i => i.name === value)) => item ? appOf(value) === GRAFANA || item.form ? item.label : `${appName(appOf(value))}, ${item.label}` : value
   const listed = () => choicesFor(type, monitoring).find(c => c.value === value)?.title ?? value
-  const chosen = { cron: () => rhythm(value), date: () => t("On a date"), signal: () => app(signals), action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
+  const chosen = { cron: () => rhythm(value), date: () => t("On a date"), signal: () => value, action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
     alert: () => [t("Alert"), listed()], event: () => [t("Event"), listed()], kafka: () => ["Kafka", value], logs: () => ["Logs", logsName(value)], metric: () => [t("Metric"), metricName(value)],
     math: () => OPERATIONS.math.find(([key]) => key === value)?.[1], keyvalue: () => OPERATIONS.keyvalue.find(([key]) => key === value)?.[1] }[type]?.()
   const node = FAMILIES[isRole(familyOf(type)) ? familyOf(type) : ""]?.label ?? TYPES[type].label
@@ -159,7 +159,7 @@ function Card({ id, type, data, selected }) {
   const place = (index, count) => ({ position: "absolute", insetInline: 0, top: `${(index + 1) * 100 / (count + 1)}%`, height: 0, padding: 0, minHeight: 0 })
   return (
     <div data-node={id} style={{ "--family": FAMILIES[family].color }}
-      className={`planner-node ${["prompt", "json"].includes(type) ? "is-wide" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
+      className={`planner-node ${["prompt", "json", "signal"].includes(type) ? "is-wide" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
       <div className={`node-header ${collapsed ? "rounded-b-md" : ""}`} onDoubleClick={() => touch || setData(id, { collapsed: !collapsed })}>
         {!touch && <button className="node-button nodrag" aria-label={collapsed ? t("Expand this node") : t("Collapse this node")} aria-expanded={!collapsed}
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}

@@ -1141,6 +1141,7 @@ def test_config(client):
     found = client.get("/api/config").json()
     assert found["timezone"] == "Europe/Paris" and {"slug": "echo", "name": "Echo"} in found["agents"]
     assert {s["name"]: s["fields"] for s in found["signals"]}["github.issue"] == ["number", "title", "author", "labels_list"]
+    assert {s["name"]: s["topic"] for s in found["signals"]}["github.issue"] == config.KAFKA_SIGNALS + "github.issue"
     assert {a["name"]: a["fields"] for a in found["actions"] if "form" not in a} == {"grafana.annotate": [], "grafana.silence": ["hours"], "tickets.create": ["project"]}
 
 

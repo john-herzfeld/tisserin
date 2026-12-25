@@ -299,7 +299,7 @@ def read_config():
         return found | {"label": target.title, "passes": target.passes, "form": [
             {"name": key, "label": s.label, "type": s.type, "choices": list(s.choices.items()), "default": s.default, "firstLine": s.first_line} for key, s in target.form.items()]}
     return {"timezone": config.ZONE.key, "address": config.PUBLIC_URL, "agents": [{"slug": slug, "name": config.title(slug)} for slug in config.AGENTS],
-            "signals": [described(name, [f for f in signal.fields if f not in ("id", "text")]) for name, signal in config.SIGNALS.items()],
+            "signals": [{"name": name, "app": name.partition(".")[0], "topic": config.KAFKA_SIGNALS + name if config.KAFKA else "", "fields": [f for f in signal.fields if f not in ("id", "text")]} for name, signal in sorted(config.SIGNALS.items())],
             "actions": [offered(name, target) for name, target in sorted(config.ACTIONS.items())], "pluginProblems": config.PLUGIN_PROBLEMS,
             "calendars": [{"slug": slug, "name": config.title(slug)} for slug in config.CALENDARS], "alerts": bool(config.GRAFANA), "logs": bool(config.LOKI), "metrics": bool(config.PROMETHEUS), "kafka": bool(config.KAFKA), "logLabel": config.LOKI_LABEL}
 

@@ -47,7 +47,7 @@ export function KindField({ id, type, value, role }) {
     setOpen(false)
   }} />
   return <div className="flex items-center gap-1">
-    <button className="select select-sm flex-1 min-w-0 nodrag" aria-label={t("Choose")} aria-expanded="false" onClick={() => setOpen(true)}>
+    <button className="select select-sm flex-1 min-w-0 nodrag" aria-label={t("Choose")} title={chosen?.hint || undefined} aria-expanded="false" onClick={() => setOpen(true)}>
       <span className="truncate">{chosen ? [t("Your apps"), t("Sent by your apps")].includes(chosen.detail) ? chosen.title : `${chosen.detail} · ${chosen.title}` : ["signal", "agent", "action"].includes(type) ? `${value} (${t("Removed")})` : t("No longer configured")}</span></button>
     {type === "signal" && chosen && <button className="btn btn-xs btn-ghost nodrag" onBlur={() => setCopied(false)}
       onClick={async () => setCopied(await copyAddress(`${settings.address}/api/signals/${value}`))}>{copied ? t("Copied") : t("Address")}</button>}

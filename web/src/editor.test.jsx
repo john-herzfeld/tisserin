@@ -32,7 +32,7 @@ const { act } = await import("react")
 const { createRoot } = await import("react-dom/client")
 const { settings } = await import("./settings.js")
 Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.example", alerts: true, logs: true, metrics: true, kafka: true, calendars: [{ slug: "team", name: "Our team" }], agents: [{ name: "Review <b>", slug: "a1" }],
-  signals: [{ name: "news.briefing", app: "news", label: "Briefing", fields: ["reader", "hour"] }],
+  signals: [{ name: "news.briefing", app: "news", topic: "signals.news.briefing", fields: ["reader", "hour"] }],
   actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours"] },
     { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] },
     { name: "plugin.tickets", app: "plugin", label: "New ticket", passes: true, fields: ["team", "level", "title"], form: [
@@ -277,8 +277,8 @@ const titles = () => all(".node-header .truncate").map(t => t.title)
 test("app: choose a signal, filter it with a node, replay it", async () => {
   await mount()
   await click(button("Other"))
-  await addRole("Trigger", "Briefing")
-  assert.deepEqual(titles(), ["Trigger: News, Briefing"])
+  await addRole("Trigger", "news.briefing")
+  assert.deepEqual(titles(), ["Trigger: news.briefing"])
   assert.ok(!document.querySelector("[role=option]"))
   await addNode("Flow", "If")
   await choose(document.querySelector("[aria-label=Field]"), "reader")
@@ -295,9 +295,9 @@ test("what the applications send comes after what Tisserin does itself", async (
   await mount()
   await click(button("Other"))
   await addNode("Connect", "Trigger")
-  assert.deepEqual([all(".search-group").at(-1).textContent, results().at(-1)], ["Sent by your apps", "News · Briefing"])
-  await pick("Briefing")
-  assert.equal(button("Choose").textContent, "News · Briefing")
+  assert.deepEqual([all(".search-group").at(-1).textContent, results().at(-1)], ["Sent by your apps", "news.briefing"])
+  await pick("news.briefing")
+  assert.deepEqual([button("Choose").textContent, button("Choose").title], ["news.briefing", "signals.news.briefing"])
 })
 
 test("what a node is can change: its cables follow when they fit", async () => {
@@ -327,7 +327,7 @@ test("what a node is can change: its cables follow when they fit", async () => {
 test("the address of a signal is copied", async () => {
   await mount()
   await click(button("Other"))
-  await addRole("Trigger", "Briefing")
+  await addRole("Trigger", "news.briefing")
   let copied
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async text => { copied = text } } } })
   await click(button("Address"))

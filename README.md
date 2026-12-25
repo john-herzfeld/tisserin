@@ -140,7 +140,7 @@ Calendars are only read, every minute. When one does not answer, the events alre
 
 ### Names
 
-An application of several words ends with two underscores: `TISSERIN_SIGNAL_ISSUE_BOARD__ISSUE_CHANGED` is `issue-board.issue-changed`. `TISSERIN_NAMES=issue-board=GitHub, qa=QA Expert` sets what the editor shows.
+An application of several words ends with two underscores: `TISSERIN_SIGNAL_ISSUE_BOARD__ISSUE_CHANGED` is `issue-board.issue-changed`. A signal is shown under this name, which is also its topic. `TISSERIN_NAMES=issue-board=GitHub, qa=QA Expert` sets what the editor shows for agents, actions and calendars.
 
 ### Accounts
 

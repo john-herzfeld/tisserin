@@ -85,7 +85,7 @@ export const outputsOf = type => ({ alert: { firing: t("Start"), resolved: t("En
 export const firstOutput = type => Object.keys(outputsOf(type))[0]
 export const isData = type => ["prompt", "json", "logs", "metric"].includes(type)
 export const appOf = name => name.split(".")[0]
-export const appName = app => [...settings.signals, ...settings.actions].find(item => item.app === app)?.appLabel ?? app.charAt(0).toUpperCase() + app.slice(1)
+export const appName = app => settings.actions.find(item => item.app === app)?.appLabel ?? app.charAt(0).toUpperCase() + app.slice(1)
 export const familyOf = type => TYPES[type].family
 
 const CATEGORY = "category:"
@@ -135,12 +135,12 @@ const withApp = item => item.form ? item : { ...item, label: `${appName(item.app
 /** What a Trigger, a Source or an Actionable can be: [{ value, type, start, title, detail }]. start: the first value of the node; detail: the group. */
 export function kindsOf(role, { agents, signals, actions }) {
   const kind = (type, title, detail, start = "") => ({ value: type, type, start, title, detail })
-  const named = (type, list, group) => list.map(item => ({ value: `${type}:${item.name ?? item.slug}`, type, start: item.name ?? item.slug, title: item.label ?? item.name, detail: group(item) }))
+  const named = (type, list, group) => list.map(item => ({ value: `${type}:${item.name ?? item.slug}`, type, start: item.name ?? item.slug, title: item.label ?? item.name, detail: group(item), hint: item.topic }))
   const found = {
     trigger: () => [kind("cron", t("Every day, week…"), t("Time"), "0 9 * * *"), kind("date", t("On a date"), t("Time"), morning({ in: 1 })),
       ...settings.calendars.length ? [kind("event", t("Calendar event"), t("Time"))] : [],
       ...settings.alerts ? [kind("alert", t("Alert"), "Grafana")] : [], ...settings.kafka ? [kind("kafka", t("Message of a topic"), "Kafka")] : [],
-      ...named("signal", signals.filter(s => s.app !== GRAFANA).map(withApp), () => t("Sent by your apps"))],
+      ...named("signal", signals.filter(s => s.app !== GRAFANA), () => t("Sent by your apps"))],
     source: () => [...settings.metrics ? [kind("metric", t("Metric"), "Prometheus")] : [], ...settings.logs ? [kind("logs", "Logs", "Loki")] : []],
     actionable: () => [...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents") })), ...["Tisserin", "Grafana", t("Your apps")].flatMap(group => named("action", actions.filter(a => madeBy(a) === group).map(a => group === t("Your apps") ? withApp(a) : a), () => group))],
   }[role]()
