@@ -1,12 +1,16 @@
-"""Optional: signals and answers read from Kafka, requests sent to it. Only used when KAFKA_BOOTSTRAP is set.
-A signal may name a topic of its own: it belongs to its application, so it is neither created nor read from its beginning."""
+"""Optional: signals and answers read from Kafka, requests sent to it, and the topics read by the Kafka nodes. Only used when
+KAFKA_BOOTSTRAP is set."""
 import json
 import logging
 import threading
 import time
 
+from psycopg import DataError
+
+from . import db
 from .config import ACTIONS, AGENTS, ANSWERS, KAFKA, KAFKA_PREFIX, KAFKA_SIGNALS, SIGNALS
 from .graph import fill, variables
+from .i18n import t
 
 log = logging.getLogger("tisserin.kafka")
 SERVERS = {"bootstrap.servers": KAFKA}
@@ -60,30 +64,69 @@ def content_of(raw: bytes | None) -> object:
     """JSON, or else the text as it is."""
     try:
         return json.loads(raw or b"")
-    except ValueError:
+    except (ValueError, RecursionError):
         return (raw or b"").decode("utf-8", "replace")
 
 
-def start_at_the_end(topics: set[str]):
-    """The first time a topic of an application is read, what it already holds starts nothing. Its place is saved at once: what
-    comes while Tisserin is stopped is read afterwards."""
-    def assigned(consumer, partitions) -> None:
-        new = [p for p in consumer.committed([p for p in partitions if p.topic in topics], timeout=10) if p.offset < 0]
-        for partition in new:
-            partition.offset = consumer.get_watermark_offsets(partition, timeout=10)[1]
-        if new:
-            consumer.commit(offsets=new, asynchronous=False)
-        ends = {(p.topic, p.partition): p.offset for p in new}
-        for partition in partitions:
-            partition.offset = ends.get((partition.topic, partition.partition), partition.offset)
-        consumer.assign(partitions)
-    return assigned
+def reader(group: str, **settings):
+    from confluent_kafka import Consumer
+    return Consumer({**SERVERS, "group.id": group, "auto.offset.reset": "earliest", "enable.auto.commit": False, **settings})
 
 
-class Listener(threading.Thread):
-    def __init__(self, on_signal, on_finished) -> None:
-        super().__init__(name="kafka", daemon=True)
-        self.on_signal, self.on_finished = on_signal, on_finished
+def topics() -> list[str]:
+    """Those that exist, without Kafka's own."""
+    from confluent_kafka import KafkaException
+    from confluent_kafka.admin import AdminClient
+    admin = AdminClient(SERVERS)
+    try:
+        return sorted(name for name in admin.list_topics(timeout=10).topics if not name.startswith("__"))
+    except KafkaException as error:
+        raise ValueError(error.args[0].str()) from error
+
+
+def last_message(topic: str) -> dict | None:
+    """{"message": the latest one}; None when the topic holds none. Nothing is marked as read."""
+    from confluent_kafka import KafkaError, KafkaException, TopicPartition
+    consumer = reader("tisserin-look", **{"enable.partition.eof": True})
+    try:
+        found = consumer.list_topics(timeout=10).topics.get(topic)
+        if not found:
+            raise ValueError(t("This topic no longer exists."))
+        ends = {}
+        for partition in found.partitions:
+            low, high = consumer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
+            if high > low:
+                ends[partition] = low, high
+        # The last places may hold no message (transactions, compaction): a few are read.
+        consumer.assign([TopicPartition(topic, partition, max(low, high - 10)) for partition, (low, high) in ends.items()])
+        last, end = None, time.monotonic() + 10
+        while ends and time.monotonic() < end:
+            message = consumer.poll(1)
+            if message is None:
+                continue
+            if message.error():
+                if message.error().code() != KafkaError._PARTITION_EOF:
+                    raise KafkaException(message.error())
+                ends.pop(message.partition(), None)
+            elif message.partition() in ends:
+                if last is None or message.timestamp()[1] >= last.timestamp()[1]:
+                    last = message
+                if message.offset() >= ends[message.partition()][1] - 1:
+                    del ends[message.partition()]
+        if ends and last is None:
+            raise ValueError("timed out")
+        return last and {"message": content_of(last.value())}
+    except KafkaException as error:
+        raise ValueError(error.args[0].str()) from error
+    finally:
+        consumer.close()
+
+
+class Loop(threading.Thread):
+    """Listens until it is stopped, whatever happens to Kafka or to the database."""
+
+    def __init__(self) -> None:
+        super().__init__(name=type(self).__name__, daemon=True)
         self.stopping = threading.Event()
 
     def run(self) -> None:
@@ -91,21 +134,26 @@ class Listener(threading.Thread):
             try:
                 self.listen()
             except Exception:
-                log.exception("Kafka listener interrupted, trying again in 5 s")
+                log.exception("%s interrupted, trying again in 5 s", self.name)
                 self.stopping.wait(5)
 
     def listen(self) -> None:
-        from confluent_kafka import Consumer
+        raise NotImplementedError
+
+
+class Listener(Loop):
+    """The topics of Tisserin and of the tools: signals and answers."""
+
+    def __init__(self, on_signal, on_finished) -> None:
+        super().__init__()
+        self.on_signal, self.on_finished = on_signal, on_finished
+
+    def listen(self) -> None:
         answers = {FINISHED: {}, **ANSWERS}
-        signals: dict[str, list[str]] = {}
-        for name, signal in SIGNALS.items():
-            signals.setdefault(signal.topic or SIGNAL + name, []).append(name)
-        theirs = {signal.topic for signal in SIGNALS.values() if signal.topic} - set(answers)
-        topics = sorted({*answers, *signals})
-        create_topics(sorted({*topics, *(target.topic for target in (*AGENTS.values(), *ACTIONS.values()) if target.topic)} - theirs))
-        consumer = Consumer({**SERVERS, "group.id": "tisserin", "auto.offset.reset": "earliest", "enable.auto.commit": False,
-                             "topic.metadata.refresh.interval.ms": 10_000})
-        consumer.subscribe(topics, on_assign=start_at_the_end(theirs))
+        topics = [*answers, *(SIGNAL + name for name in SIGNALS)]
+        create_topics(sorted({*topics, *(target.topic for target in (*AGENTS.values(), *ACTIONS.values()) if target.topic)}))
+        consumer = reader("tisserin")
+        consumer.subscribe(topics)
         try:
             while not self.stopping.is_set():
                 message = consumer.poll(1)
@@ -115,17 +163,75 @@ class Listener(threading.Thread):
                     log.warning("Kafka: %s", message.error())
                     continue
                 # Another error leaves listen() without committing: the message will be read again.
-                topic, place = message.topic(), f"{message.partition()}-{message.offset()}"
+                topic = message.topic()
                 try:
+                    content = json.loads(message.value())
                     if topic in answers:
-                        self.on_finished(translate(json.loads(message.value()), answers[topic]))
-                    for name in signals.get(topic, []):  # the place of a message is its id, unless the application gives one
-                        if topic in theirs:
-                            self.on_signal(name, content_of(message.value()), f"{topic}:{place}")
-                        else:
-                            self.on_signal(name, json.loads(message.value()), place)
+                        self.on_finished(translate(content, answers[topic]))
+                    else:  # the place of a message is its id, unless the application gives one
+                        self.on_signal(topic.removeprefix(SIGNAL), content, f"{message.partition()}-{message.offset()}")
                 except (ValueError, KeyError, TypeError, AttributeError) as error:
                     log.error("unreadable message skipped (%s, offset %s): %s", topic, message.offset(), error)
                 consumer.commit(message, asynchronous=False)
         finally:
             consumer.close()
+
+
+class Reader(Loop):
+    """The topics chosen in the Kafka nodes of the enabled workflows. They belong to their applications: never created here."""
+
+    def __init__(self, on_topic) -> None:
+        super().__init__()
+        self.on_topic = on_topic
+
+    def listen(self) -> None:
+        self.wanted, self.reading, self.look_at = set(), set(), 0.0
+        consumer = reader("tisserin-nodes")
+        try:
+            follow_at = 0.0
+            while not self.stopping.is_set():
+                if time.monotonic() >= follow_at:
+                    self.follow(consumer)
+                    follow_at = time.monotonic() + 1
+                if not self.reading:
+                    self.stopping.wait(1)
+                    continue
+                message = consumer.poll(1)
+                if message is None:
+                    continue
+                if message.error():
+                    log.warning("Kafka: %s", message.error())
+                    continue
+                place = message.topic(), message.partition(), message.offset()
+                try:
+                    self.on_topic(*place, content_of(message.value()))
+                except (ValueError, KeyError, TypeError, AttributeError, RecursionError, DataError) as error:
+                    log.error("message skipped (%s, partition %s, offset %s): %s", *place, error)
+                    db.query("UPDATE places SET next = %s WHERE topic = %s AND partition = %s", place[2] + 1, *place[:2])
+        finally:
+            consumer.close()
+
+    def follow(self, consumer) -> None:
+        """Reads what the enabled workflows want: a topic from its end, then from the place reached."""
+        from confluent_kafka import TopicPartition
+        wanted = {row["value"] for row in db.query("SELECT DISTINCT value FROM triggers WHERE type = 'kafka'")}
+        if wanted == self.wanted and time.monotonic() < self.look_at:
+            return
+        db.query("DELETE FROM places WHERE topic <> ALL(%s)", list(wanted))
+        places = {(row["topic"], row["partition"]): row["next"] for row in db.query("SELECT * FROM places")}
+        followed, reading = {topic for topic, _ in places}, set()
+        exist = consumer.list_topics(timeout=10).topics if wanted else {}
+        for topic in sorted(wanted):
+            if topic not in exist:
+                log.warning("Kafka: no topic %s", topic)
+                continue
+            for partition in exist[topic].partitions:
+                reading.add((topic, partition))
+                if (topic, partition) not in places:  # a partition added later is read whole
+                    places[topic, partition] = 0 if topic in followed else consumer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)[1]
+        with db.pool.connection() as conn:
+            for topic, partition in reading:
+                conn.execute("INSERT INTO places (topic, partition, next) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", (topic, partition, places[topic, partition]))
+        if reading != self.reading:
+            consumer.assign([TopicPartition(*place, places[place]) for place in sorted(reading)])
+        self.wanted, self.reading, self.look_at = wanted, reading, time.monotonic() + 30

@@ -325,7 +325,7 @@ export function App() {
   if (tab && !tab.nodes.length) views.current[tab.id] ??= { x: 0, y: 0, zoom: 1 }
   const editor = useMemo(() => tab && {
     agents, signals, actions, monitoring, busy, launch,
-    known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value })), signals, monitoring.rules), errors: tab.errors,
+    known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), signals, monitoring.rules), errors: tab.errors,
     steps: Object.fromEntries((runs[0]?.steps ?? []).map(s => [s.node_id, s])),
     inputs: new Set(tab.edges.map(e => e.target)),
     setValue: (id, value) => patch(tab.id, t => ({

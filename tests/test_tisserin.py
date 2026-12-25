@@ -953,23 +953,82 @@ def test_a_tool_keeps_its_own_words(client):
     assert step["url"] == "https://office/s1"
 
 
-@needs_kafka
-def test_a_topic_of_an_application(client):
-    """What it held before starts nothing; two signals may read it; what is not JSON is a text."""
+def produce(topic, value, partition=0):
     from confluent_kafka import Producer
 
     from tisserin import kafka
-    paid = save(client, graph({"s": ("signal", "bank.paid"), "a": ("agent", "echo")}, "s>a")).json()
-    audit = save(client, graph({"s": ("signal", "bank.audit"), "a": ("agent", "echo")}, "s>a")).json()
-    kafka.send("bank.events", {"payment": {"amount": 20, "label": "new"}})
-    [run] = runs(client, paid, status="done")
-    assert outputs(client, run) == ["new"] and len(runs(client, audit)) == 1
-    assert db.one("SELECT context FROM runs WHERE id = %s", run["id"])["context"]["amount"] == "20"
-    assert not db.query("SELECT 1 FROM signals WHERE content->>'text' = 'old'")
     producer = Producer(kafka.SERVERS)
-    producer.produce("bank.events", b"plain \xff text")
-    producer.flush(10)
-    assert outputs(client, runs(client, audit, 2, "done")[0]) == ["plain \ufffd text"]
+    producer.produce(topic, value if isinstance(value, bytes | None) else json.dumps(value).encode(), partition=partition)
+    assert not producer.flush(10)
+
+
+def followed(topic="bank.events", yes=True):
+    until(lambda: bool(db.query("SELECT 1 FROM places WHERE topic = %s", topic)) == yes)
+
+
+@needs_kafka
+def test_kafka_node(client):
+    """Each node reads its own fields; what the topic held before, or receives while nothing reads it, starts nothing."""
+    g = with_params(graph({"k": ("kafka", "bank.events"), "f": ("filter", "20"), "a": ("agent", "echo")}, "k>f", "f>a"), "k", amount="payment.amount", text="payment.label")
+    paid = save(client, with_params(g, "f", field="amount")).json()
+    audit = save(client, graph({"k": ("kafka", "bank.events"), "a": ("agent", "echo")}, "k>a")).json()
+    followed()
+    time.sleep(1.5)
+    produce("bank.events", {"payment": {"amount": 20, "label": "new"}}, 1)
+    [run] = runs(client, paid, status="done")
+    assert outputs(client, run)[-1] == "new" and json.loads(outputs(client, runs(client, audit, 1, "done")[0])[0]) == {"payment": {"amount": 20, "label": "new"}}
+    assert db.one("SELECT context FROM runs WHERE id = %s", run["id"])["context"]["amount"] == "20"
+    for value in (b"plain \xff text", b'{"text": "a\\u0000b \\ud800"}', b"[" * 100_000, None):
+        produce("bank.events", value)
+    assert {"plain \ufffd text", "ab ?"} <= {outputs(client, r)[0] for r in runs(client, audit, 5, "done")}
+    assert len(runs(client, paid)) == 1
+
+    def switch(w, enabled):
+        now = client.get(f"/api/workflows/{w['id']}").json()
+        assert client.put(f"/api/workflows/{w['id']}", json={"name": "W", "version": now["version"], "enabled": enabled, "graph": now["graph"]}).status_code == 200
+    switch(paid, False), switch(audit, False)
+    followed(yes=False)
+    produce("bank.events", {"text": "nobody"})
+    switch(audit, True)
+    followed()
+    time.sleep(1.5)
+    produce("bank.events", {"text": "back"})
+    assert "nobody" not in {outputs(client, r)[0] for r in runs(client, audit, 6, "done")}
+
+
+@needs_kafka
+def test_a_message_read_twice_starts_one_run(client):
+    w = save(client, graph({"k": ("kafka", "bank.empty"), "a": ("agent", "echo")}, "k>a")).json()
+    followed("bank.empty")
+    for _ in range(2):
+        engine.on_topic("bank.empty", 0, 100, {"text": "once"})
+    assert len(runs(client, w, status="done")) == 1
+
+
+@needs_kafka
+def test_topics_in_the_editor(client):
+    from tisserin import kafka
+    kafka.create_topics(["bank.look"])
+    names = client.get("/api/topics").json()
+    assert "bank.look" in names and not any(n.startswith("__") for n in names) and client.get("/api/config").json()["kafka"]
+    assert client.get("/api/topics/bank.look").json() == {}
+    w = save(client, with_params(graph({"k": ("kafka", "bank.look"), "a": ("agent", "echo")}, "k>a"), "k", text="label"), False).json()
+    assert "No message" in client.post(f"/api/workflows/{w['id']}/runs", json={"node": "k"}).text
+    for label in ("one", "two"):
+        produce("bank.look", {"label": label})
+    assert client.get("/api/topics/bank.look").json() == {"message": {"label": "two"}}
+    start(client, w, "k")
+    assert outputs(client, runs(client, w, status="done")[0]) == ["two"]
+    assert client.get("/api/topics/missing").status_code == 502 and "missing" not in client.get("/api/topics").json()
+
+
+def test_kafka_node_checks(monkeypatch):
+    monkeypatch.setattr(config, "KAFKA", "x")
+    assert value_error(Node(id="k", type="kafka", value="a.b-c", params={"number": "order.id", "text": "label"})) is None
+    for value, params in (("", {}), ("a b", {}), ("a", {"id": "x"}), ("a", {"at": "x"}), ("a", {"a b": "x"}), ("a", {"b": " "})):
+        assert value_error(Node(id="k", type="kafka", value=value, params=params)), (value, params)
+    monkeypatch.setattr(config, "KAFKA", "")
+    assert value_error(Node(id="k", type="kafka", value="a"))
 
 
 @needs_kafka

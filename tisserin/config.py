@@ -50,9 +50,8 @@ class Target:
 
 @dataclass(frozen=True)
 class Signal:
-    """What an application may announce. fields: {name: path in the JSON it sends}; topic: the Kafka topic to read, when it is its own."""
+    """What an application may announce. fields: {name: path in the JSON it sends}."""
     fields: dict[str, str]
-    topic: str = ""
 
 
 def parse_topic(name: str, value: str) -> Target:
@@ -83,20 +82,14 @@ def parse_target(name: str, value: str) -> Target:
 
 
 def parse_signal(name: str, value: str, reserved: set[str] = RESERVED) -> Signal:
-    """field=path, …, after kafka:<topic> | when it comes from a topic that exists already."""
-    fields, topic = {}, ""
-    if value.startswith("kafka:"):
-        if not KAFKA:
-            raise ConfigError(f"{name}: set KAFKA_BOOTSTRAP to use a Kafka topic")
-        topic, _, value = (part.strip() for part in value.removeprefix("kafka:").partition("|"))
-        if not re.fullmatch(r"[\w.-]+", topic):
-            raise ConfigError(f"{name}: expected kafka:topic | field=path, field=…")
+    """field=path, …"""
+    fields = {}
     for part in filter(None, (p.strip() for p in value.split(","))):
         key, _, path = (p.strip() for p in part.partition("="))
         if not re.fullmatch(r"\w+", key) or key in reserved:
             raise ConfigError(f"{name}: '{key}' cannot be a field name")
         fields[key] = path or key
-    return Signal(fields, topic)
+    return Signal(fields)
 
 
 def declared(prefix: str) -> dict[str, tuple[str, str]]:

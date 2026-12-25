@@ -21,8 +21,6 @@ if os.environ.get("KAFKA_BOOTSTRAP"):
         "TISSERIN_AGENT_QUEUE": "kafka:queue",
         "TISSERIN_AGENT_OFFICE": "kafka:office | agent={{agent}}, prompt={{text}}, origin={{id}}, level={{level=low}}",
         "TISSERIN_ANSWER_OFFICE": "kafka:office-finished | id={{origin}}, url=https://office/{{session}}",
-        "TISSERIN_SIGNAL_BANK_PAID": "kafka:bank.events | amount=payment.amount, text=payment.label",
-        "TISSERIN_SIGNAL_BANK_AUDIT": "kafka:bank.events",
         "TISSERIN_SIGNAL_GRAFANA_ALERT": "status, rule, title, folder=domain, severity, labels",
     })
 
@@ -32,6 +30,7 @@ if os.environ.get("KAFKA_BOOTSTRAP"):
     servers = {"bootstrap.servers": os.environ["KAFKA_BOOTSTRAP"]}
     admin = AdminClient(servers)
     admin.create_topics([NewTopic("bank.events", num_partitions=2)])["bank.events"].result()
+    admin.create_topics([NewTopic("bank.empty", num_partitions=1)])["bank.empty"].result()
     old = Producer(servers)
     for partition in range(2):
         old.produce("bank.events", b'{"payment": {"amount": 1, "label": "old"}}', partition=partition)

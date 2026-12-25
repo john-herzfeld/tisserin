@@ -21,7 +21,7 @@ FIRING, RESOLVED, FOLDER = "firing", "resolved", "folder:"
 START, END, CATEGORY = "start", "end", "category:"
 OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END)}  # the others have a single one, without a name
 # A cable starts the node it reaches, except on "aggregate", which only brings data.
-INPUTS = {**{kind: () for kind in (*TIMES, "event", "signal", "alert")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, *GATES)}, "union": ("trigger", "aggregate")}
+INPUTS = {**{kind: () for kind in (*TIMES, "event", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, *GATES)}, "union": ("trigger", "aggregate")}
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
 MAX_STEPS = 200
 
@@ -29,12 +29,12 @@ MAX_STEPS = 200
 class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
-    type: Literal["signal", "alert", "cron", "date", "event", "agent", "action", "prompt", "json", "http", "logs", "metric", "union", "filter", "group"]
-    # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; cron: the expression; date: YYYY-MM-DDTHH:MM;
+    type: Literal["signal", "alert", "kafka", "cron", "date", "event", "agent", "action", "prompt", "json", "http", "logs", "metric", "union", "filter", "group"]
+    # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
     # prompt, json: the text; http: the address; logs: LogQL; metric: PromQL; filter: the expected value; group: minutes.
     value: str = Field("", max_length=100_000)
-    # filter: "field"; logs: "minutes"; event: "before", in minutes; action: its settings. {{name}} is a field of what started the run.
+    # filter: "field"; logs: "minutes"; event: "before", in minutes; kafka: {field: path in the message}; action: its settings. {{name}} is a field of what started the run.
     params: dict[str, str] = Field(default_factory=dict, max_length=20)
     # union only: wait for the aggregates still running in the same run.
     wait: bool = True
@@ -160,13 +160,13 @@ class Graph(BaseModel):
         for node in self.nodes:
             if node.type in OUTPUTS:
                 found += [(node, name) for name in sorted({e.output for e in self.edges if e.source == node.id})]
-            elif node.type in ("signal", "group", *TIMES) or node.type == "agent" and not self.inputs(node.id):
+            elif node.type in ("signal", "kafka", "group", *TIMES) or node.type == "agent" and not self.inputs(node.id):
                 found.append((node, ""))
         return found
 
 
-ORDER = {"prompt": 0, "union": 1, "json": 2, "http": 2, "signal": 3, "alert": 3, "event": 3, "group": 3, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5}
-TITLES = {"json": "JSON", "http": "Answer of {name}", "signal": "Signal {name}", "alert": "Grafana alert", "event": "Event", "logs": "Logs {name}",
+ORDER = {"prompt": 0, "union": 1, "json": 2, "http": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "group": 3, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5}
+TITLES = {"json": "JSON", "http": "Answer of {name}", "signal": "Signal {name}", "alert": "Grafana alert", "kafka": "Message of {name}", "event": "Event", "logs": "Logs {name}",
           "metric": "Metric {name}", "action": "Result of {name}", "agent": "Output of {name}", "cron": "Date and time", "date": "Date and time"}
 
 
@@ -224,6 +224,14 @@ def value_error(node: Node) -> str | None:
         return t("Choose a signal.")
     if node.type == "alert" and not value.removeprefix(FOLDER):
         return t("Choose an alert.")
+    if node.type == "kafka":
+        if not config.KAFKA or not re.fullmatch(r"[A-Za-z0-9._-]+", node.value):
+            return t("Choose a topic.")
+        for name, path in node.params.items():
+            if not re.fullmatch(r"\w+", name) or name in config.RESERVED | {"id"}:
+                return t("{name} cannot be the name of a field.", name=name)
+            if not path.strip():
+                return t("{name}: missing path.", name=name)
     if node.type == "event":
         if node.calendar not in config.CALENDARS:
             return t("Choose an event.")
@@ -235,7 +243,7 @@ def value_error(node: Node) -> str | None:
         return t("Choose an agent.")
     if node.type == "action" and node.value not in config.ACTIONS:
         return t("Choose an action.")
-    allowed = config.settings(node.value) if node.type == "action" else {"filter": ["field"], "logs": ["minutes"], "event": ["before"]}.get(node.type, [])
+    allowed = config.settings(node.value) if node.type == "action" else node.params if node.type == "kafka" else {"filter": ["field"], "logs": ["minutes"], "event": ["before"]}.get(node.type, [])
     if unknown := set(node.params) - set(allowed):
         return t("Unknown setting: {names}", names=", ".join(sorted(unknown)))
     if node.type == "filter" and not (node.params.get("field") and value):

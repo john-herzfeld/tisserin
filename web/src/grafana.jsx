@@ -61,7 +61,7 @@ export function LogsField({ id, data }) {
 }
 export const logsName = value => {
   const source = parseLogs(value)?.source
-  return source ? t("Logs: {source}", { source: source.startsWith("{{") ? t("from the start") : source }) : null
+  return source?.startsWith("{{") ? t("from the start") : source
 }
 
 /** A metric, with an optional filter { label, wanted } and period. null when the query is richer than that. */
@@ -89,7 +89,7 @@ export const metricSummary = value => {
 }
 
 /** What the server returns, or null while it loads; { error } when it refuses. */
-function useApi(path) {
+export function useApi(path) {
   const [answer, setAnswer] = useState(null)
   useEffect(() => {
     if (!path) return

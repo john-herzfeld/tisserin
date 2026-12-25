@@ -24,7 +24,7 @@ def workflows() -> list[dict]:
     def values(row: dict, *types: str) -> list[str]:
         return [n.get("value", "") for n in row["graph"]["nodes"] if n["type"] in types]
     return [{"id": r["id"], "name": r["name"], "enabled": r["enabled"], "next_at": after.get(r["id"]), "crons": values(r, "cron"),
-             "signals": values(r, "signal", "alert"), "agents": values(r, "agent")}
+             "signals": values(r, "signal", "alert", "kafka"), "agents": values(r, "agent")}
             for r in db.query("SELECT * FROM workflows WHERE deleted_at IS NULL ORDER BY id")]
 
 

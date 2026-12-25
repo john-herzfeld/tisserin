@@ -3,7 +3,8 @@ import { createContext, useContext, useEffect } from "react"
 import { CronField, DateField, LongText, TextInput } from "./fields.jsx"
 import { ActionSettings, fieldName, FilterField, GroupField, LeadField } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
-import { appName, choicesFor, FAMILIES, familyOf, firstOutput, isData, outputsOf, TYPES } from "./graph.js"
+import { appName, appOf, choicesFor, FAMILIES, familyOf, firstOutput, isData, outputsOf, TYPES } from "./graph.js"
+import { KafkaField } from "./kafka.jsx"
 import { Picker } from "./pick.jsx"
 import { parseCron } from "./schedule.js"
 import { t } from "./settings.js"
@@ -37,6 +38,7 @@ function Field({ id, type, data }) {
     case "prompt": return <LongText {...typed} title="Prompt" />
     case "json": return <LongText {...typed} title="JSON" className="font-mono" spellCheck="false" />
     case "http": return <TextInput {...typed} type="url" className="input input-sm w-full nodrag" placeholder="https://…" />
+    case "kafka": return <KafkaField id={id} data={data} />
     case "logs": return <LogsField id={id} data={data} />
     case "metric": return <MetricField id={id} value={value} />
     case "filter": return <FilterField id={id} data={data} />
@@ -51,14 +53,14 @@ function Field({ id, type, data }) {
   }
 }
 
-/** A node has the name of what was chosen in it. */
+/** The name a node has in the add menu, then what was chosen in it. */
 function nameOf(type, value, editor) {
-  const { label } = TYPES[type]
-  if (type === "logs") return logsName(value) ?? label
-  if (type === "metric") return metricName(value) ?? label
-  const chosen = choicesFor(type, value, editor).find(c => c.value === value)?.title
-  if (chosen || !["signal", "action", "alert", "agent"].includes(type) || !value) return chosen ?? label
-  return ["signal", "action"].includes(type) && !value.includes(".") ? appName(value) : value
+  const isApp = ["signal", "action"].includes(type) && value !== ""
+  const node = isApp ? appName(appOf(value)) : TYPES[type].label
+  const chosen = type === "logs" ? logsName(value) : type === "metric" ? metricName(value) : type === "kafka" || isApp && !value.includes(".") ? value
+    : choicesFor(type, value, editor).find(c => c.value === value)?.title ?? (isApp || ["alert", "agent"].includes(type) ? value : "")
+  if (familyOf(type, value) === "sources" && type === "action") return chosen // Silence, Annotate: they are in the menu as they are
+  return !chosen || isApp && !value.includes(".") ? node : t("{node}: {name}", { node, name: chosen })
 }
 
 const two = number => String(number).padStart(2, "0")
@@ -73,13 +75,14 @@ function summary(type, { value, params }, editor) {
   if (type === "date") return value.replace("T", " ")
   if (type === "group") return `${value} min`
   if (type === "filter") return params.field ? `${fieldName(params.field)}: ${value}` : ""
+  if (type === "kafka") return Object.keys(params).map(fieldName).join(", ")
   if (type === "metric") return metricSummary(value)
   return ["prompt", "json", "http"].includes(type) ? value : ""
 }
 
 function launchable(id, type, { value, off }, editor) {
   if (off) return false
-  return ["cron", "date"].includes(type) || isData(type) && !editor.inputs.has(id)
+  return ["cron", "date"].includes(type) || type === "kafka" && value !== "" || isData(type) && !editor.inputs.has(id)
     || ["signal", "alert", "event"].includes(type) && choicesFor(type, value, editor).some(c => c.value === value)
 }
 
@@ -114,7 +117,7 @@ function Card({ id, type, data, selected }) {
   const family = familyOf(type, value)
   const isStatic = isData(type) && !hasInput
   const outputs = Object.keys(outputsOf(type))
-  const isSignal = type === "signal" || type === "alert"
+  const isSignal = ["signal", "alert", "kafka"].includes(type)
   const canLaunch = launchable(id, type, data, editor)
   const sent = isStatic ? "data" : "data-trigger"
   const updateInternals = useUpdateNodeInternals()
@@ -144,7 +147,7 @@ function Card({ id, type, data, selected }) {
       </div>
       {!collapsed && <div className="py-1.5 space-y-1">
         {outputs.map(output => <Socket key={output} type="source" name={output} kind={sent}
-          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: t("Result"), cron: t("Time"), date: t("Time"), logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
+          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: t("Result"), cron: t("Time"), date: t("Time"), kafka: t("Message"), logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
         {touch ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
           : <div className="px-3 space-y-1"><Field id={id} type={type} data={data} /></div>}
         {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={title} />)}

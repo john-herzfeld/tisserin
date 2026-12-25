@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from psycopg.types.json import Jsonb
 
-from . import calendars, config, db, monitoring, tools
+from . import calendars, config, db, kafka, monitoring, tools
 from .graph import FIRING, READ, RESOLVED, TIMES, Graph, Node, fill, merge, next_time, timestamp, variables
 from .i18n import t
 from .monitoring import ALERT, ERRORS
@@ -380,13 +380,34 @@ def pick(body: object, path: str) -> object:
     return "" if body is None else body
 
 
-def on_message(name: str, body: object, event: str = "") -> int:
-    """An application announced something, in its own words: the fields its signal declares are read in what it sent."""
-    found = {field: pick(body, path) for field, path in config.SIGNALS[name].fields.items()}
+def understood(body: object, fields: dict[str, str]) -> dict:
+    """The {name: path} read in what an application sent in its own words, and the text that goes to the next node."""
+    found = {field: pick(body, path.strip()) for field, path in fields.items()}
     text = found.pop("text", "") or (body if isinstance(body, str) else body.get("text") if isinstance(body, dict) else "")
     text = text if text and isinstance(text, str) else json.dumps(text or body, ensure_ascii=False, indent=2)
-    content = {**found, "id": str(found.get("id") or event or uuid.uuid4()), "at": datetime.now(timezone.utc).isoformat(), "text": text}
-    return on_signal(name, json.loads(json.dumps(content).replace("\\u0000", "")))
+    content = json.dumps({**found, "at": datetime.now(timezone.utc).isoformat(), "text": text}, ensure_ascii=False)
+    # Postgres refuses these characters.
+    return json.loads(content.replace("\\u0000", "").encode("utf-8", "replace"))
+
+
+def on_message(name: str, body: object, event: str = "") -> int:
+    """An application announced something: the fields its signal declares are read in what it sent."""
+    content = understood(body, config.SIGNALS[name].fields)
+    return on_signal(name, {**content, "id": str(content.get("id") or event or uuid.uuid4())})
+
+
+def on_topic(topic: str, partition: int, offset: int, body: object) -> None:
+    """A message of a topic starts the enabled workflows that read it, each with its own fields. The place reached is saved with
+    the runs: a message starts them once."""
+    with db.pool.connection() as conn:
+        if not conn.execute("UPDATE places SET next = %s WHERE topic = %s AND partition = %s AND next <= %s",
+                            (offset + 1, topic, partition, offset)).rowcount:
+            return
+        for trigger in conn.execute("""SELECT t.workflow_id, t.node_id, w.graph FROM triggers t JOIN workflows w ON w.id = t.workflow_id
+                                       WHERE t.type = 'kafka' AND t.value = %s""", (topic,)).fetchall():
+            message = understood(body, Graph.model_validate(trigger["graph"]).node(trigger["node_id"]).params)
+            start_run(conn, trigger["workflow_id"], trigger["graph"], trigger["node_id"], output=message["text"], context=variables([message]))
+    clock.wake.set()
 
 
 def on_signal(name: str, signal: dict) -> int:
@@ -416,6 +437,9 @@ def on_signal(name: str, signal: dict) -> int:
 
 def last_signal(node: Node, output: str) -> dict | None:
     """The last signal received that would have started this node."""
+    if node.type == "kafka":
+        found = kafka.last_message(node.value)
+        return found and understood(found["message"], node.params)
     if node.type == "signal":
         found = db.one("SELECT content FROM signals WHERE name = %s ORDER BY received_at DESC LIMIT 1", node.value)
         return found and found["content"]

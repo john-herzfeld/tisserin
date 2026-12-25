@@ -81,15 +81,11 @@ For alerts to arrive, add a contact point of type *Webhook* in Grafana with the 
 
 ### Kafka
 
-Kafka is optional. With `KAFKA_BOOTSTRAP`, any topic you already have can start workflows:
+Kafka is optional. With `KAFKA_BOOTSTRAP`, the **Kafka** node starts a workflow with every message of a topic you already have. Choose the topic, then the fields to read in its messages: `order_id` at `order.id` becomes `{{order_id}}` in the nodes that follow. The next node receives the whole message, or the field you name `text`.
 
-```sh
-TISSERIN_SIGNAL_SHOP_ORDER=kafka:orders.events | number=order.id, title=order.name, text=order.summary
-```
+Tisserin reads a topic while an enabled workflow uses it, from the messages that arrive after it is enabled. What goes in the topic, and how much, is up to you: **each message is a run**. A **Filter** node sorts what is left. Whoever can open the editor can read the last message of any topic this address gives access to.
 
-The fields are read as in any other [signal](#signals). Tisserin never creates this topic, and starts with the messages that arrive after you declare it. **Each message starts the workflows that wait for it, and is kept 30 days**: what goes in the topic, and how much, is up to you. A **Filter** node sorts what is left.
-
-Signals without a topic of their own are also read from `tisserin.signals.<app>.<what-happened>`, and answers from `tisserin.finished`, in the same formats.
+Signals are also read from `tisserin.signals.<app>.<what-happened>`, and answers from `tisserin.finished`, in the same formats.
 
 Tools that already speak over Kafka keep their own topics and words:
 
@@ -143,7 +139,7 @@ A node does one thing. Richer behaviour comes from connecting several.
 | Apps | the signals you declared |
 | Time | **Cron**, **Date**, **Event** |
 | Actionable | **Agent**, and the actions you declared |
-| Sources | **Alert**, **Logs**, **Metric**, **Silence**, **Annotate** |
+| Sources | **Alert**, **Kafka**, **Logs**, **Metric**, **Silence**, **Annotate** |
 | Data | **Prompt**, **JSON**, **HTTP** (reads an address) |
 | Transform | **Union** (several texts into one), **Filter**, **Group** (holds what arrives, then sends it together; urgent alerts do not wait) |
 

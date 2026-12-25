@@ -97,6 +97,15 @@ CREATE TABLE IF NOT EXISTS signals (
 );
 CREATE INDEX IF NOT EXISTS signals_received ON signals (name, received_at DESC);
 
+-- The topics read by the enabled workflows, and the next message to read in each partition. Forgotten when no workflow reads
+-- the topic any more: it starts again with new messages.
+CREATE TABLE IF NOT EXISTS places (
+    topic text NOT NULL,
+    partition int NOT NULL,
+    next bigint NOT NULL,
+    PRIMARY KEY (topic, partition)
+);
+
 -- The events of the calendars, each repetition apart: what is known of them when a calendar does not answer.
 CREATE TABLE IF NOT EXISTS occurrences (
     calendar text NOT NULL,

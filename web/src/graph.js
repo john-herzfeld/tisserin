@@ -31,6 +31,7 @@ export const TYPES = {
   agent: { label: t("Agent"), family: "actionable", inputs: ACTIVATED },
   action: { label: t("Action"), family: "actionable", inputs: ACTIVATED },
   alert: { label: t("Alert"), family: "sources", inputs: {} },
+  kafka: { label: "Kafka", family: "sources", inputs: {} },
   logs: { label: "Logs", family: "sources", inputs: TRIGGERED },
   metric: { label: t("Metric"), family: "sources", inputs: TRIGGERED },
   prompt: { label: "Prompt", family: "data", inputs: TRIGGERED },
@@ -84,8 +85,9 @@ export function choicesFor(type, value, { agents, signals, actions, monitoring: 
 
 /** The {{…}} brought by what starts the workflow. alert: a label of an alert. */
 export function variables(nodes, signals, rules) {
-  const found = nodes.flatMap(({ type, value }) => {
+  const found = nodes.flatMap(({ type, value, params }) => {
     if (type === "signal") return (signals.find(s => s.name === value)?.fields ?? []).map(name => ({ name }))
+    if (type === "kafka") return Object.keys(params).filter(name => name !== "text").map(name => ({ name }))
     if (type === "event") return EVENT_FIELDS.map(name => ({ name }))
     if (type !== "alert") return []
     const labels = rules.filter(r => r.name === value || FOLDER + r.folder === value).flatMap(r => r.labels)
@@ -104,7 +106,7 @@ export function catalog({ signals, actions }) {
       ...settings.calendars.length ? [{ type: "event", value: "", label: t("Event"), output: "start" }] : []]],
     ["actionable", [...simple("agent"), ...apps("action", actions)]],
     ["sources", [...settings.alerts ? [{ type: "alert", value: "", label: t("Alert"), output: "firing" }] : [],
-      ...simple(...settings.logs ? ["logs"] : [], ...settings.metrics ? ["metric"] : []),
+      ...simple(...settings.kafka ? ["kafka"] : [], ...settings.logs ? ["logs"] : [], ...settings.metrics ? ["metric"] : []),
       ...actions.filter(a => a.app === GRAFANA).map(a => ({ type: "action", value: a.name, label: a.label === "Silence" ? t("Silence") : t("Annotate") }))]],
     ["data", simple("prompt", "json", "http")],
     ["transform", [...simple("union", "filter"), { type: "group", value: "60", label: t("Group") }]],

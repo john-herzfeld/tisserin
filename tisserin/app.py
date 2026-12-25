@@ -41,12 +41,13 @@ async def lifespan(_: FastAPI):
     reader = engine.Clock("calendars", config.CALENDAR_SECONDS, (calendars.refresh,)) if config.CALENDARS else None
     if reader:
         reader.start()
-    listener = kafka.Listener(engine.on_message, engine.on_finished) if config.KAFKA else None
-    if listener:
+    listeners = [kafka.Listener(engine.on_message, engine.on_finished), kafka.Reader(engine.on_topic)] if config.KAFKA else []
+    for listener in listeners:
         listener.start()
     yield
-    if listener:
+    for listener in listeners:
         listener.stopping.set()
+    for listener in listeners:
         listener.join(10)
     for clock in filter(None, (engine.clock, reader)):
         clock.stopping = True
@@ -287,7 +288,7 @@ def read_config():
     return {"timezone": config.ZONE.key, "address": config.PUBLIC_URL, "agents": [{"slug": slug, "name": config.title(slug)} for slug in config.AGENTS],
             "signals": [described(name, [f for f in signal.fields if f not in ("id", "text")]) for name, signal in config.SIGNALS.items()],
             "actions": [described(name, list(config.settings(name))) | {"defaults": config.settings(name)} for name in sorted(config.ACTIONS)],
-            "calendars": [{"slug": slug, "name": config.title(slug)} for slug in config.CALENDARS], "alerts": bool(config.GRAFANA), "logs": bool(config.LOKI), "metrics": bool(config.PROMETHEUS), "logLabel": config.LOKI_LABEL}
+            "calendars": [{"slug": slug, "name": config.title(slug)} for slug in config.CALENDARS], "alerts": bool(config.GRAFANA), "logs": bool(config.LOKI), "metrics": bool(config.PROMETHEUS), "kafka": bool(config.KAFKA), "logLabel": config.LOKI_LABEL}
 
 
 @private.get("/workflows")
@@ -364,7 +365,7 @@ def start(workflow_id: int, body: Start):
         graph = Graph.model_validate(workflow["graph"])
         node = next((n for n in graph.nodes if n.id == body.node), None)
         if not node or body.output not in OUTPUTS.get(node.type, ("",)) or not (
-                node.type in ("signal", *OUTPUTS, *TIMES) or graph.static(node)):
+                node.type in ("signal", "kafka", *OUTPUTS, *TIMES) or graph.static(node)):
             raise refuse(400, t("Only a signal, a time, or data nothing starts can be run."))
         path = graph.reachable(node.id, body.output)
         needed = path | {e.source for e in graph.edges if e.target in path and graph.static(graph.node(e.source))}
@@ -375,10 +376,10 @@ def start(workflow_id: int, body: Start):
             errors.append({"node": node.id, "text": t("Over {count} steps.", count=MAX_STEPS)})
         if node.off:
             errors.append({"node": node.id, "text": t("This node is off.")})
-        replayed = node.type in ("signal", *OUTPUTS)
-        signal = None if not replayed or errors else calendars.sample(conn, node) if node.type == "event" else engine.last_signal(node, body.output)
+        replayed = node.type in ("signal", "kafka", *OUTPUTS)
+        signal = None if not replayed or errors else calendars.sample(conn, node) if node.type == "event" else ask("Kafka", engine.last_signal, node, body.output)
         if replayed and not signal and not errors:
-            errors.append({"node": node.id, "text": t("No such event in the calendar.") if node.type == "event" else t("Nothing received in 30 days: nothing to replay.")})
+            errors.append({"node": node.id, "text": t("No such event in the calendar.") if node.type == "event" else t("No message in this topic.") if node.type == "kafka" else t("Nothing received in 30 days: nothing to replay.")})
         if errors:
             raise refuse(422, t("Cannot run from this node."), errors)
         run_id = engine.start_run(conn, workflow_id, workflow["graph"], node.id, signal=body.output,
@@ -450,6 +451,24 @@ def browse_metrics():
 @private.get("/metrics/{name}")
 def browse_metric(name: str = Path(pattern="^[a-zA-Z_:][a-zA-Z0-9_:]*$")):
     return ask("Prometheus", monitoring.metric_labels, name)
+
+
+@private.get("/topics")
+def browse_topics():
+    check_kafka()
+    return ask("Kafka", kafka.topics)
+
+
+@private.get("/topics/{name}")
+def browse_topic(name: str):
+    """Its last message, to choose what to read in it; {} when it holds none."""
+    check_kafka()
+    return ask("Kafka", kafka.last_message, name) or {}
+
+
+def check_kafka() -> None:
+    if not config.KAFKA:
+        raise refuse(404, "set KAFKA_BOOTSTRAP")
 
 
 @private.get("/try")
