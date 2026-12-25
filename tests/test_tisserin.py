@@ -451,20 +451,32 @@ def test_no_answer_expires(client):
     assert runs(client, w, status="failed")
 
 
-def test_addresses(client):
-    server, site = serve(lambda handler, _: (200, "weather: é") if handler.path == "/ok" else (500, "x"))
+def test_sources(client, monkeypatch):
+    def read(query):
+        if query != "up":
+            raise ValueError("HTTP 500")
+        return "weather: é"
+    monkeypatch.setattr(monitoring, "metric", read)
     direct, merged = agent(), agent()
-    w = save(client, graph({"c": ("cron", "0 9 * * *"), "h": ("http", f"{site}/ok"), "a": ("agent", direct),
-                            "s": ("http", f"{site}/ok"), "j": ("json", '{"a": 1}'), "f": ("union", ""), "b": ("agent", merged)},
+    w = save(client, graph({"c": ("cron", "0 9 * * *"), "h": ("metric", "up"), "a": ("agent", direct),
+                            "s": ("metric", "up"), "j": ("json", '{"a": 1}'), "f": ("union", ""), "b": ("agent", merged)},
                            "c>h", "h>a", "c>f@trigger", "s>f@aggregate", "j>f@aggregate", "f>b")).json()
     start(client, w, "c")
     assert received(direct)[0][0] == "weather: é"
     text = received(merged)[0][0]
-    assert f"Answer of {site}/ok:\n\nweather: é" in text and 'JSON:\n\n{"a": 1}' in text and "Date and time" in text
-    broken = save(client, graph({"h": ("http", f"{site}/no"), "a": ("agent", "echo")}, "h>a"), False).json()
+    assert "Metric up:\n\nweather: é" in text and 'JSON:\n\n{"a": 1}' in text and "Date and time" in text
+    broken = save(client, graph({"h": ("metric", "down"), "a": ("agent", "echo")}, "h>a"), False).json()
     start(client, broken, "h")
     assert "500" in runs(client, broken, status="failed")[0]["steps"][0]["error"]
-    server.shutdown()
+
+
+def test_a_node_not_chosen_yet(client):
+    """Kept in a draft, refused in what runs."""
+    g = graph({"t": ("trigger", ""), "s": ("source", ""), "d": ("actionable", "")}, "t>s", "s>d")
+    assert save(client, g, False).status_code == 200
+    assert {"Choose what starts it.", "Choose what to read.", "Choose what to do."} <= {e["text"] for e in save(client, g).json()["detail"]["errors"]}
+    w = save(client, graph({"p": ("prompt", "x"), "d": ("actionable", "")}, "p>d"), False).json()
+    assert client.post(f"/api/workflows/{w['id']}/runs", json={"node": "p"}).status_code == 422
 
 
 # --- signals and alerts ---------------------------------------------------------------
@@ -678,8 +690,8 @@ def test_activation_errors(client):
         "Trigger and data never come from the same start."}
     assert errors({"c": ("cron", "61 9 * * *"), "p": ("prompt", " "), "a": ("agent", "unknown")}, "c>p", "p>a") == {
         "Invalid cron.", "Empty prompt.", "Choose an agent."}
-    assert errors({"c": c, "j": ("json", "{"), "h": ("http", "file:///etc/passwd"), "o": ("action", "x"), "a": a},
-                  "c>j", "c>h", "j>a", "h>a", "c>o") == {"Invalid JSON.", "Invalid address.", "Choose an action."}
+    assert errors({"c": c, "j": ("json", "{"), "o": ("action", "x"), "a": a},
+                  "c>j", "j>a", "c>o") == {"Invalid JSON.", "Choose an action."}
     refused = save(client, graph({"p": p}))
     assert refused.status_code == 422 and refused.json()["detail"]["errors"][0]["node"] == "p"
 
@@ -860,11 +872,11 @@ def test_a_node_that_is_off_lets_everything_through(client):
 
 def test_off_around_a_union(client):
     first, last = agent(), agent()
-    g = graph({"c": ("cron", "0 9 * * *"), "q": ("prompt", "Read"), "a": ("agent", first), "p": ("prompt", "Sum up"), "h": ("http", "http://127.0.0.1:1/"), "u": ("union", ""), "b": ("agent", last)},
+    g = graph({"c": ("cron", "0 9 * * *"), "q": ("prompt", "Read"), "a": ("agent", first), "p": ("prompt", "Sum up"), "h": ("metric", "up"), "u": ("union", ""), "b": ("agent", last)},
               "c>q", "q>a", "a>u@trigger", "p>u@aggregate", "h>u@aggregate", "u>b")
     w = save(client, off(g, "a", "h")).json()
     start(client, w, "c")
-    assert received(last)[0][0] == "Read\n\nSum up"  # what the agent would have received, without the address
+    assert received(last)[0][0] == "Read\n\nSum up"  # what the agent would have received, without the metric
     w = save(client, off(graph({"c": ("cron", "0 9 * * *"), "q": ("prompt", "Read"), "p": ("prompt", "Sum up"), "u": ("union", ""), "b": ("agent", last)},
                                "c>q", "q>u@trigger", "p>u@aggregate", "u>b"), "p")).json()
     start(client, w, "c")
@@ -942,12 +954,12 @@ def test_json_nodes_checks():
     assert errors("tojson", "c>v@value1", value="1,1", key1="a") == ["Add a key."]
 
 
-def test_to_json(client):
+def test_to_json(client, monkeypatch):
     """One object once everything has arrived: values that take their time, data nothing starts, typed texts."""
     fast, slow, last = agent(), agent(), agent()
-    server, site = serve(lambda *_: (200, '{"name": "Ana", "age": 30}'))
+    monkeypatch.setattr(monitoring, "metric", lambda query: '{"name": "Ana", "age": 30}')
     w = save(client, with_params(graph(
-        {"s": ("signal", "github.issue"), "a": ("agent", fast), "b": ("agent", slow), "h": ("http", site), "p": ("prompt", "wired"), "j": ("tojson", "1,2,4,5"), "z": ("agent", last)},
+        {"s": ("signal", "github.issue"), "a": ("agent", fast), "b": ("agent", slow), "h": ("metric", "up"), "p": ("prompt", "wired"), "j": ("tojson", "1,2,4,5"), "z": ("agent", last)},
         "s>a", "s>b", "a>j@value1", "b>j@value2", "h>j@value4", "p>j@key4", "j>z"), "j", key1="n", key2="text", key5="issue_{{number}}", value5="{{title}}")).json()
     assert w["enabled"]
     announce(client, "github.issue", {"issue": {"number": 7, "title": "Broken", "body": "x"}})
@@ -956,7 +968,6 @@ def test_to_json(client):
     assert last not in REQUESTS
     finish(client, id=received(slow)[0][1], result='say "hi"')
     assert received(last)[0][0] == '{"n": 1.10, "text": "say \\"hi\\"", "wired": {"name": "Ana", "age": 30}, "issue_7": "Broken"}'
-    server.shutdown()
     time.sleep(0.5)
     assert len(REQUESTS[last]) == 1
 

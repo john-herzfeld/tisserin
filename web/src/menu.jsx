@@ -1,19 +1,20 @@
 import { useEffect, useRef, useState } from "react"
-import { FAMILIES } from "./graph.js"
+import { FAMILIES, familyOf } from "./graph.js"
 import { t } from "./settings.js"
 import { isTouch } from "./touch.jsx"
 
 const plain = text => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase()
 
-/** The add menu: a search, and every node under the name of its family. */
-export function AddMenu({ x, y, families, pick, close }) {
+/** The add menu: every node, and a search that also finds what can be chosen in them. */
+export function AddMenu({ x, y, families, ready, pick, close }) {
   const [query, setQuery] = useState("")
   const root = useRef(null)
   const search = useRef(null)
   useEffect(() => { if (!isTouch()) search.current.focus() }, []) // with a finger, the keyboard would hide the menu
   const shown = families.filter(([, items]) => items.length)
-  const matches = query.trim() ? shown.flatMap(([family, items]) => items.map(item => ({ ...item, family })))
-    .filter(item => plain(`${item.label} ${FAMILIES[item.family].label}`).includes(plain(query.trim()))) : null
+  const wanted = plain(query.trim())
+  const matches = wanted ? [...shown.flatMap(([title, items]) => items.map(item => ({ ...item, group: title }))), ...ready]
+    .filter(item => plain(`${item.label} ${item.group ?? item.hint}`).includes(wanted)) : null
   const left = Math.max(8, Math.min(x, window.innerWidth - 552))
   const top = Math.max(8, Math.min(y, window.innerHeight - 440))
 
@@ -31,7 +32,8 @@ export function AddMenu({ x, y, families, pick, close }) {
     list[(list.indexOf(event.target) + step + list.length) % list.length]?.focus()
   }
   const Item = ({ item }) => (
-    <li role="none"><button role="menuitem" className="truncate block w-full text-left" data-entry="" onClick={() => pick(item)}>{item.label}</button></li>)
+    <li role="none"><button role="menuitem" className="flex items-center gap-2 w-full text-left" data-entry="" onClick={() => pick(item)}>
+      <span className="size-2.5 shrink-0 rounded-xs" style={{ background: FAMILIES[familyOf(item.type)].color }} /><span className="truncate flex-1">{item.label}</span>{item.hint && <small className="opacity-60">{item.hint}</small>}</button></li>)
 
   return <>
     <div className="fixed inset-0 z-40" onPointerDown={close} onContextMenu={event => { event.preventDefault(); close() }} />
@@ -43,8 +45,8 @@ export function AddMenu({ x, y, families, pick, close }) {
         {matches.map(item => <Item key={`${item.type}:${item.value}`} item={item} />)}
         {!matches.length && <li className="p-2 text-xs opacity-70">{t("No result")}</li>}
       </ul> : <div className="add-families">
-        {shown.map(([family, items]) => <section key={family} role="group" aria-label={FAMILIES[family].label} data-family={family}>
-          <h3>{FAMILIES[family].label}</h3>
+        {shown.map(([title, items]) => <section key={title} role="group" aria-label={title}>
+          <h3>{title}</h3>
           <ul role="none" className="menu menu-sm p-0 w-full">{items.map(item => <Item key={`${item.type}:${item.value}`} item={item} />)}</ul>
         </section>)}
       </div>}

@@ -14,7 +14,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Open <http://localhost:7474>. The example declares an agent called Echo that repeats what it gets: add a **Prompt**, an **Agent**, connect them, press ▶.
+Open <http://localhost:7474>. The example declares an agent called Echo that repeats what it gets: add a **Prompt**, an **Actionable** set to Echo, connect them, press ▶.
 
 ## Bring your own tools
 
@@ -75,13 +75,13 @@ The same event sent twice starts nothing the second time: it is known by its `id
 
 ### Grafana, Loki, Prometheus
 
-Each one adds its nodes when its address is set. **Alert** finds the rules that exist in Grafana, **Metric** the metrics that exist in Prometheus, **Logs** what writes in Loki.
+Each one adds its choices when its address is set: **Alert** in a Trigger finds the rules that exist in Grafana, **Metric** in a Source the metrics that exist in Prometheus, **Logs** what writes in Loki.
 
 For alerts to arrive, add a contact point of type *Webhook* in Grafana with the address `https://<tisserin>/api/alerts`, and *Bearer* / your token as authorization. Alertmanager can use the same address.
 
 ### Kafka
 
-Kafka is optional. With `KAFKA_BOOTSTRAP`, the **Kafka** node starts a workflow with every message of a topic you already have. Choose the topic, then the fields to read in its messages: `order_id` at `order.id` becomes `{{order_id}}` in the nodes that follow. The next node receives the whole message, or the field you name `text`.
+Kafka is optional. With `KAFKA_BOOTSTRAP`, a **Trigger** set to Kafka starts a workflow with every message of a topic you already have. Choose the topic, then the fields to read in its messages: `order_id` at `order.id` becomes `{{order_id}}` in the nodes that follow. The next node receives the whole message, or the field you name `text`.
 
 Tisserin reads a topic while an enabled workflow uses it, from the messages that arrive after it is enabled. What goes in the topic, and how much, is up to you: **each message is a run**. An **If** node sorts what is left. Whoever can open the editor can read the last message of any topic this address gives access to.
 
@@ -104,7 +104,7 @@ TISSERIN_CALENDAR_TEAM=https://cloud.example.com/remote.php/dav/calendars/bot/te
 TISSERIN_CALENDAR_HOLIDAYS=https://calendar.example.com/holidays.ics
 ```
 
-Any CalDAV calendar (Nextcloud, Radicale, Fastmail…), or any address that gives an iCalendar file. An **Event** node starts at each occurrence of an event, of a category, or of a whole calendar: at its start, some time before, or at its end. Move an event, and the run moves; delete an occurrence, and it is skipped. The next node gets a text with everything the event says, and `{{title}}`, `{{category}}`, `{{place}}`, `{{start}}`, `{{end}}`, `{{calendar}}`, `{{guests}}`, `{{url}}` and `{{description}}` are known.
+Any CalDAV calendar (Nextcloud, Radicale, Fastmail…), or any address that gives an iCalendar file. A **Trigger** set to a calendar event starts at each occurrence of an event, of a category, or of a whole calendar: at its start, some time before, or at its end. Move an event, and the run moves; delete an occurrence, and it is skipped. The next node gets a text with everything the event says, and `{{title}}`, `{{category}}`, `{{place}}`, `{{start}}`, `{{end}}`, `{{calendar}}`, `{{guests}}`, `{{url}}` and `{{description}}` are known.
 
 Calendars are only read, every minute. When one does not answer, the events already known still start. To write in a calendar, declare an action.
 
@@ -136,12 +136,10 @@ A node does one thing. Richer behaviour comes from connecting several.
 
 | Family | Nodes |
 | --- | --- |
-| Apps | the signals you declared |
-| Time | **Cron**, **Date**, **Event** |
-| Actionable | **Agent**, and the actions you declared |
-| Sources | **Alert**, **Kafka**, **Logs**, **Metric**, **Silence**, **Annotate** |
-| Data | **Prompt**, **JSON**, **HTTP** (reads an address) |
-| Transform | **Union** (several texts into one), **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…), **Math**, **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable), **Preview** (shows what went through in the last run, and lets it go on) |
+| Connect | **Trigger** (when: a schedule, a date, a calendar event, a signal you declared, an alert, a Kafka message), **Source** (read: a metric, logs), **Actionable** (do: an agent, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
+| Write | **Prompt**, **JSON** |
+| Flow | **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…), **Union** (several texts into one), **Preview** (shows what went through in the last run, and lets it go on) |
+| Values | **Math**, **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable) |
 | Text | **Split** (one piece, or all as a JSON list), **Strip** (what surrounds a text), **Replace**, **Contains** (`true` or `false`), **Length** (characters, words or lines), **Count** (how many times a text appears). `\n` and `\t` can be typed for a line break and a tab |
 
 Three kinds of cable: *data trigger* starts a node and brings it data, *trigger* only starts it, *data* only brings data. A node starts once for each cable that reaches it; use a **Union** to wait for several.
@@ -160,7 +158,6 @@ A node can be turned off (⏻, or `M`): it does nothing, and lets through what i
 - Before opening it to a network, set one of them, and put it behind HTTPS.
 - Give applications another token with `TISSERIN_WEBHOOK_TOKEN`. It goes in `Authorization: Bearer …`, or in `?token=…` for those that only take an address.
 - What a signal brings (the text of an issue, for example) is written by strangers. An agent that reads it can be tricked: give it only the rights it needs.
-- The **HTTP** node reads any address the server can reach, your private network included.
 
 ## Without Docker
 

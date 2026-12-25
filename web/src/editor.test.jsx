@@ -36,7 +36,7 @@ Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.e
   actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours"] },
     { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] }] })
 const { App } = await import("./app.jsx")
-const { cableKind, canConnect, fromFlow, link: cableOf, signature, through, toFlow } = await import("./graph.js")
+const { become, cableKind, canConnect, fromFlow, link: cableOf, signature, through, toFlow } = await import("./graph.js")
 
 const { nameFor, pathsOf } = await import("./kafka.jsx")
 const { pretty } = await import("./preview.jsx")
@@ -101,8 +101,9 @@ const rightClick = async (x = 300, y = 200) => {
 }
 async function addNode(family, label) {
   await rightClick()
-  await click(all(`[data-family=${family}] button`).find(b => b.textContent === label))
+  await click(all(`.add-menu [aria-label="${family}"] button`).find(b => b.querySelector(".truncate").textContent === label))
 }
+const addRole = async (role, kind) => { await addNode("Connect", role); await pick(kind) }
 const press = async (key, options = {}) => {
   await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options })))
   await settle()
@@ -125,13 +126,13 @@ beforeEach(async () => {
 })
 
 test("what can be linked, and the kinds of cable", () => {
-  const nodes = ["signal", "alert", "cron", "prompt", "json", "http", "logs", "agent", "action", "union", "if"].map(t => ({ id: t, type: t })).concat({ id: "b", type: "agent" })
+  const nodes = ["signal", "alert", "cron", "prompt", "json", "logs", "agent", "action", "union", "if"].map(t => ({ id: t, type: t })).concat({ id: "b", type: "agent" })
   const cable = text => {
     const [from, to] = text.split(">"), [source, sourceHandle = null] = from.split(":"), [target, targetHandle = null] = to.split("@")
     return { id: `${source}:${sourceHandle ?? ""}>${target}@${targetHandle ?? ""}`, source, sourceHandle, target, targetHandle }
   }
   const ok = (text, ...edges) => canConnect(cable(text), nodes, edges.map(cable))
-  for (const text of ["cron>prompt", "cron>agent", "agent>prompt", "agent>b", "signal>agent", "alert:firing>union@trigger", "agent>if", "if:true>b", "if:false>b", "prompt>union@aggregate", "http>action", "action>agent", "alert:firing>logs", "logs>union@aggregate"])
+  for (const text of ["cron>prompt", "cron>agent", "agent>prompt", "agent>b", "signal>agent", "alert:firing>union@trigger", "agent>if", "if:true>b", "if:false>b", "prompt>union@aggregate", "action>agent", "alert:firing>logs", "logs>union@aggregate"])
     assert.ok(ok(text), text)
   for (const text of ["if>b", "signal:s>agent", "alert:x>agent", "cron:s>agent", "alert>agent", "agent>alert", "agent>cron", "prompt>union", "prompt>agent@trigger", "agent>agent"])
     assert.ok(!ok(text), text)
@@ -168,7 +169,7 @@ test("open, edit, save", async () => {
   assert.equal(body.version, 3)
   assert.equal(body.graph.nodes[1].value, "Good evening")
   assert.ok(button("Save").disabled)
-  await addNode("transform", "Union")
+  await addNode("Flow", "Union")
   await act(async () => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "s", ctrlKey: true, cancelable: true })))
   await settle()
   assert.equal(saves().length, 2)
@@ -238,7 +239,7 @@ test("a conflict or an ended session loses nothing", async () => {
 test("create, run, follow, delete", async () => {
   await mount()
   await click(button("New workflow"))
-  await addNode("data", "Prompt")
+  await addNode("Write", "Prompt")
   await type(document.querySelector("textarea"), "Go")
   const id = document.querySelector("[data-node]").dataset.node
   server.runs = [{ id: "r", source: id, status: "running", created_at: "2026-12-24T10:00:00Z", steps: [
@@ -270,12 +271,10 @@ const titles = () => all(".node-header .truncate").map(t => t.textContent)
 test("app: choose a signal, filter it with a node, replay it", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("app", "News")
-  assert.deepEqual([titles(), results()], [["News"], ["Briefing"]])
-  await pick("Briefing")
-  assert.deepEqual(titles(), ["News: Briefing"])
+  await addRole("Trigger", "Briefing")
+  assert.deepEqual(titles(), ["Trigger: News, Briefing"])
   assert.ok(!document.querySelector("[role=option]"))
-  await addNode("transform", "If")
+  await addNode("Flow", "If")
   await choose(document.querySelector("[aria-label=Field]"), "reader")
   await type(document.querySelector("[aria-label=Value]"), "export")
   await click(button("Save"))
@@ -286,11 +285,34 @@ test("app: choose a signal, filter it with a node, replay it", async () => {
   assert.deepEqual(calls.findLast(([method]) => method === "POST")[2], { node: nodes[0].id, output: "" })
 })
 
+test("what a node is can change: its cables follow when they fit", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("Connect", "Actionable")
+  assert.deepEqual([titles(), all(".search-group").map(g => g.textContent)], [["Actionable"], ["Agents", "News", "Grafana"]])
+  await click(button("Save"))
+  assert.equal(saves()[0].graph.nodes[0].type, "actionable", "a draft can be saved")
+  await pick("Review")
+  await click(button("Choose"))
+  await pick("Recent items")
+  await type(document.querySelector("[aria-label=days]"), "3")
+  await click(button("Choose"))
+  await pick("Recent items")
+  await click(button("Save"))
+  assert.deepEqual(saves()[1].graph.nodes.map(n => [n.type, n.value, n.params]), [["action", "news.recent-items", { days: "3" }]], "chosen again: nothing is lost")
+
+  const nodes = ["alert", "prompt", "agent"].map(type => ({ id: type, type, data: { value: "", params: {} } }))
+  const cables = [cableOf({ source: "alert", sourceHandle: "firing", target: "agent" }), cableOf({ source: "alert", sourceHandle: "resolved", target: "agent" }), cableOf({ source: "prompt", target: "agent" })]
+  const ids = (...change) => become(...change, nodes, cables).edges.map(e => e.id)
+  assert.deepEqual(ids("alert", "cron", "0 9 * * *"), ["alert:>agent@", "prompt:>agent@"])
+  assert.deepEqual(ids("alert", "event", ""), ["alert:start>agent@", "prompt:>agent@"])
+  assert.equal(ids("agent", "action", "news.recent-items").length, 3)
+})
+
 test("the address of a signal is copied", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("app", "News")
-  await pick("Briefing")
+  await addRole("Trigger", "Briefing")
   let copied
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async text => { copied = text } } } })
   await click(button("Address"))
@@ -326,15 +348,14 @@ test("menu: families, search with the keyboard, closing", async () => {
   await mount()
   await click(button("Other"))
   await press("A", { shiftKey: true })
-  assert.deepEqual(all("[data-family]").map(b => b.dataset.family), ["app", "time", "actionable", "sources", "data", "transform", "text"])
-  assert.deepEqual(all("[data-family=actionable] button").map(b => b.textContent), ["Agent", "News"])
+  assert.deepEqual(all(".add-menu section").map(b => b.getAttribute("aria-label")), ["Connect", "Write", "Flow", "Values", "Text"])
+  assert.deepEqual(all(".add-menu [aria-label=Connect] .truncate").map(b => b.textContent), ["Trigger", "Source", "Actionable"])
   const search = document.querySelector("[aria-label='Search for a node']")
-  await type(search, "agént")
+  await type(search, "agénts")
   await act(async () => search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
   await settle()
   assert.ok(!document.querySelector("[role=menu]"))
-  await pick("Review")
-  assert.deepEqual(titles(), ["Agent: Review <b>"])
+  assert.deepEqual(titles(), ["Actionable: Review <b>"], "already chosen")
   await rightClick()
   await act(async () => document.querySelector("[aria-label='Search for a node']").dispatchEvent(
     new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })))
@@ -344,9 +365,7 @@ test("menu: families, search with the keyboard, closing", async () => {
 test("action: the app is chosen in the menu, the action in the node", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("actionable", "News")
-  assert.deepEqual(results(), ["Recent items"])
-  await pick("Recent items")
+  await addRole("Actionable", "Recent items")
   await type(document.querySelector("[aria-label=days]"), "3")
   await click(button("Save"))
   const [node] = saves()[0].graph.nodes
@@ -356,7 +375,7 @@ test("action: the app is chosen in the menu, the action in the node", async () =
 test("union: waiting is a box, checked at first; collapsing keeps the sockets", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("transform", "Union")
+  await addNode("Flow", "Union")
   const box = document.querySelector(".planner-node [type=checkbox]")
   assert.ok(box.checked)
   await click(box)
@@ -378,7 +397,7 @@ const link = async (from, to) => {
 test("to json: pairs typed, or brought by a cable", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("transform", "To JSON")
+  await addNode("Values", "To JSON")
   assert.deepEqual(titles(), ["To JSON"])
   await click(button("Add a key"))
   await click(button("Add a key"))
@@ -386,11 +405,11 @@ test("to json: pairs typed, or brought by a cable", async () => {
   await type(fields("Key")[0], "client")
   await type(fields("Key")[2], "status")
   await type(fields("Value")[2], "new")
-  await addNode("data", "Prompt")
+  await addNode("Write", "Prompt")
   const socket = name => document.querySelector(`[data-handleid=${name}]`)
   await link(all(".react-flow__handle.source").at(-1), socket("value2"))
   assert.equal(fields("Value").length, 2, "brought by the cable")
-  await addNode("data", "JSON")
+  await addNode("Write", "JSON")
   await link(all(".react-flow__handle.source").at(-1), socket("value2")) // taken
   await link(all(".react-flow__handle.source").at(-1), socket("key1"))
   await click(button("Save"))
@@ -406,12 +425,12 @@ test("to json: pairs typed, or brought by a cable", async () => {
 test("key value: the value is only asked to set", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("transform", "Key Value")
+  await addNode("Values", "Key Value")
   assert.deepEqual(titles(), ["Key Value: Get"])
   assert.ok(!document.querySelector("[data-node] input[aria-label=Value]"))
   await choose(document.querySelector("[aria-label=Operation]"), "set")
   await type(document.querySelector("[data-node] input[aria-label=Key]"), "client.name")
-  await addNode("data", "Prompt")
+  await addNode("Write", "Prompt")
   await link(all(".react-flow__handle.source").at(-1), document.querySelector("[data-handleid=value]"))
   await click(button("Save"))
   const { nodes: [node], edges } = saves()[0].graph
@@ -424,16 +443,16 @@ test("key value: the value is only asked to set", async () => {
 test("if and math: two sides, a value typed or brought", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("transform", "Math")
+  await addNode("Values", "Math")
   assert.deepEqual(titles(), ["Math: Add"])
   await choose(document.querySelector("[aria-label=Operation]"), "round")
   await type(document.querySelector("[aria-label=Decimals]"), "2")
-  await addNode("transform", "If")
+  await addNode("Flow", "If")
   assert.deepEqual(titles(), ["Math: Round", "If"])
   assert.ok(!document.querySelector("[aria-label=Field]"), "nothing starts it yet")
   assert.deepEqual(all("[data-node]").at(-1).querySelectorAll(".source").length, 2)
   await choose(document.querySelector("[aria-label=Condition]"), "less")
-  await addNode("data", "Prompt")
+  await addNode("Write", "Prompt")
   await link(all(".react-flow__handle.source").at(-1), all("[data-handleid=value]").at(-1))
   await click(button("Save"))
   const { nodes, edges } = saves()[0].graph
@@ -449,7 +468,7 @@ test("preview: what went through in the last run", async () => {
   assert.deepEqual(["1.10", "a: b", '"x"', "{no"].map(pretty), ["1.10", "a: b", '"x"', "{no"])
   await mount()
   await click(button("Other"))
-  await addNode("transform", "Preview")
+  await addNode("Flow", "Preview")
   assert.match(document.querySelector("[data-node]").textContent, /Not run yet/)
   const id = document.querySelector("[data-node]").dataset.node
   const run = steps => [{ id: "r", source: "x", status: "done", created_at: "2026-12-24T10:00:00Z", steps }]
@@ -469,12 +488,12 @@ test("preview: what went through in the last run", async () => {
 test("text: a separator typed or brought, a number only when it is asked", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("text", "Split")
+  await addNode("Text", "Split")
   assert.deepEqual([titles(), !!document.querySelector("[aria-label=Number]")], [["Split"], false])
   await type(document.querySelector("[aria-label=Separator]"), ";")
   await choose(document.querySelector("[aria-label=Keep]"), "number")
   await type(document.querySelector("[aria-label=Number]"), "2")
-  await addNode("text", "Count")
+  await addNode("Text", "Count")
   await type(document.querySelector("[aria-label=Find]"), " ")
   await click(document.querySelector("[type=checkbox].checkbox"))
   await click(button("Save"))
@@ -510,7 +529,7 @@ test("a node put on a cable goes between its two ends", async () => {
   prototype.getTotalLength = () => 10
   prototype.getPointAtLength = () => ({ x: 720, y: 110 })
   await rightClick()
-  await click(all("[data-family=text] button").find(b => b.textContent === "Strip"))
+  await click(all(".add-menu [aria-label=Text] button").find(b => b.textContent === "Strip"))
   const strip = all("[data-node]").at(-1), id = strip.dataset.node
   const send = (target, name, x, y) => act(async () => target.dispatchEvent(new window.MouseEvent(name, { bubbles: true, cancelable: true, view: window, button: 0, clientX: x, clientY: y })))
   const { x, y } = fromTransform(strip.closest(".react-flow__node"))
@@ -527,7 +546,7 @@ const fromTransform = element => { const [, x, y] = element.style.transform.matc
 test("duplicate the selection", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("data", "JSON")
+  await addNode("Write", "JSON")
   await press("D", { shiftKey: true })
   assert.equal(all("[data-node]").length, 2)
 })
@@ -544,7 +563,7 @@ test("cron: usual rhythms need no expression, others stay as they are", async ()
 
   await mount()
   await click(button("Other"))
-  await addNode("time", "Cron")
+  await addRole("Trigger", "Every day")
   const value = async () => { await click(button("Save")); return saves().at(-1).graph.nodes[0].value }
   assert.equal(await value(), "0 9 * * *")
   await choose(document.querySelector("[aria-label=Rhythm]"), "week")
@@ -560,7 +579,7 @@ test("cron: usual rhythms need no expression, others stay as they are", async ()
 test("date: day, time and shortcuts", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("time", "Date")
+  await addRole("Trigger", "On a date")
   await type(document.querySelector("[aria-label=Day]"), "2027-03-04")
   await choose(document.querySelector("[aria-label=Hour]"), "18")
   await click(button("Save"))
@@ -582,7 +601,7 @@ test("a text opens in a window, and stays the same on both sides", async () => {
 test("alert: the node becomes the one that is found", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("sources", "Alert")
+  await addRole("Trigger", "Alert")
   assert.deepEqual(all(".react-flow__handle.source").map(h => h.dataset.handleid), ["firing", "resolved"])
   const search = () => document.querySelector("[aria-label='Search for an alert']")
   assert.deepEqual(results(), ["Rule ram2", "Rule cpu", "Rule échec", "All: machines2", "All: jobs"], "firing first")
@@ -590,15 +609,15 @@ test("alert: the node becomes the one that is found", async () => {
   assert.deepEqual(results(), ["Rule échec"])
   await act(async () => search().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
   assert.ok(!search() && document.querySelector("[data-node]").textContent.includes("OK"))
-  assert.deepEqual(titles(), ["Alert: Rule échec"])
+  assert.deepEqual(titles(), ["Trigger: Alert, Rule échec"])
   await click(button("Change"))
   await pick("All: machines")
   assert.ok(document.querySelector("[data-node]").textContent.includes("2 firing"))
-  await addNode("transform", "Collect")
+  await addNode("Flow", "Collect")
   await choose(document.querySelector("[aria-label='Wait for']"), "360")
   assert.equal(document.querySelector("[aria-label=Format]").value, "text")
-  await addNode("sources", "Silence")
-  assert.deepEqual(titles().at(-1), "Silence")
+  await addRole("Actionable", "Silence")
+  assert.deepEqual(titles().at(-1), "Actionable: Silence")
   await type(document.querySelector("[aria-label=hours]"), "48")
   await click(button("Run"))
   assert.deepEqual(saves()[0].graph.nodes.map(n => [n.type, n.value, n.params]),
@@ -611,14 +630,14 @@ test("event: one, a category or a whole calendar, some time before", async () =>
   server.events.events = [{ value: "team/u/1", title: "Report", calendar: "team", categories: ["Sales"], at }, { value: "team/2", title: "Old one", calendar: "team", categories: [], at: "2020-01-01T09:00:00Z" }]
   await mount()
   await click(button("Other"))
-  await addNode("time", "Event")
+  await addRole("Trigger", "Calendar event")
   assert.deepEqual(all(".react-flow__handle.source").map(h => h.dataset.handleid), ["start", "end"])
   assert.deepEqual(all("[role=option] > :first-child").map(o => o.textContent), ["Report", "Old one", "All: Sales", "All: Our team"])
   await click(all("[role=option]")[0])
-  assert.deepEqual(titles(), ["Event: Report"])
+  assert.deepEqual(titles(), ["Trigger: Event, Report"])
   assert.match(document.querySelector("[data-node]").textContent, /Next: /)
   await choose(document.querySelector("[aria-label=When]"), "60")
-  await addNode("transform", "If")
+  await addNode("Flow", "If")
   assert.ok(all("[aria-label=Field] option").some(o => o.value === "category"))
   await click(button("Run"))
   const [node] = saves()[0].graph.nodes
@@ -644,9 +663,9 @@ test("a node is turned off by its button, or with M", async () => {
 test("logs: a source, a text, a period", async () => {
   await mount()
   await click(button("Other"))
-  await addNode("sources", "Logs")
+  await addRole("Source", "Logs")
   await pick("web")
-  assert.deepEqual(titles(), ["Logs: web"])
+  assert.deepEqual(titles(), ["Source: Logs, web"])
   await type(document.querySelector("[aria-label='Text to find']"), 'says "no"')
   await choose(document.querySelector("[aria-label=Period]"), "360")
   await click(button("Test"))
@@ -663,14 +682,14 @@ test("metric: search among those that exist, filter, choose a period", async () 
   for (const query of ["", "up == 0", "sum(up)", "a_total[1h]", 'up{a="b",c="d"}']) assert.equal(parseMetric(query), null, query)
   await mount()
   await click(button("Other"))
-  await addNode("sources", "Alert")
+  await addRole("Trigger", "Alert")
   await pick("Rule ram")
-  await addNode("sources", "Metric")
+  await addRole("Source", "Metric")
   const search = () => document.querySelector("[aria-label='Search for a metric']")
   await type(search(), "ended") // the description counts too
   assert.deepEqual(results(), ["Tasks finished"])
   await pick("Tasks finished")
-  assert.deepEqual(titles(), ["Alert: Rule ram", "Metric: Tasks finished"])
+  assert.deepEqual(titles(), ["Trigger: Alert, Rule ram", "Source: Metric, Tasks finished"])
   await choose(document.querySelector("[aria-label=Period]"), "24h")
   const value = async () => { await click(button("Save")); return saves().at(-1).graph.nodes[1].value }
   assert.equal(await value(), "sum without (instance) (increase(tasks_finished_total[24h]))")
@@ -687,10 +706,10 @@ test("kafka: a topic, the fields of its last message, then a filter", async () =
   assert.deepEqual([nameFor("order.id", []), nameFor("id", []), nameFor("a.b", ["b", "a_b"]), nameFor("text", [])], ["order_id", "message_id", "a_b_2", "message_text"])
   await mount()
   await click(button("Other"))
-  await addNode("sources", "Kafka")
+  await addRole("Trigger", "Message of a topic")
   await type(document.querySelector("[aria-label='Search for a topic']"), "orders")
   await pick("orders.events")
-  assert.deepEqual(titles(), ["Kafka: orders.events"])
+  assert.deepEqual(titles(), ["Trigger: Kafka, orders.events"])
   await click(button("Add a field"))
   assert.deepEqual(results(), ["order.id42", "order.lines.namepen", "id7"])
   await pick("order.id")
@@ -703,7 +722,7 @@ test("kafka: a topic, the fields of its last message, then a filter", async () =
   await type(names()[0], "num ber")
   await click(button("Last message"))
   assert.match(document.querySelector("[aria-label='Last message']").textContent, /"id": 42/)
-  await addNode("transform", "If")
+  await addNode("Flow", "If")
   assert.deepEqual(all("[aria-label=Field] option").map(o => o.value), ["", "num_ber", "name"])
   await click(button("Run"))
   const [node] = saves()[0].graph.nodes
@@ -722,7 +741,7 @@ test("Grafana down: the editor still works and keeps the choices", async () => {
   await mount()
   await click(button("Other"))
   assert.ok(document.querySelector("[data-node=g]").textContent.includes("Grafana does not answer."))
-  assert.deepEqual(titles(), ["Alert: ram", "Logs"])
+  assert.deepEqual(titles(), ["Trigger: Alert, ram", "Source: Logs"])
   assert.equal(document.querySelector("[aria-label='LogQL query']").value, '{a="b"} | json')
   assert.ok(button("Save").disabled)
 })
@@ -745,9 +764,10 @@ test("with a finger: a node is set in a sheet, and only moves when selected", as
 })
 
 test("nodes that cannot work here are not offered", async () => {
-  const { catalog } = await import("./graph.js")
+  const { catalog, kindsOf } = await import("./graph.js")
   Object.assign(settings, { alerts: false, logs: false, metrics: false, kafka: false })
-  const families = Object.fromEntries(catalog({ signals: [], actions: [] }))
-  assert.deepEqual([families.sources, families.app, families.actionable.map(i => i.type)], [[], [], ["agent"]])
+  const tools = { agents: [], signals: [], actions: [] }
+  assert.deepEqual(catalog(tools)[0][1].map(i => i.type), ["trigger"])
+  assert.deepEqual(kindsOf("trigger", tools).map(k => k.type), settings.calendars.length ? ["cron", "date", "event"] : ["cron", "date"])
   Object.assign(settings, { alerts: true, logs: true, metrics: true, kafka: true })
 })

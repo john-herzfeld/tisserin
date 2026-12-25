@@ -6,7 +6,6 @@ import re
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
 from typing import Literal
-from urllib.parse import urlsplit
 
 from cronsim import CronSim, CronSimError
 from pydantic import BaseModel, Field, model_validator
@@ -18,8 +17,9 @@ from .web import MAX_BYTES
 
 TIMES, ACTIONABLE = ("cron", "date"), ("agent", "action")
 ENDS = (*ACTIONABLE, "preview")  # what a workflow may lead to
-READ = ("http", "logs", "metric")  # read elsewhere, when the run needs it
+READ = ("logs", "metric")  # read elsewhere, when the run needs it
 DATA = ("prompt", "json", *READ)
+DRAFTS = ("trigger", "source", "actionable")  # just added in the editor: become another type once chosen
 CONDITIONS = ("is", "is-not", "contains", "contains-not", "greater", "less", "empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")
 ALONE = ("empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")  # these compare with nothing
 ITEMS, MAX_ITEMS = "items", 100
@@ -33,7 +33,7 @@ GATHER = ("union", "collect", "if", "math", "keyvalue", "tojson", *TEXT)  # thes
 OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END)}  # the others have a single one, without a name
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
 # A cable starts the node it reaches, except on "aggregate", "key", "value", "find"…, which only bring data.
-INPUTS = {**{kind: () for kind in (*TIMES, "event", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview")}, "union": ("trigger", "aggregate")}
+INPUTS = {**{kind: () for kind in (*TIMES, "event", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable")}, "trigger": (), "union": ("trigger", "aggregate")}
 ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with")
 SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with")  # sockets that take one cable
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
@@ -43,11 +43,11 @@ MAX_STEPS = 1000
 class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
-    type: Literal["signal", "alert", "kafka", "cron", "date", "event", "agent", "action", "prompt", "json", "http", "logs", "metric", "union", "foreach", "collect", "if", "math", "keyvalue", "tojson", "preview",
-                  "split", "strip", "replace", "contains", "length", "count"]
+    type: Literal["signal", "alert", "kafka", "cron", "date", "event", "agent", "action", "prompt", "json", "logs", "metric", "union", "foreach", "collect", "if", "math", "keyvalue", "tojson", "preview",
+                  "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable"]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
-    # prompt, json: the text; http: the address; logs: LogQL; metric: PromQL; foreach: how many items at most; collect: "items", or minutes; if: one of CONDITIONS; math: one of MATH;
+    # prompt, json: the text; logs: LogQL; metric: PromQL; foreach: how many items at most; collect: "items", or minutes; if: one of CONDITIONS; math: one of MATH;
     # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2"; split, strip…: see TEXT, "case" being case sensitive.
     value: str = Field("", max_length=100_000)
     # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes"; event: "before", in minutes; kafka: {field: path in the message};
@@ -233,8 +233,8 @@ class Graph(BaseModel):
         return found
 
 
-ORDER = {"prompt": 0, "union": 1, "json": 2, "http": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
-TITLES = {"json": "JSON", "foreach": "Item", "tojson": "JSON", "keyvalue": "Data", "math": "Result", "http": "Answer of {name}", "signal": "Signal {name}", "alert": "Grafana alert", "kafka": "Message of {name}", "event": "Event", "logs": "Logs {name}",
+ORDER = {"prompt": 0, "union": 1, "json": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
+TITLES = {"json": "JSON", "foreach": "Item", "tojson": "JSON", "keyvalue": "Data", "math": "Result", "signal": "Signal {name}", "alert": "Grafana alert", "kafka": "Message of {name}", "event": "Event", "logs": "Logs {name}",
           "metric": "Metric {name}", "action": "Result of {name}", "agent": "Output of {name}", "cron": "Date and time", "date": "Date and time",
           "split": "Text", "strip": "Text", "replace": "Text", "contains": "Result", "length": "Number", "count": "Number"}
 
@@ -464,6 +464,8 @@ def structure_errors(graph: Graph) -> list[str]:
 def value_error(node: Node) -> str | None:
     """What is wrong with the value of a node, times aside."""
     value = node.value.strip()
+    if node.type in DRAFTS:
+        return {"trigger": t("Choose what starts it."), "source": t("Choose what to read."), "actionable": t("Choose what to do.")}[node.type]
     if node.type == "signal" and node.value not in config.SIGNALS:
         return t("Choose a signal.")
     if node.type == "alert" and not value.removeprefix(FOLDER):
@@ -528,14 +530,6 @@ def value_error(node: Node) -> str | None:
             json.loads(value)
         except ValueError:
             return t("Invalid JSON.")
-    if node.type == "http":
-        try:
-            url = urlsplit(value)
-            valid = url.scheme in ("http", "https") and url.hostname and not re.search(r"\s", value)
-        except ValueError:
-            valid = False
-        if not valid:
-            return t("Invalid address.")
     return None
 
 
@@ -552,6 +546,9 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
     for _ in graph.nodes:  # a "collect" starts nothing when nothing reaches it
         reached = reached.union(*(path for (node, _), path in zip(sources, paths) if node.type == "collect" and node.id in reached))
     for node in graph.nodes:
+        if node.type in DRAFTS and not node.off:
+            add(node, value_error(node))
+            continue
         inputs, outgoing = graph.inputs(node.id), [e for e in graph.edges if e.source == node.id]
         if node.off:
             pass

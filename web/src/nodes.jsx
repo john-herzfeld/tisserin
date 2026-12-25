@@ -3,10 +3,10 @@ import { createContext, useContext, useEffect } from "react"
 import { CronField, DateField, LongText, TextInput } from "./fields.jsx"
 import { ActionSettings, AddPair, CollectField, CONDITIONS, DELAYS, EachField, fieldName, formatOf, IfField, LeadField, OperationField, OPERATIONS, RemovePair, SocketField, SocketFields, TextField } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
-import { appName, appOf, choicesFor, FAMILIES, familyOf, firstOutput, inputsOf, isData, pairsOf, outputsOf, TYPES } from "./graph.js"
+import { appName, appOf, choicesFor, FAMILIES, familyOf, firstOutput, GRAFANA, inputsOf, isData, isRole, pairsOf, outputsOf, TYPES } from "./graph.js"
 import { Icon } from "./icons.jsx"
 import { KafkaField } from "./kafka.jsx"
-import { Picker } from "./pick.jsx"
+import { KindField, Picker } from "./pick.jsx"
 import { PreviewField } from "./preview.jsx"
 import { parseCron } from "./schedule.js"
 import { t } from "./settings.js"
@@ -31,6 +31,11 @@ function Socket({ type, name, kind, label, style, children }) {
 }
 
 function Field({ id, type, data }) {
+  const role = familyOf(type)
+  return <>{isRole(role) && <KindField id={id} type={type} value={data.value} role={role} />}{type !== role && <Settings id={id} type={type} data={data} />}</>
+}
+
+function Settings({ id, type, data }) {
   const { setValue, setData } = useContext(Editor)
   const { value } = data
   const typed = { value, onChange: text => setValue(id, text), "aria-label": TYPES[type].label }
@@ -39,7 +44,6 @@ function Field({ id, type, data }) {
     case "date": return <DateField {...typed} />
     case "prompt": return <LongText {...typed} title="Prompt" />
     case "json": return <LongText {...typed} title="JSON" className="font-mono" spellCheck="false" />
-    case "http": return <TextInput {...typed} type="url" className="input input-sm w-full nodrag" placeholder="https://…" />
     case "kafka": return <KafkaField id={id} data={data} />
     case "logs": return <LogsField id={id} data={data} />
     case "metric": return <MetricField id={id} value={value} />
@@ -61,19 +65,28 @@ function Field({ id, type, data }) {
       {t("Wait")}
     </label>
     case "event": return <><Picker id={id} type={type} value={value} />{value && <LeadField id={id} params={data.params} />}</>
-    case "action": return <><Picker id={id} type={type} value={value} /><ActionSettings id={id} name={value} params={data.params} /></>
-    default: return <Picker id={id} type={type} value={value} />
+    case "alert": return <Picker id={id} type={type} value={value} />
+    case "action": return <ActionSettings id={id} name={value} params={data.params} />
+    default: return null
   }
 }
 
+const RHYTHMS = { days: t("Every day"), week: t("Every week"), month: t("Every month"), hours: t("Every hour") }
+function rhythm(value) {
+  const { mode, step = 1 } = parseCron(value)
+  return mode === "custom" ? "Cron" : mode === "minutes" ? t("Every {time}", { time: `${step} min` }) : step === 1 ? RHYTHMS[mode]
+    : t("Every {time}", { time: mode === "hours" ? `${step} h` : t("{n} d", { n: step }) })
+}
 /** The name a node has in the add menu, then what was chosen in it. */
-function nameOf(type, value, editor) {
-  const isApp = ["signal", "action"].includes(type) && value !== ""
-  const node = isApp ? appName(appOf(value)) : TYPES[type].label
-  const chosen = type === "logs" ? logsName(value) : type === "metric" ? metricName(value) : type in OPERATIONS ? OPERATIONS[type].find(([key]) => key === value)?.[1] : type === "kafka" || isApp && !value.includes(".") ? value
-    : choicesFor(type, value, editor).find(c => c.value === value)?.title ?? (isApp || ["alert", "agent"].includes(type) ? value : "")
-  if (familyOf(type, value) === "sources" && type === "action") return chosen // Silence, Annotate: they are in the menu as they are
-  return !chosen || isApp && !value.includes(".") ? node : t("{node}: {name}", { node, name: chosen })
+function nameOf(type, value, { agents, signals, actions, monitoring }) {
+  const app = (list, item = list.find(i => i.name === value)) => item ? appOf(value) === GRAFANA ? item.label : `${appName(appOf(value))}, ${item.label}` : value
+  const listed = () => choicesFor(type, monitoring).find(c => c.value === value)?.title ?? value
+  const chosen = { cron: () => rhythm(value), date: () => t("On a date"), signal: () => app(signals), action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
+    alert: () => [t("Alert"), listed()], event: () => [t("Event"), listed()], kafka: () => ["Kafka", value], logs: () => ["Logs", logsName(value)], metric: () => [t("Metric"), metricName(value)],
+    math: () => OPERATIONS.math.find(([key]) => key === value)?.[1], keyvalue: () => OPERATIONS.keyvalue.find(([key]) => key === value)?.[1] }[type]?.()
+  const node = FAMILIES[isRole(familyOf(type)) ? familyOf(type) : ""]?.label ?? TYPES[type].label
+  const name = Array.isArray(chosen) ? chosen.filter(Boolean).join(", ") : chosen
+  return name ? t("{node}: {name}", { node, name }) : node
 }
 
 const two = number => String(number).padStart(2, "0")
@@ -84,7 +97,7 @@ function summary(type, { value, params }, editor) {
     return mode === "custom" ? value : mode === "minutes" ? `${step} min` : mode === "hours" ? `${step} h`
       : `${{ days: step === 1 ? t("Every day") : t("{n} d", { n: step }), week: t("Week"), month: t("Month") }[mode]}, ${two(hour)}:${two(minute)}`
   }
-  if (type === "event") return choicesFor(type, value, editor).find(c => c.value === value)?.note ?? ""
+  if (type === "event") return choicesFor(type, editor.monitoring).find(c => c.value === value)?.note ?? ""
   if (type === "date") return value.replace("T", " ")
   if (type === "foreach") return t("{n} items at most", { n: value })
   if (type === "collect") return DELAYS.find(([key]) => key === value)?.[1] ?? `${value} min`
@@ -95,13 +108,13 @@ function summary(type, { value, params }, editor) {
   if (type === "tojson") return pairsOf(value).map(n => params["key" + n]).filter(Boolean).join(", ")
   if (TYPES[type].family === "text") return [params.separator ?? params.characters ?? params.find, params.with ?? (value === "number" ? params.number : "")].filter(Boolean).join(" → ")
   if (type === "metric") return metricSummary(value)
-  return ["prompt", "json", "http"].includes(type) ? value : ""
+  return ["prompt", "json"].includes(type) ? value : ""
 }
 
 function launchable(id, type, { value, off }, editor) {
   if (off) return false
   return ["cron", "date"].includes(type) || type === "kafka" && value !== "" || isData(type) && !editor.inputs.has(id)
-    || ["signal", "alert", "event"].includes(type) && choicesFor(type, value, editor).some(c => c.value === value)
+    || type === "signal" && editor.signals.some(s => s.name === value) || ["alert", "event"].includes(type) && choicesFor(type, editor.monitoring).some(c => c.value === value)
 }
 
 const Tool = ({ icon, label, ...rest }) => <button className="btn btn-ghost btn-square btn-sm" aria-label={label} title={label} {...rest}><Icon name={icon} /></button>
@@ -111,7 +124,7 @@ export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
   const editor = useContext(Editor)
   const step = editor.steps[id]
   return (
-    <Sheet title={nameOf(type, data.value, editor)} color={FAMILIES[familyOf(type, data.value)].color} close={close} tools={<>
+    <Sheet title={nameOf(type, data.value, editor)} color={FAMILIES[familyOf(type)].color} close={close} tools={<>
       {launchable(id, type, data, editor) && <Tool icon="run" label={t("Run")} disabled={editor.busy} onClick={() => editor.launch(id, firstOutput(type))} />}
       {step?.url && <a className="btn btn-ghost btn-square btn-sm" href={step.url} target="_blank" rel="noreferrer" aria-label={t("Open")}><Icon name="open" /></a>}
       <Tool icon="power" label={data.off ? t("Turn on") : t("Turn off")} onClick={() => editor.setData(id, { off: !data.off })} />
@@ -134,7 +147,7 @@ function Card({ id, type, data, selected }) {
   const hasInput = inputs.has(id)
   const entries = inputsOf({ type, data })
   const { collapsed, value, off } = data
-  const family = familyOf(type, value)
+  const family = familyOf(type)
   const isStatic = isData(type) && !hasInput
   const outputs = Object.keys(outputsOf(type))
   const isSignal = ["signal", "alert", "kafka"].includes(type)

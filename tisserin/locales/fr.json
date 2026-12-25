@@ -18,7 +18,6 @@
   "Text": "Texte",
   "Item": "Élément",
   "Number": "Nombre",
-  "Answer of {name}": "Réponse de {name}",
   "Signal {name}": "Signal {name}",
   "Grafana alert": "Alerte de Grafana",
   "Logs {name}": "Logs {name}",

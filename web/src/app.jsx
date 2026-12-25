@@ -5,7 +5,7 @@ import { createPortal } from "react-dom"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
 import { cableUnder, edgeTypes } from "./cable.jsx"
-import { cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, inputsOf, link, signature, through, toFlow, TYPES, variables } from "./graph.js"
+import { become, cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, inputsOf, link, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
 import { AddMenu } from "./menu.jsx"
 import { Editor, NodeSheet, nodeTypes, STEPS } from "./nodes.jsx"
 import { exported, parseExport } from "./transfer.js"
@@ -269,10 +269,11 @@ export function App() {
     }
   }
   const openMenu = (x, y, from = null) => setMenu({ x, y, from })
-  const families = useMemo(() => catalog({ signals, actions }), [])
+  const families = useMemo(() => catalog({ agents, signals, actions }), [])
+  const made = useMemo(() => readyMade({ agents, signals, actions }), [])
   // A cable dropped on nothing only offers what it can link.
-  const offered = menu?.from ? families.map(([family, items]) => [family, items.filter(({ type }) =>
-    menu.from.type === "target" || Object.keys(TYPES[type].inputs).length)]) : families
+  const fits = ({ type }) => menu?.from?.type !== "source" || Object.keys(TYPES[type].inputs).length > 0
+  const offered = families.map(([title, items]) => [title, items.filter(fits)])
   const add = item => {
     const { x, y, from } = menu
     setMenu(null)
@@ -283,7 +284,7 @@ export function App() {
     patch(tab.id, t => {
       const node = { id: newId(), type: item.type, data: { value: item.value, params: {}, wait: true, off: false, collapsed: false }, selected: true, position }
       const nodes = [...t.nodes.map(n => ({ ...n, selected: false })), node]
-      const cable = from && cableTo(from, node, item, nodes, t.edges)
+      const cable = from && cableTo(from, node, nodes, t.edges)
       return { nodes, edges: cable && canConnect(cable, nodes, t.edges) ? [...t.edges, cable] : t.edges }
     })
   }
@@ -346,6 +347,7 @@ export function App() {
       nodes: t.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, value, params: n.type === "action" ? {} : n.data.params } } : n),
       edges: connected(t.edges, id, t.nodes, { value }),
       errors: t.errors.filter(e => e.node !== id) })),
+    become: (id, type, value) => patch(tab.id, t => ({ ...become(id, type, value, t.nodes, t.edges), errors: t.errors.filter(e => e.node !== id) })),
     setData: (id, change) => patch(tab.id, t => ({ nodes: t.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, ...change } } : n),
       edges: connected(t.edges, id, t.nodes, change) })),
     cut: id => patch(tab.id, t => ({ edges: t.edges.filter(e => e.id !== id) })),
@@ -449,7 +451,7 @@ export function App() {
           <button className="btn w-full" onClick={() => exported(tab)}>{t("Export")}</button>
           <button className="btn btn-error btn-outline w-full" onClick={() => destroy(tab)}>{t("Delete the workflow")}</button>
         </Sheet>}
-        {menu && <AddMenu x={menu.x} y={menu.y} families={offered} pick={add} close={() => setMenu(null)} />}
+        {menu && <AddMenu x={menu.x} y={menu.y} families={offered} ready={made.filter(fits)} pick={add} close={() => setMenu(null)} />}
         {!touch && <><div className="cable-legend flex flex-wrap gap-x-6 gap-y-1 text-sm">
           {Object.entries(CABLES).map(([kind, label]) => <span key={kind} className={`cable-${kind} flex items-center gap-2`}>
             <svg aria-hidden="true"><line x1="0" y1="3" x2="28" y2="3" /></svg>{label}</span>)}

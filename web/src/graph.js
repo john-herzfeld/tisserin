@@ -4,16 +4,17 @@ import { when } from "./api.js"
 import { morning } from "./schedule.js"
 import { settings, t } from "./settings.js"
 
-// In the order of the add menu.
 export const FAMILIES = {
-  app: { label: t("Apps"), color: "#b45309" },
-  time: { label: t("Time"), color: "#be185d" },
+  trigger: { label: t("Trigger"), color: "#be185d" },
+  source: { label: t("Source"), color: "#0f766e" },
   actionable: { label: t("Actionable"), color: "#15803d" },
-  sources: { label: t("Sources"), color: "#0f766e" },
-  data: { label: t("Data"), color: "#1d4ed8" },
-  transform: { label: t("Transform"), color: "#6d28d9" },
+  write: { label: t("Write"), color: "#1d4ed8" },
+  flow: { label: t("Flow"), color: "#6d28d9" },
+  values: { label: t("Values"), color: "#7c3aed" },
   text: { label: t("Text"), color: "#a21caf" },
 }
+/** Their nodes are chosen in the node itself: what a user declares goes there. */
+export const isRole = family => ["trigger", "source", "actionable"].includes(family)
 
 export const CABLES = {
   "data-trigger": t("Data trigger"),
@@ -26,27 +27,30 @@ const TRIGGERED = { "": [t("Trigger"), "trigger"] }
 const TEXT = { "": [t("Text"), "data-trigger"] }, FIND = [t("Find"), "data"]
 const ACTIVATED = { "": [t("Input"), "data-trigger"] }
 export const TYPES = {
-  signal: { label: t("Signal"), family: "app", inputs: {} },
-  cron: { label: "Cron", family: "time", inputs: {} },
-  date: { label: t("Date"), family: "time", inputs: {} },
-  event: { label: t("Event"), family: "time", inputs: {} },
+  // Just added: they become one of the others.
+  trigger: { label: t("Trigger"), family: "trigger", inputs: {} },
+  source: { label: t("Source"), family: "source", inputs: TRIGGERED },
+  actionable: { label: t("Actionable"), family: "actionable", inputs: ACTIVATED },
+  signal: { label: t("Signal"), family: "trigger", inputs: {} },
+  cron: { label: "Cron", family: "trigger", inputs: {} },
+  date: { label: t("Date"), family: "trigger", inputs: {} },
+  event: { label: t("Event"), family: "trigger", inputs: {} },
   agent: { label: t("Agent"), family: "actionable", inputs: ACTIVATED },
   action: { label: t("Action"), family: "actionable", inputs: ACTIVATED },
-  alert: { label: t("Alert"), family: "sources", inputs: {} },
-  kafka: { label: "Kafka", family: "sources", inputs: {} },
-  logs: { label: "Logs", family: "sources", inputs: TRIGGERED },
-  metric: { label: t("Metric"), family: "sources", inputs: TRIGGERED },
-  prompt: { label: "Prompt", family: "data", inputs: TRIGGERED },
-  json: { label: "JSON", family: "data", inputs: TRIGGERED },
-  http: { label: "HTTP", family: "data", inputs: TRIGGERED },
-  union: { label: t("Union"), family: "transform", inputs: { trigger: [t("Trigger"), "data-trigger"], aggregate: [t("Data"), "data"] } },
-  if: { label: t("If"), family: "transform", inputs: { "": [t("Data"), "data-trigger"], value: [t("Value"), "data"] } },
-  foreach: { label: t("For Each"), family: "transform", inputs: { "": [t("List"), "data-trigger"] } },
-  collect: { label: t("Collect"), family: "transform", inputs: { "": [t("Item"), "data-trigger"] } },
-  math: { label: t("Math"), family: "transform", inputs: { "": ["A", "data-trigger"], value: ["B", "data"] } },
-  keyvalue: { label: t("Key Value"), family: "transform", inputs: { "": ["JSON", "data-trigger"], key: [t("Key"), "data"] } },
-  preview: { label: t("Preview"), family: "transform", inputs: { "": [t("Data"), "data-trigger"] } },
-  tojson: { label: t("To JSON"), family: "transform", inputs: { key1: [t("Key"), "data"], value1: [t("Value"), "data-trigger"] } },
+  alert: { label: t("Alert"), family: "trigger", inputs: {} },
+  kafka: { label: "Kafka", family: "trigger", inputs: {} },
+  logs: { label: "Logs", family: "source", inputs: TRIGGERED },
+  metric: { label: t("Metric"), family: "source", inputs: TRIGGERED },
+  prompt: { label: "Prompt", family: "write", inputs: TRIGGERED },
+  json: { label: "JSON", family: "write", inputs: TRIGGERED },
+  union: { label: t("Union"), family: "flow", inputs: { trigger: [t("Trigger"), "data-trigger"], aggregate: [t("Data"), "data"] } },
+  if: { label: t("If"), family: "flow", inputs: { "": [t("Data"), "data-trigger"], value: [t("Value"), "data"] } },
+  foreach: { label: t("For Each"), family: "flow", inputs: { "": [t("List"), "data-trigger"] } },
+  collect: { label: t("Collect"), family: "flow", inputs: { "": [t("Item"), "data-trigger"] } },
+  math: { label: t("Math"), family: "values", inputs: { "": ["A", "data-trigger"], value: ["B", "data"] } },
+  keyvalue: { label: t("Key Value"), family: "values", inputs: { "": ["JSON", "data-trigger"], key: [t("Key"), "data"] } },
+  preview: { label: t("Preview"), family: "flow", inputs: { "": [t("Data"), "data-trigger"] } },
+  tojson: { label: t("To JSON"), family: "values", inputs: { key1: [t("Key"), "data"], value1: [t("Value"), "data-trigger"] } },
   split: { label: t("Split"), family: "text", inputs: { ...TEXT, separator: [t("Separator"), "data"] } },
   strip: { label: t("Strip"), family: "text", inputs: { ...TEXT, characters: [t("Characters"), "data"] } },
   replace: { label: t("Replace"), family: "text", inputs: { ...TEXT, find: FIND, with: [t("With"), "data"] } },
@@ -70,15 +74,14 @@ export function inputsOf({ type, data }) {
 /** A socket that takes one cable, or else what is typed in it. */
 export const isSetting = handle => !["", "trigger", "aggregate"].includes(handle ?? "")
 
-const GRAFANA = "grafana" // an app like another for the engine, a family here
+export const GRAFANA = "grafana"
 export const FOLDER = "folder:"
 export const outputsOf = type => ({ alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
 export const firstOutput = type => Object.keys(outputsOf(type))[0]
-export const isData = type => ["prompt", "json", "http", "logs", "metric"].includes(type)
+export const isData = type => ["prompt", "json", "logs", "metric"].includes(type)
 export const appOf = name => name.split(".")[0]
 export const appName = app => [...settings.signals, ...settings.actions].find(item => item.app === app)?.appLabel ?? app.charAt(0).toUpperCase() + app.slice(1)
-export const familyOf = (type, value) => type === "action" && appOf(value) === GRAFANA ? "sources" : TYPES[type].family
-const appsOf = list => [...new Set(list.map(item => item.app))].filter(app => app !== GRAFANA)
+export const familyOf = type => TYPES[type].family
 
 const CATEGORY = "category:"
 const EVENT_FIELDS = ["title", "category", "place", "start", "end", "calendar", "guests", "url", "description"]
@@ -95,9 +98,8 @@ function eventsOf(events) {
     })]
 }
 
-/** What can be chosen in a node: [{ value, title, detail, hint, note, count }]. */
-export function choicesFor(type, value, { agents, signals, actions, monitoring: { rules, events } }) {
-  if (type === "agent") return agents.map(a => ({ value: a.slug, title: a.name }))
+/** The alerts or the events that can be chosen: [{ value, title, detail, hint, note, count }]. */
+export function choicesFor(type, { rules, events }) {
   if (type === "event") return eventsOf(events)
   if (type === "alert") {
     const folders = [...new Set(rules.map(r => r.folder))]
@@ -106,9 +108,7 @@ export function choicesFor(type, value, { agents, signals, actions, monitoring: 
       ...folders.map(folder => ({ value: FOLDER + folder, title: t("All: {folder}", { folder }), detail: folder,
         count: rules.filter(r => r.folder === folder).reduce((sum, r) => sum + r.count, 0) }))]
   }
-  const list = { signal: signals, action: actions }[type] ?? []
-  return list.filter(item => !value || item.app === appOf(value)).map(item => (
-    { value: item.name, title: item.label, detail: appName(item.app) }))
+  return []
 }
 
 /** The {{…}} brought by what starts the workflow. alert: a label of an alert. */
@@ -124,23 +124,45 @@ export function variables(nodes, signals, rules) {
   return [...new Map(found.map(field => [field.name, field])).values()]
 }
 
-/** What the add menu offers. An app is added by its name: its signal, or its action, is chosen in the node. */
-export function catalog({ signals, actions }) {
+/** What a Trigger, a Source or an Actionable can be: [{ value, type, start, title, detail }]. start: the first value of the node; detail: the group. */
+export function kindsOf(role, { agents, signals, actions }) {
+  const kind = (type, title, detail, start = "") => ({ value: type, type, start, title, detail })
+  const named = (type, list, group) => list.map(item => ({ value: `${type}:${item.name ?? item.slug}`, type, start: item.name ?? item.slug, title: item.label ?? item.name, detail: group(item) }))
+  const found = {
+    trigger: () => [kind("cron", t("Every day, week…"), t("Time"), "0 9 * * *"), kind("date", t("On a date"), t("Time"), morning({ in: 1 })),
+      ...settings.calendars.length ? [kind("event", t("Calendar event"), t("Time"))] : [],
+      ...named("signal", signals.filter(s => s.app !== GRAFANA), s => appName(s.app)),
+      ...settings.alerts ? [kind("alert", t("Alert"), "Grafana")] : [], ...settings.kafka ? [kind("kafka", t("Message of a topic"), "Kafka")] : []],
+    source: () => [...settings.metrics ? [kind("metric", t("Metric"), "Prometheus")] : [], ...settings.logs ? [kind("logs", "Logs", "Loki")] : []],
+    actionable: () => [...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents") })), ...named("action", actions, a => appName(a.app))],
+  }[role]()
+  const groups = [...new Set(found.map(k => k.detail))]
+  return groups.flatMap(group => found.filter(k => k.detail === group))
+}
+export const kindOf = (type, value) => ["signal", "agent", "action"].includes(type) ? `${type}:${value}` : type
+
+/** What the add menu offers: [title, items]. */
+export function catalog(tools) {
   const simple = (...types) => types.map(type => ({ type, value: "", label: TYPES[type].label }))
-  const apps = (type, list) => appsOf(list).map(app => ({ type, value: app, label: appName(app) }))
+  const set = (type, value) => ({ type, value, label: TYPES[type].label })
+  const role = (type, hint) => kindsOf(type, tools).length ? [{ ...set(type, ""), hint }] : []
   return [
-    ["app", apps("signal", signals)],
-    ["time", [{ type: "cron", value: "0 9 * * *", label: "Cron" }, { type: "date", value: morning({ in: 1 }), label: t("Date") },
-      ...settings.calendars.length ? [{ type: "event", value: "", label: t("Event"), output: "start" }] : []]],
-    ["actionable", [...simple("agent"), ...apps("action", actions)]],
-    ["sources", [...settings.alerts ? [{ type: "alert", value: "", label: t("Alert"), output: "firing" }] : [],
-      ...simple(...settings.kafka ? ["kafka"] : [], ...settings.logs ? ["logs"] : [], ...settings.metrics ? ["metric"] : []),
-      ...actions.filter(a => a.app === GRAFANA).map(a => ({ type: "action", value: a.name, label: a.label === "Silence" ? t("Silence") : t("Annotate") }))]],
-    ["data", simple("prompt", "json", "http")],
-    ["transform", [...simple("union"), { type: "if", value: "is", label: t("If"), output: "true" }, { type: "foreach", value: "20", label: t("For Each") }, { type: "collect", value: "items", label: t("Collect") },
-      { type: "math", value: "add", label: t("Math") }, { type: "keyvalue", value: "get", label: t("Key Value") }, { type: "tojson", value: "1", label: t("To JSON") }, ...simple("preview")]],
-    ["text", [["split", "first"], ["strip", "both"], ["replace", ""], ["contains", ""], ["length", "characters"], ["count", ""]].map(([type, value]) => ({ type, value, label: TYPES[type].label }))],
+    [t("Connect"), [...role("trigger", t("when…")), ...role("source", t("read…")), ...role("actionable", t("do…"))]],
+    [t("Write"), simple("prompt", "json")],
+    [t("Flow"), [set("if", "is"), set("foreach", "20"), set("collect", "items"), ...simple("union", "preview")]],
+    [t("Values"), [set("math", "add"), set("keyvalue", "get"), set("tojson", "1")]],
+    [t("Text"), [set("split", "first"), set("strip", "both"), set("replace", ""), set("contains", ""), set("length", "characters"), set("count", "")]],
   ]
+}
+/** What a search also finds: a node with its choice already made. */
+export const ready = tools => ["trigger", "source", "actionable"].flatMap(role => kindsOf(role, tools).map(({ type, start, title, detail }) => ({ type, value: start, label: title, hint: detail })))
+
+/** The cables of a node that becomes another: those that still fit, by its first output when theirs is gone. */
+export function become(id, type, value, nodes, edges) {
+  const inputs = inputsOf({ type, data: { value } }), outputs = outputsOf(type)
+  const kept = edges.filter(e => e.target !== id || (e.targetHandle ?? "") in inputs)
+    .map(e => e.source !== id || (e.sourceHandle ?? "") in outputs ? e : link({ ...e, sourceHandle: firstOutput(type) }))
+  return { nodes: nodes.map(n => n.id === id ? { ...n, type, data: { ...n.data, value, params: {} } } : n), edges: [...new Map(kept.map(e => [e.id, e])).values()] }
 }
 
 const isStatic = (node, edges) => isData(node.type) && !edges.some(e => e.target === node.id)
@@ -225,20 +247,20 @@ export function canConnect(cable, nodes, edges) {
 }
 
 /** The cable between a socket dragged to nowhere and the node chosen in the menu; null when they do not fit. */
-export function cableTo(from, node, item, nodes, edges) {
+export function cableTo(from, node, nodes, edges) {
   if (from.type === "source") {
     const source = nodes.find(n => n.id === from.node)
     const input = node.type === "union" ? isStatic(source, edges) ? "aggregate" : "trigger" : node.type === "tojson" ? "value1" : ""
     return input in inputsOf(node) ? link({ source: from.node, sourceHandle: from.handle, target: node.id, targetHandle: input }) : null
   }
-  return link({ source: node.id, sourceHandle: item.output, target: from.node, targetHandle: from.handle })
+  return link({ source: node.id, sourceHandle: firstOutput(node.type), target: from.node, targetHandle: from.handle })
 }
 
 /** The cables once a node is put on one of them, which then goes through it; null when it does not fit, or is already linked. */
 export function through(edge, node, nodes, edges) {
   if (edge.source === node.id || edge.target === node.id || edges.some(e => e.source === node.id || e.target === node.id && !isSetting(e.targetHandle))) return null
   const others = edges.filter(e => e.id !== edge.id)
-  const before = cableTo({ type: "source", node: edge.source, handle: edge.sourceHandle }, node, {}, nodes, others)
+  const before = cableTo({ type: "source", node: edge.source, handle: edge.sourceHandle }, node, nodes, others)
   if (!before || !canConnect(before, nodes, others)) return null
   const after = link({ source: node.id, sourceHandle: firstOutput(node.type), target: edge.target, targetHandle: edge.targetHandle })
   return canConnect(after, nodes, [...others, before]) ? [...others, before, after] : null

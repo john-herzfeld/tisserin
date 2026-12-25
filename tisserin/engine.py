@@ -13,7 +13,7 @@ from .graph import FIRING, GATHER, MAX_STEPS, READ, RESOLVED, TEXT, TIMES, Edge,
 from .i18n import said, t
 from .monitoring import ALERT, ERRORS
 from .tools import Answer, Job
-from .web import MAX_BYTES, fetch
+from .web import MAX_BYTES
 
 log = logging.getLogger("tisserin.engine")
 STEP = re.compile(r"([0-9a-f-]{36}):([A-Za-z0-9-]{1,40}(?:~\d+)?)")
@@ -127,7 +127,7 @@ class Progress:
         elif node.type in GATHER:
             self.add(node, parent, "waiting", input="" if node.type in ("tojson", "collect") else data)
             key = next(reversed(self.steps))
-            # An address nothing starts is read when it is needed.
+            # A source nothing starts is read when it is needed.
             for source in {e.source for e in self.graph.inputs(node.id) if not e.fires or node.type == "tojson"}:
                 if (found := self.graph.node(source)).type in READ and self.graph.static(found) and not found.off:
                     self.add(found, key, "queued")
@@ -156,7 +156,7 @@ class Progress:
                     continue  # the rest leaves later
                 started = {s["node_id"] for s in self.steps.values() if s["parent"] == step["key"]}
                 for target in self.graph.fired(step["node_id"], self.output_of(step)):
-                    # Read for a union, an address nothing starts does not start its other cables.
+                    # Read for a union, a source nothing starts does not start its other cables.
                     if target not in started and not self.fetched_for_union(step) and not self.joined(target, step):
                         self.activate(self.graph.node(target), step["key"], step["output"])
                         moved = True
@@ -354,7 +354,7 @@ def fire_due() -> None:
 
 
 def send_queued() -> None:
-    """Hands the queued steps to their tools, and reads the addresses. A Kafka message is sent again when the program stops
+    """Hands the queued steps to their tools, and reads the sources. A Kafka message is sent again when the program stops
     between the message and the database: the tool knows it by its id."""
     while True:
         job = None
@@ -386,8 +386,6 @@ def send_queued() -> None:
 
 
 def read(node: Node, context: dict[str, str]) -> str:
-    if node.type == "http":
-        return fetch(node.value)
     query = fill(node.value.strip(), context, quoted=True)
     return monitoring.logs(query, node.minutes()) if node.type == "logs" else monitoring.metric(query)
 
