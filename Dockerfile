@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY tisserin tisserin
 ENV TISSERIN_HOST=0.0.0.0 PYTHONUNBUFFERED=1
 USER tisserin
-CMD ["python", "-m", "tisserin"]
+CMD ["python", "-m", "tisserin", "web"]
 
 FROM base AS test
 USER root

@@ -7,7 +7,8 @@ docker compose -f docker-compose.test.yml down -v
 python scripts/check_locales.py                                   # the translations
 ```
 
-- `tisserin/graph.py`: what a workflow is, and its checks. `engine.py`: running it. `tools.py`: agents and actions. `monitoring.py`: Grafana, Loki, Prometheus. `calendars.py`: calendars. `app.py`: the API.
+- `tisserin/graph.py`: what a workflow is, and its checks. `monitoring.py`: Grafana, Loki, Prometheus. `calendars.py`: calendars.
+- Three programs, which only meet in `queues.py`. `app.py`, the web, runs nothing: `triggers.py` and `listeners.py` put what arrives in the inbox. `engine.py` runs the workflows and never talks to the outside: `orders.py` writes what it asks for. `worker.py` does it with `tools.py`, and knows nothing of workflows. A test checks that none imports what is not its business.
 - `web/src/`: the editor. `graph.js` is its model, `nodes.jsx` a node.
 - A node does one thing, with names of one to three words. No documentation in the interface: if it needs explaining, make it simpler.
 - Texts are in English in the code, inside `t()`, or `said()` for what agents and actions read. The interface is only in English for now; `tisserin/locales/fr.json` translates the second kind.

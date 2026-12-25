@@ -274,7 +274,7 @@ if OIDC_ISSUER:
             raise ConfigError(f"{name}: needed with TISSERIN_OIDC_ISSUER")
 TIMEOUT = number("TISSERIN_TIMEOUT_MINUTES", 60) * 60
 CALENDAR_SECONDS = number("TISSERIN_CALENDARS_SECONDS", 60)
-KEEP_DAYS = number("TISSERIN_KEEP_DAYS", 90)
+KEEP_DAYS, RUNS_SHOWN = number("TISSERIN_KEEP_DAYS", 90), 20  # the editor shows the last runs of a workflow: these are always kept
 WORKERS = number("TISSERIN_WORKERS", 4)
 try:
     ZONE = ZoneInfo(env("TISSERIN_TIMEZONE", env("TZ", "UTC")))

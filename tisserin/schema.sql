@@ -67,10 +67,8 @@ CREATE TABLE IF NOT EXISTS steps (
     node_id text NOT NULL,
     -- The step that started this one; empty for the start.
     parent text NOT NULL DEFAULT '',
-    -- waiting (a union), skipped (stopped by an "if"), queued, sent (the tool has it), done, failed
+    -- waiting (for its other cables), skipped (stopped by an "if"), sent (a task, or a tool that answers later), done, failed
     status text NOT NULL,
-    -- The tool answers later, by itself: a restart does not interrupt it.
-    remote boolean NOT NULL DEFAULT false,
     input text NOT NULL DEFAULT '',
     output text NOT NULL DEFAULT '',
     error text NOT NULL DEFAULT '',
@@ -81,11 +79,62 @@ CREATE TABLE IF NOT EXISTS steps (
     finished_at timestamptz,
     PRIMARY KEY (run_id, key)
 );
--- A tool that could not be reached: when to ask it again.
-ALTER TABLE steps ADD COLUMN IF NOT EXISTS retry_at timestamptz;
 -- The output an "if" took: true or false.
 ALTER TABLE steps ADD COLUMN IF NOT EXISTS branch text NOT NULL DEFAULT '';
-CREATE INDEX IF NOT EXISTS steps_open ON steps (status) WHERE status IN ('queued', 'sent');
+CREATE INDEX IF NOT EXISTS steps_sent ON steps (sent_at) WHERE status = 'sent';
+
+-- What happened, for the engines: a run to start, a signal, a message, an answer. Any engine takes the oldest; those of a same lane are
+-- dealt with one after the other.
+CREATE TABLE IF NOT EXISTS inbox (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    kind text NOT NULL,
+    lane text,
+    content jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS inbox_lane ON inbox (lane, id);
+-- How many times an engine began each: one that brings engines down is given up.
+CREATE TABLE IF NOT EXISTS tries (
+    id bigint PRIMARY KEY,
+    n int NOT NULL DEFAULT 1
+);
+
+-- What is to be done outside, for the workers. It says all they need: they know nothing of workflows. Gone once done.
+CREATE TABLE IF NOT EXISTS tasks (
+    -- "<run>:<step>": also what a tool that answers later sends back.
+    id text PRIMARY KEY,
+    place bigint GENERATED ALWAYS AS IDENTITY,
+    run_id uuid REFERENCES runs ON DELETE CASCADE,
+    -- Short, and can be done twice: a reading, a message with its id.
+    light boolean NOT NULL,
+    -- {tool, name, text, params, context}
+    content jsonb NOT NULL,
+    worker uuid,
+    -- Its run was cancelled while a worker has it.
+    cancelled boolean NOT NULL DEFAULT false,
+    first_at timestamptz,
+    retry_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS tasks_free ON tasks (light, place) WHERE worker IS NULL;
+CREATE INDEX IF NOT EXISTS tasks_run ON tasks (run_id);
+
+-- The engines and the workers that are alive: they say so every few seconds.
+CREATE TABLE IF NOT EXISTS processes (
+    id uuid PRIMARY KEY,
+    role text NOT NULL,
+    host text NOT NULL,
+    beat_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Before the workers: what was running in the single process stopped with it.
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'steps' AND column_name = 'remote') THEN
+        INSERT INTO inbox (kind, lane, content) SELECT 'answer', 'run:' || run_id, jsonb_build_object('id', run_id || ':' || key, 'status', 'failed', 'error', 'Interrupted by a restart.')
+            FROM steps WHERE status = 'queued' OR status = 'sent' AND NOT remote;
+        ALTER TABLE steps DROP COLUMN remote, DROP COLUMN IF EXISTS retry_at;
+        DROP INDEX IF EXISTS steps_open;
+    END IF;
+END $$;
 
 -- What applications announced, kept 30 days. The same id received twice starts nothing the second time.
 -- workflows: how many it started.
@@ -120,5 +169,11 @@ CREATE TABLE IF NOT EXISTS occurrences (
 );
 CREATE TABLE IF NOT EXISTS calendars (
     name text PRIMARY KEY,
-    read_at timestamptz NOT NULL
+    read_at timestamptz
 );
+ALTER TABLE calendars ALTER COLUMN read_at DROP NOT NULL;
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS asked_at timestamptz;
+-- What it held (a fingerprint), when that was saved, and why it could not be read.
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS held text NOT NULL DEFAULT '';
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS saved_at timestamptz;
+ALTER TABLE calendars ADD COLUMN IF NOT EXISTS problem text NOT NULL DEFAULT '';

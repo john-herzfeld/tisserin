@@ -1,4 +1,8 @@
-"""tisserin                                     the editor and the engine
+"""tisserin web                                 the editor, the API, and what arrives from outside
+tisserin engine                              makes the workflows go
+tisserin worker                              does what they ask: agents, actions, readings
+                                             the three are needed; start as many of each as you like
+tisserin health                              is the engine or the worker of this machine alive?
 tisserin workflows                           the workflows, what starts them and when
 tisserin schedule WORKFLOW --cron "…"        changes the cron of a workflow (its name or number)
 """
@@ -11,10 +15,46 @@ from datetime import timedelta
 SHORTEST, LONGEST = timedelta(hours=20), timedelta(days=32)
 
 
-def serve() -> None:
+def serve(role: str) -> None:
+    if role != "web":
+        return work(role)
     import uvicorn
     uvicorn.run("tisserin.app:app", host=os.environ.get("TISSERIN_HOST") or "127.0.0.1", port=int(os.environ.get("TISSERIN_PORT") or 7474),
                 access_log=False)  # an address may hold a token
+
+
+def work(role: str) -> None:
+    import logging
+    import signal
+    import threading
+
+    from . import db
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per address, with its parameters: they may be secret
+    db.pool.open(wait=True)
+    db.migrate()
+    if role == "engine":
+        from . import engine
+        engine.upgrade()
+        service = engine.Engine()
+    else:
+        from .worker import Worker
+        service = Worker()
+    ended = threading.Event()
+    for name in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(name, lambda *_: ended.set())
+    service.start()
+    ended.wait()
+    service.stop()
+    os._exit(0)  # without waiting for an address that has not answered
+
+
+def health() -> None:
+    import socket
+
+    from . import db, queues
+    if not db.query(f"SELECT 1 FROM processes WHERE host = %s AND beat_at > now() - interval '{queues.ALIVE}'", socket.gethostname()):
+        raise SystemExit("no sign of life")
 
 
 def workflows() -> list[dict]:
@@ -61,18 +101,22 @@ def schedule(which: str, cron: str) -> str:
 
 def main(arguments: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="tisserin", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for role in ("web", "engine", "worker", "health"):
+        commands.add_parser(role)
     commands.add_parser("workflows")
     setter = commands.add_parser("schedule")
     setter.add_argument("workflow")
     setter.add_argument("--cron", required=True)
     args = parser.parse_args(arguments)
-    if not args.command:
-        return serve()
+    if args.command in ("web", "engine", "worker"):
+        return serve(args.command)
     from . import db
     if opened := db.pool.closed:
         db.pool.open()
     try:
+        if args.command == "health":
+            return health()
         print(json.dumps(workflows(), ensure_ascii=False, indent=1, default=str) if args.command == "workflows" else schedule(args.workflow, args.cron))
     finally:
         if opened:

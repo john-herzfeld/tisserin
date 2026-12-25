@@ -64,10 +64,19 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from tisserin.app import app  # noqa: E402
 
+WORKER = {}
 HOOK = {"authorization": "Bearer hook"}
 
 
 @pytest.fixture(scope="session")
 def client():
+    """The three parts, in this process: tests can look inside. test_scale.py starts them as they really are."""
+    from tisserin.engine import Engine
+    from tisserin.worker import Worker
     with TestClient(app, base_url="http://localhost:7474") as c:
+        parts = [Engine(), WORKER.setdefault("it", Worker())]
+        for part in parts:
+            part.start()
         yield c
+        for part in parts:
+            part.stop(2)

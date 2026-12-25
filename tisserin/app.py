@@ -1,4 +1,4 @@
-"""The API, under /api, and the editor, everywhere else."""
+"""The API, under /api, and the editor, everywhere else. It runs nothing: what is asked, or arrives, goes in the inbox of the engines."""
 import hashlib
 import hmac
 import json
@@ -18,11 +18,11 @@ from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import __version__, calendars, config, db, engine, kafka, monitoring, sso, tools
+from . import __version__, calendars, config, db, kafka, listeners, monitoring, queues, sso, triggers
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
-from .graph import ENDS, NOW, OUTPUTS, TIMES, Graph, activation_errors, next_time, structure_errors, value_error, variables
+from .graph import ENDS, NOW, OUTPUTS, TIMES, Graph, Node, activation_errors, next_time, structure_errors, value_error
 from .i18n import LANG, MESSAGES, t
-from .web import MAX_BYTES
+from .texts import MAX_BYTES, variables
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per address, with its parameters: they may be secret
@@ -38,28 +38,14 @@ async def lifespan(_: FastAPI):
         log.warning("plug-in %s: %s", problem["file"], problem["text"])
     db.pool.open(wait=True)
     db.migrate()
-    engine.upgrade()
-    engine.runner, engine.clock = tools.Runner(engine.on_answer), engine.Clock()
-    engine.fail_interrupted()
-    engine.clock.start()
-    others = [engine.Clock("cleaner", 3600, (engine.forget,))]
-    if config.CALENDARS:
-        others.append(engine.Clock("calendars", config.CALENDAR_SECONDS, (calendars.refresh,)))
-    for clock in others:
-        clock.start()
-    listeners = [kafka.Listener(engine.on_message, engine.on_finished), kafka.Reader(engine.on_topic)] if config.KAFKA else []
-    for listener in listeners:
+    listening = [listeners.Listener(), listeners.Reader()] if config.KAFKA else []
+    for listener in listening:
         listener.start()
     yield
-    for listener in listeners:
+    for listener in listening:
         listener.stopping.set()
-    for listener in listeners:
+    for listener in listening:
         listener.join(10)
-    for clock in (engine.clock, *others):
-        clock.stopping = True
-        clock.wake.set()
-        clock.join(25)
-    engine.runner.close()
     db.pool.close()
 
 
@@ -193,6 +179,14 @@ def metrics():
     lines.append("# TYPE tisserin_signals gauge")
     lines += [f'tisserin_signals{{signal="{r["name"]}",routed="{str(r["routed"]).lower()}"}} {r["n"]}' for r in db.query(
         "SELECT name, workflows > 0 AS routed, count(*) n FROM signals GROUP BY 1, 2 ORDER BY 1, 2")]
+    # To know when to add engines or workers.
+    [n] = db.query("""SELECT (SELECT count(*) FROM inbox) AS inbox, (SELECT count(*) FROM tasks WHERE worker IS NULL) AS waiting,
+                             (SELECT count(*) FROM tasks WHERE worker IS NOT NULL) AS working""")
+    lines += ["# TYPE tisserin_inbox gauge", f"tisserin_inbox {n['inbox']}", "# TYPE tisserin_tasks gauge",
+              f'tisserin_tasks{{status="waiting"}} {n["waiting"]}', f'tisserin_tasks{{status="working"}} {n["working"]}']
+    lines.append("# TYPE tisserin_processes gauge")
+    lines += [f'tisserin_processes{{role="{r["role"]}"}} {r["n"]}' for r in db.query(
+        f"SELECT role, count(*) n FROM processes WHERE beat_at > now() - interval '{queues.ALIVE}' GROUP BY 1 ORDER BY 1")]
     return "\n".join(lines) + "\n"
 
 
@@ -204,7 +198,8 @@ async def receive_signal(name: str, request: Request):
     if name not in config.SIGNALS:
         raise refuse(404, f"unknown signal: set TISSERIN_SIGNAL_{name.upper().replace('.', '_').replace('-', '_')}")
     event = request.headers.get("idempotency-key") or request.headers.get("x-github-delivery") or ""
-    return {"started": await run_in_threadpool(engine.on_message, name, await content_of(request), event)}
+    await run_in_threadpool(triggers.message, name, await content_of(request), event)
+    return {}
 
 
 @hooks.post("/alerts", status_code=202)
@@ -214,7 +209,8 @@ async def receive_alerts(request: Request):
         signals = monitoring.received(await content_of(request))
     except (KeyError, TypeError, AttributeError) as error:
         raise refuse(400, f"not a Grafana notification: {error!r}")
-    return {"started": sum([await run_in_threadpool(engine.on_signal, monitoring.ALERT, s) for s in signals])}
+    await run_in_threadpool(triggers.alerts, signals)
+    return {}
 
 
 @hooks.post("/finished", status_code=202)
@@ -223,7 +219,7 @@ async def receive_finished(request: Request):
     content = await content_of(request)
     if not isinstance(content, dict) or not (content.get("id") or content.get("agent")):
         raise refuse(400, "expected {id, status, result, error, url}")
-    await run_in_threadpool(engine.on_finished, content)
+    await run_in_threadpool(triggers.finished, content)
     return {}
 
 
@@ -349,14 +345,13 @@ def save_workflow(workflow_id: int, new: Workflow):
         layout = {i: place for i, place in layout.items() if i in ids}
         conn.execute("""UPDATE workflows SET name = %s, graph = %s, layout = %s, enabled = %s, version = version + 1,
                         updated_at = now() WHERE id = %s""", (new.name, Jsonb(new.graph.stored()), Jsonb(layout), new.enabled, workflow_id))
-        engine.sync_triggers(conn, workflow_id, new.graph, new.enabled)
+        triggers.sync(conn, workflow_id, new.graph, new.enabled)
         return find(conn, workflow_id)
 
 
 def cancel(conn, where: str, value: object) -> None:
-    for run in conn.execute(f"""UPDATE runs SET status = 'cancelled', finished_at = now()
-                                WHERE {where} = %s AND status = 'running' RETURNING id::text""", (value,)).fetchall():
-        engine.runner.stop(run["id"])
+    queues.cancel(conn, [run["id"] for run in conn.execute(f"""UPDATE runs SET status = 'cancelled', finished_at = now()
+                                                              WHERE {where} = %s AND status = 'running' RETURNING id::text""", (value,)).fetchall()])
 
 
 @private.delete("/workflows/{workflow_id}", status_code=204)
@@ -388,25 +383,21 @@ def start(workflow_id: int, body: Start):
         if node.off:
             errors.append({"node": node.id, "text": t("This node is off.")})
         replayed = node.type in ("signal", "kafka", *OUTPUTS)
-        signal = None if not replayed or errors else calendars.sample(conn, node) if node.type == "event" else ask("Kafka", engine.last_signal, node, body.output)
+        signal = None if not replayed or errors else calendars.sample(conn, node) if node.type == "event" else ask("Kafka", last_signal, node, body.output)
         if replayed and not signal and not errors:
             errors.append({"node": node.id, "text": t("No such event in the calendar.") if node.type == "event" else t("No message in this topic.") if node.type == "kafka" else t("Nothing received in 30 days: nothing to replay.")})
         if errors:
             raise refuse(422, t("Cannot run from this node."), errors)
-        run_id = engine.start_run(conn, workflow_id, workflow["graph"], node.id, signal=body.output,
-                                  output=signal["text"] if signal else None, context=variables([signal]) if signal else None)
-        if not run_id:
-            raise refuse(422, t("An If stops the last signal received."))
-    engine.clock.wake.set()
-    return {"id": run_id}
+        return {"id": triggers.start(conn, workflow_id, workflow["graph"], node.id, body.output, signal, variables([signal]) if signal else {})}
 
 
 @private.get("/workflows/{workflow_id}/runs")
 def list_runs(workflow_id: int):
     runs = db.query("""SELECT id::text, source, status, created_at, finished_at FROM runs
-                       WHERE workflow_id = %s ORDER BY created_at DESC LIMIT %s""", workflow_id, engine.SHOWN)
+                       WHERE workflow_id = %s ORDER BY created_at DESC LIMIT %s""", workflow_id, config.RUNS_SHOWN)
     # A long loop has thousands of steps: the last ones of each node, by status, and how many there are.
-    steps = db.query("""SELECT s.run_id::text, s.key, s.node_id, s.status, s.error, s.url, s.count, n.node->>'type' AS type,
+    steps = db.query("""SELECT s.run_id::text, s.key, s.node_id, s.error, s.url, s.count,
+                               CASE WHEN EXISTS (SELECT 1 FROM tasks k WHERE k.id = s.run_id || ':' || s.key AND k.worker IS NULL) THEN 'queued' ELSE s.status END AS status, n.node->>'type' AS type,
                                coalesce(n.node->>'value', '') AS value, coalesce((n.node->>'off')::boolean, false) AS off
                         FROM (SELECT *, count(*) OVER same AS count, row_number() OVER (same ORDER BY created_at DESC, key DESC) AS place
                               FROM steps WHERE run_id = ANY(%s::uuid[]) WINDOW same AS (PARTITION BY run_id, node_id, status)) s
@@ -438,6 +429,18 @@ def cancel_run(run_id: UUID):
     """Nothing else leaves, and commands are stopped. A tool that answers later goes on by itself."""
     with db.pool.connection() as conn:
         cancel(conn, "id", run_id)
+
+
+def last_signal(node: Node, output: str) -> dict | None:
+    """The last signal received that would have started this node."""
+    if node.type == "kafka":
+        found = kafka.last_message(node.value)
+        return found and triggers.understood(found["message"], node.params)
+    if node.type == "signal":
+        found = db.one("SELECT content FROM signals WHERE name = %s ORDER BY received_at DESC LIMIT 1", node.value)
+        return found and found["content"]
+    rows = db.query("SELECT content FROM signals WHERE name = %s AND content->>'status' = %s ORDER BY received_at DESC LIMIT 1000", config.ALERT, output)
+    return next((r["content"] for r in rows if node.awaits(r["content"])), None)
 
 
 def ask(service: str, call, *args):

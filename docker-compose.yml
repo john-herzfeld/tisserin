@@ -1,28 +1,55 @@
 # docker compose up -d, then http://localhost:7474
+# More of a part: docker compose up -d --scale worker=5 --scale engine=2
 name: tisserin
 
+x-tisserin: &tisserin
+  build: .
+  image: tisserin
+  restart: unless-stopped
+  init: true  # ends what commands leave behind
+  env_file: [{path: .env, required: false}]
+  volumes: ["./plugins:/app/plugins:ro"]
+  extra_hosts: ["host.docker.internal:host-gateway"]  # your computer, for tools that run on it
+  depends_on:
+    postgres: {condition: service_healthy}
+
+x-environment: &environment
+  DATABASE_URL: postgresql://tisserin:${POSTGRES_PASSWORD:-tisserin}@postgres:5432/tisserin
+  TISSERIN_PUBLIC_URL: ${TISSERIN_PUBLIC_URL:-http://localhost:${TISSERIN_PORT:-7474}}
+
+x-health: &health
+  test: ["CMD", "python", "-m", "tisserin", "health"]
+  interval: 30s
+  timeout: 10s
+  retries: 3
+  start_period: 20s
+
 services:
-  tisserin:
-    build: .
-    restart: unless-stopped
-    init: true  # ends what commands leave behind
-    env_file: [{path: .env, required: false}]
-    environment:
-      DATABASE_URL: postgresql://tisserin:${POSTGRES_PASSWORD:-tisserin}@postgres:5432/tisserin
-      TISSERIN_HOST: 0.0.0.0
-      TISSERIN_PORT: 7474
-      TISSERIN_PUBLIC_URL: ${TISSERIN_PUBLIC_URL:-http://localhost:${TISSERIN_PORT:-7474}}
+  web:
+    <<: *tisserin
+    command: python -m tisserin web
+    environment: {<<: *environment, TISSERIN_HOST: 0.0.0.0, TISSERIN_PORT: 7474}
     # Only this computer. To open it to a network, set TISSERIN_TOKEN first, then TISSERIN_BIND=0.0.0.0.
     ports: ["${TISSERIN_BIND:-127.0.0.1}:${TISSERIN_PORT:-7474}:7474"]
-    volumes: ["./plugins:/app/plugins:ro"]
-    extra_hosts: ["host.docker.internal:host-gateway"]  # your computer, for tools that run on it
-    depends_on:
-      postgres: {condition: service_healthy}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7474/healthz', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
+
+  engine:
+    <<: *tisserin
+    command: python -m tisserin engine
+    environment: *environment
+    stop_grace_period: 30s
+    healthcheck: *health
+
+  worker:
+    <<: *tisserin
+    command: python -m tisserin worker
+    environment: *environment
+    stop_grace_period: 30s  # commands still running after 20 s are stopped
+    healthcheck: *health
 
   postgres:
     image: postgres:18.1

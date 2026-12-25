@@ -1,50 +1,23 @@
 """The calendars declared with TISSERIN_CALENDAR_<NAME>: read regularly, their events are kept here, so that a calendar that
 does not answer delays nothing. A CalDAV calendar, or any address that gives an iCalendar file."""
-import hashlib
+import json
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
-from xml.etree import ElementTree
 
-import httpx
 import recurring_ical_events
 from icalendar import Calendar
 from psycopg.types.json import Jsonb
 
-from . import config, db
-from .config import ZONE, Target
+from . import config, db, queues
+from .config import ZONE
 from .graph import CATEGORY, END, START, Node
 from .i18n import said
-from .web import MAX_BYTES, SECONDS
 
 log = logging.getLogger("tisserin.calendars")
 PAST, AHEAD = timedelta(days=35), timedelta(days=400)
 MOST = 5000  # occurrences kept for a calendar
 CATCH_UP = timedelta(minutes=10)  # an event added a little late still starts
-seen: dict[str, tuple[str, datetime]] = {}  # calendar: what it held, and when that was saved
-problems: dict[str, str] = {}
-QUERY = """<?xml version="1.0"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data/></d:prop>
-<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="{start}" end="{end}"/></c:comp-filter></c:comp-filter></c:filter>
-</c:calendar-query>"""
-
-
-def fetch(target: Target, now: datetime) -> list[bytes]:
-    """The iCalendar objects. An address in .ics is a file; any other, a CalDAV calendar."""
-    is_file = target.url.split("?")[0].endswith(".ics") or "?" in target.url
-    span = {"start": now - PAST, "end": now + AHEAD}
-    with httpx.stream("GET" if is_file else "REPORT", target.url, timeout=SECONDS, follow_redirects=is_file,
-                      headers={"user-agent": "tisserin", **({} if is_file else {"depth": "1", "content-type": "application/xml"}), **target.headers},
-                      content=None if is_file else QUERY.format(**{k: f"{v:%Y%m%dT%H%M%SZ}" for k, v in span.items()})) as answer:
-        if not answer.is_success:
-            raise ValueError(f"HTTP {answer.status_code}")
-        content = b""
-        for chunk in answer.iter_bytes():
-            content += chunk
-            if len(content) > 10 * MAX_BYTES:
-                raise ValueError("calendar over 9 MB")
-    if is_file:
-        return [content]
-    return [found.text.encode() for found in ElementTree.fromstring(content).iter("{urn:ietf:params:xml:ns:caldav}calendar-data") if found.text]
 
 
 def moment(value: date | datetime) -> datetime:
@@ -89,38 +62,46 @@ def occurrences(name: str, objects: list[bytes], now: datetime) -> dict[tuple[st
     return dict(sorted(found.items(), key=lambda item: item[0][1])[:MOST])
 
 
-def refresh() -> None:
-    """Reads every calendar, and sets the next time of the workflows that wait for it."""
-    for name, target in config.CALENDARS.items():
-        now = datetime.now(timezone.utc)
-        try:
-            objects = fetch(target, now)
-            problems.pop(name, None)
-        except (httpx.HTTPError, httpx.InvalidURL, ValueError, ElementTree.ParseError) as error:
-            problems[name] = str(error) or type(error).__name__
-            log.warning("%s cannot be read, its known events still start: %s", name, problems[name])
-            continue
-        held = hashlib.sha256(b"\0".join(sorted(objects))).hexdigest()
-        if name in seen and seen[name][0] == held and now - seen[name][1] < timedelta(hours=1):
-            db.query("UPDATE calendars SET read_at = %s WHERE name = %s", now, name)
-            continue
-        found = occurrences(name, objects, now)
-        with db.pool.connection() as conn:
-            last = conn.execute("SELECT read_at FROM calendars WHERE name = %s", (name,)).fetchone()
-            conn.execute("DELETE FROM occurrences WHERE calendar = %s", (name,))
-            with conn.cursor() as cursor:
-                cursor.executemany("INSERT INTO occurrences (calendar, uid, start_at, end_at, content) VALUES (%s, %s, %s, %s, %s)",
-                                   [(name, uid, start, end, Jsonb(content)) for (uid, start), (end, content) in found.items()])
-            conn.execute("INSERT INTO calendars (name, read_at) VALUES (%s, %s) ON CONFLICT (name) DO UPDATE SET read_at = excluded.read_at", (name, now))
-            since = max(last["read_at"], now - CATCH_UP) if last else now
-            # A time that has come and has not left yet stays as it is.
-            for row in conn.execute("""SELECT t.*, w.graph FROM triggers t JOIN workflows w ON w.id = t.workflow_id
-                                       WHERE t.type = 'event' AND (t.next_at IS NULL OR t.next_at > %s) FOR UPDATE OF t""", (now,)).fetchall():
-                node = node_of(row)
-                if node.calendar == name:
-                    conn.execute("UPDATE triggers SET next_at = %s WHERE workflow_id = %s AND node_id = %s AND value = %s",
-                                 (next_at(conn, node, row["value"], since), row["workflow_id"], row["node_id"], row["value"]))
-        seen[name] = held, now
+def ask(conn) -> None:
+    """Orders the reading of each calendar when its time has come."""
+    now = datetime.now(timezone.utc)
+    for name in config.CALENDARS:
+        known = conn.execute("""INSERT INTO calendars (name, asked_at) VALUES (%s, now()) ON CONFLICT (name) DO UPDATE SET asked_at = now()
+                                WHERE calendars.asked_at IS NULL OR calendars.asked_at < now() - make_interval(secs => %s)
+                                RETURNING held, saved_at""", (name, config.CALENDAR_SECONDS)).fetchone()
+        if known:  # read whole every hour: what is near changes with time
+            held = known["held"] if known["saved_at"] and now - known["saved_at"] < timedelta(hours=1) else ""
+            queues.order(conn, queues.Task(f"calendar:{name}", "calendar", name, params={
+                "held": held, "start": f"{now - PAST:%Y%m%dT%H%M%SZ}", "end": f"{now + AHEAD:%Y%m%dT%H%M%SZ}"}), light=True)
+
+
+def on_answer(conn, name: str, answer: queues.Answer) -> None:
+    """Saves what a calendar holds, and sets the next time of the workflows that wait for it."""
+    if name not in config.CALENDARS:
+        return
+    conn.execute("UPDATE calendars SET problem = %s WHERE name = %s", (answer.error, name))
+    if answer.status != "done":
+        log.warning("%s cannot be read, its known events still start: %s", name, answer.error)
+        return
+    now, read = datetime.now(timezone.utc), json.loads(answer.result)
+    if "objects" not in read:
+        conn.execute("UPDATE calendars SET read_at = %s WHERE name = %s", (now, name))
+        return
+    found = occurrences(name, [text.encode() for text in read["objects"]], now)
+    last = conn.execute("SELECT read_at FROM calendars WHERE name = %s", (name,)).fetchone()
+    conn.execute("DELETE FROM occurrences WHERE calendar = %s", (name,))
+    with conn.cursor() as cursor:
+        cursor.executemany("INSERT INTO occurrences (calendar, uid, start_at, end_at, content) VALUES (%s, %s, %s, %s, %s)",
+                           [(name, uid, start, end, Jsonb(content)) for (uid, start), (end, content) in found.items()])
+    conn.execute("UPDATE calendars SET read_at = %s, saved_at = %s, held = %s WHERE name = %s", (now, now, read["held"], name))
+    since = max(last["read_at"], now - CATCH_UP) if last and last["read_at"] else now
+    # A time that has come and has not left yet stays as it is.
+    for row in conn.execute("""SELECT t.*, w.graph FROM triggers t JOIN workflows w ON w.id = t.workflow_id
+                               WHERE t.type = 'event' AND (t.next_at IS NULL OR t.next_at > %s) FOR UPDATE OF t""", (now,)).fetchall():
+        node = node_of(row)
+        if node.calendar == name:
+            conn.execute("UPDATE triggers SET next_at = %s WHERE workflow_id = %s AND node_id = %s AND value = %s",
+                         (next_at(conn, node, row["value"], since), row["workflow_id"], row["node_id"], row["value"]))
 
 
 def node_of(trigger: dict) -> Node:
@@ -160,6 +141,7 @@ def browse() -> dict:
     """What a node can choose: the events, with their next time, then the categories."""
     rows = db.query("""SELECT DISTINCT ON (calendar, uid) calendar, uid, content->>'title' AS title, content->'category' AS categories, start_at
                        FROM occurrences ORDER BY calendar, uid, start_at < now(), abs(extract(epoch FROM start_at - now()))""")
-    return {"problems": problems, "events": [
+    problems = db.query("SELECT name, problem FROM calendars WHERE problem <> ''")
+    return {"problems": {r["name"]: r["problem"] for r in problems if r["name"] in config.CALENDARS}, "events": [
         {"value": f"{r['calendar']}/{r['uid']}", "title": r["title"], "calendar": r["calendar"], "categories": r["categories"], "at": r["start_at"]}
         for r in sorted(rows, key=lambda r: (r["start_at"] < datetime.now(timezone.utc), r["start_at"])) if r["calendar"] in config.CALENDARS]}

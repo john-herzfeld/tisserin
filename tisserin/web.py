@@ -3,8 +3,9 @@ import time
 
 import httpx
 
+from .texts import MAX_BYTES
+
 SECONDS = 20
-MAX_BYTES = 900_000  # also what a Kafka message can hold
 
 
 def body(answer: httpx.Response, end: float) -> str:

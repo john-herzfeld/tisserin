@@ -2,7 +2,7 @@
 
 Visual workflows for the agents and tools you already have.
 
-Tisserin (French for the weaver bird, which builds its nests in colonies) connects **what starts something** (a schedule, a webhook, a Grafana alert) to **what does the work** (your agents, your scripts, your APIs). You draw the workflow in the browser; an engine runs it. Your tools are declared in environment variables: there is no plugin to write.
+Tisserin (French for the weaver bird, which builds its nests in colonies) connects **what starts something** (a schedule, a webhook, a Grafana alert) to **what does the work** (your agents, your scripts, your APIs). You draw the workflow in the browser; an engine runs it, on one machine or on many. Your tools are declared in environment variables: there is no plugin to write.
 
 ![A GitHub issue and a prompt go to an agent, whose answer becomes a comment](docs/editor.png)
 
@@ -38,7 +38,7 @@ An **agent** gets a text and answers with a text. An **action** does one thing i
 
 Each `{{name}}` becomes a setting of the node. Left empty, it takes the field of the same name from what started the workflow, then its default if you wrote `{{name=default}}`. In a command, a value is always a single argument, never a piece of shell. **Do not put a `{{name}}` inside `sh -c '…'`**: there it would become code.
 
-A command runs where Tisserin runs. With Docker, add the programs you need at the end of the [Dockerfile](Dockerfile), then `docker compose up -d --build`:
+A command runs in the [worker](#one-or-many). With Docker, add the programs you need at the end of the [Dockerfile](Dockerfile), then `docker compose up -d --build`:
 
 ```dockerfile
 USER root
@@ -68,7 +68,7 @@ output: text
 - **fields**: a `text` field is typed in the node or brought by a cable; `choice` and `checkboxes` take their `choices`. A field must be set, unless it has a `default` or is `optional: true`. With `empty: first line`, a field left empty takes the first line of the text, which then leaves the text.
 - **call**: a `url`, with `method` (POST, PUT or PATCH), `headers` and `json`; without `json`, the tool receives [the usual one](#what-a-tool-receives-over-http). Or a `command`, with `env`. `{{name}}` is a field, `{{text}}` the text that arrives, `{{id}}` and `{{at}}` the step and the time. Checkboxes alone in a value make a list.
 - **output**: `answer`, what the tool answers, or `text`, to let the text go on.
-- `${TOKEN}` is `TISSERIN_PLUGIN_TICKETS_TOKEN` in `.env`. A plug-in reads no other variable, so a file can be shared, and one you were given cannot take your other secrets. Still read it first: it receives the text of your workflows, and a command runs where Tisserin runs.
+- `${TOKEN}` is `TISSERIN_PLUGIN_TICKETS_TOKEN` in `.env`. A plug-in reads no other variable, so a file can be shared, and one you were given cannot take your other secrets. Still read it first: it receives the text of your workflows, and a command runs in your workers.
 
 A file that is badly written is left out, and the list of workflows says why.
 
@@ -189,6 +189,30 @@ A node can be turned off (⏻, or `M`): it does nothing, and lets through what i
 - Give applications another token with `TISSERIN_WEBHOOK_TOKEN`. It goes in `Authorization: Bearer …`, or in `?token=…` for those that only take an address.
 - What a signal brings (the text of an issue, for example) is written by strangers. An agent that reads it can be tricked: give it only the rights it needs.
 
+## One or many
+
+Tisserin is three programs that only share a PostgreSQL database. There is one way to run it: one of each to begin with, more when needed.
+
+| | What it does | Add some when |
+| --- | --- | --- |
+| `web` | The editor, the API, and what arrives: webhooks, answers, Kafka | many people use it |
+| `engine` | Makes the workflows go from node to node. It never talks to the outside | `tisserin_inbox` stays high |
+| `worker` | What the workflows ask for: agents, actions, emails, metrics, logs, calendars. It knows nothing of workflows | `tisserin_tasks{status="waiting"}` stays high |
+
+```sh
+docker compose up -d --scale worker=5 --scale engine=2
+```
+
+With Kubernetes, make a Deployment for each, from the same image and the same variables: `python -m tisserin web`, `engine`, `worker`. Several `web` need a load balancer in front of them (with Compose, remove the published port). Their probe is `/healthz`; that of the others, `python -m tisserin health`. Give the workers a `terminationGracePeriodSeconds` of 30.
+
+Any of them can stop at any time:
+
+- Asked to stop, a worker takes nothing more and has 20 seconds to end what it is doing.
+- When one dies, the others notice in less than a minute. Readings and Kafka messages are done again; a command, a call or an email fails, since it may have done half of its work.
+- A run that brings three engines down is given up, and marked as failed.
+
+Each worker does `TISSERIN_WORKERS` things at a time. Each program holds up to 9 connections to PostgreSQL: with many of them, raise its `max_connections`.
+
 ## Without Docker
 
 You need Python 3.12+, Node.js 24 to build the editor, and PostgreSQL.
@@ -197,14 +221,12 @@ You need Python 3.12+, Node.js 24 to build the editor, and PostgreSQL.
 (cd web && npm ci && npm run build) && cp -r web/dist tisserin/static
 pip install .            # or '.[kafka]'
 export DATABASE_URL=postgresql://user:password@localhost/tisserin TISSERIN_AGENT_ECHO=cat
-tisserin
+tisserin engine & tisserin worker & tisserin web
 ```
-
-One process at a time per database.
 
 ## From a terminal
 
-`tisserin workflows` lists them, `tisserin schedule "Weekly review" --cron "0 9 * * 1"` changes when one runs: an agent can use it to set its own rhythm, from once a day to once a month. With Docker: `docker compose exec tisserin python -m tisserin workflows`.
+`tisserin workflows` lists them, `tisserin schedule "Weekly review" --cron "0 9 * * 1"` changes when one runs: an agent can use it to set its own rhythm, from once a day to once a month. With Docker: `docker compose exec web python -m tisserin workflows`.
 
 ## Move a workflow
 
@@ -213,9 +235,8 @@ One process at a time per database.
 ## Good to know
 
 - Times follow `TISSERIN_TIMEZONE`. After an outage, a missed time runs once.
-- A command interrupted by a restart is marked as failed, and is not run again: it may have done half of its work. Reading metrics or logs is done again.
 - Signals are kept for 30 days. Runs are kept for 90 (`TISSERIN_KEEP_DAYS`), and the last 20 of each workflow always are. ▶ on a signal replays the last one received.
-- `/metrics` can be read by Prometheus, `/healthz` by your orchestrator.
+- `/metrics` can be read by Prometheus: runs, signals, what waits, and how many engines and workers are alive.
 
 ## License
 

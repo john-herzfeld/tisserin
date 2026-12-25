@@ -1,177 +1,120 @@
-"""Running agents and actions, wherever they are: a command, an address, a Kafka topic, or Grafana."""
+"""Doing the tasks, in a worker: a command, an address, a Kafka topic, an email, Grafana, or reading metrics, logs and calendars.
+Nothing here knows what a workflow is."""
+import hashlib
 import json
 import logging
 import os
-import re
 import signal
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Callable
 from urllib.parse import quote
+from xml.etree import ElementTree
 
 import httpx
 
 from . import config, kafka, mail, monitoring
 from .config import Target
-from .graph import Node, fill
 from .i18n import t
-from .web import MAX_BYTES, body
+from .queues import Answer, Task, parse_answer
+from .texts import MAX_BYTES, fill
+from .web import SECONDS, body
 
 log = logging.getLogger("tisserin.tools")
 # Not passed on to commands.
 SECRETS = {"DATABASE_URL", "GRAFANA_TOKEN", "LOKI_TOKEN", "PROMETHEUS_TOKEN", "SMTP_USERNAME", "SMTP_PASSWORD"}
+QUERY = """<?xml version="1.0"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data/></d:prop>
+<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="{start}" end="{end}"/></c:comp-filter></c:comp-filter></c:filter>
+</c:calendar-query>"""
 
 
-UNREACHABLE = "unreachable"  # the tool got nothing: it can be asked again
+def known(task: Task) -> dict[str, str]:
+    """What the {{names}} of a target are worth."""
+    return {**task.params, "id": task.id, task.tool: task.name, "text": task.text, "at": datetime.now(timezone.utc).isoformat()}
 
 
-@dataclass
-class Answer:
-    status: str = "done"  # done, failed or unreachable
-    result: str = ""
-    error: str = ""
-    url: str = ""
+def request(task: Task, target: Target) -> dict:
+    """The JSON a tool gets."""
+    values = known(task)
+    if target.fields:
+        return {name: fill(text, values) for name, text in target.fields.items()}
+    if target.body is not None:
+        return shaped(target.body, values, target)
+    return {"id": task.id, task.tool: task.name, "text": task.text, "at": values["at"], "params": task.params, "callback": f"{config.PUBLIC_URL}/api/finished"}
 
 
-@dataclass
-class Job:
-    """One step to run. id: "<run>:<step>", sent back by a tool that answers later."""
-    id: str
-    node: Node
-    target: Target
-    text: str
-    context: dict[str, str]
-    brought: dict[str, str] = field(default_factory=dict)  # the fields that came by a cable
-
-    def __post_init__(self) -> None:
-        if self.target.form is not None:
-            return self.fill_form(self.target.form)
-        if self.node.type == "agent" and not self.text.strip():
-            raise ValueError(t("No text to send to this agent."))
-        # A setting left empty takes the value of the same name in what started the workflow.
-        given = {name: fill(value, self.known) for name, value in self.node.params.items() if value.strip()}
-        names = config.settings(self.node.value) if self.node.type == "action" else self.target.settings
-        self.params = {name: given.get(name, self.context.get(name, default or "")) for name, default in names.items()}
-        if missing := [name for name, default in self.target.settings.items() if default is None and name not in given and name not in self.context]:
-            raise ValueError(t("Missing: {names}", names=", ".join(missing)))
-
-    def fill_form(self, form: dict[str, config.Setting]) -> None:
-        """What a cable brings, or else what is typed, or else the default. Nothing is taken from the start unless {{name}} asks for it."""
-        self.params, known = {}, self.known
-        for name, setting in form.items():
-            value = self.brought.get(name, "").strip() or fill(self.node.params.get(name, ""), known).strip() or setting.default or ""
-            if not value and setting.first_line:
-                value, self.text = first_line(self.text)
-            self.params[name] = value
-        if missing := [setting.label for name, setting in form.items() if setting.default is None and not self.params[name]]:
-            raise ValueError(t("Missing: {names}", names=", ".join(missing)))
-
-    @property
-    def known(self) -> dict[str, str]:
-        return {**self.context, "text": self.text}
-
-    def request(self) -> dict:
-        given = {"id": self.id, self.node.type: self.node.value, "text": self.text, "at": datetime.now(timezone.utc).isoformat()}
-        if self.target.fields:
-            return {name: fill(text, {**self.context, **self.params, **given}) for name, text in self.target.fields.items()}
-        if self.target.body is not None:
-            return self.shaped(self.target.body, {**self.params, **given})
-        return {**given, "params": self.params, "callback": f"{config.PUBLIC_URL}/api/finished"}
+def shaped(content: object, values: dict[str, str], target: Target) -> object:
+    """The JSON of a plug-in. Checkboxes alone in a text become a list."""
+    if isinstance(content, dict):
+        return {key: shaped(value, values, target) for key, value in content.items()}
+    if isinstance(content, list):
+        return [shaped(value, values, target) for value in content]
+    if not isinstance(content, str):
+        return content
+    if (alone := config.VARIABLE.fullmatch(content.strip())) and (setting := target.form.get(alone[1])) and setting.type == "checkboxes":
+        return [choice for choice in values[alone[1]].split(",") if choice]
+    return fill(content, values)
 
 
-    def shaped(self, body: object, known: dict[str, str]) -> object:
-        """The JSON of a plug-in. Checkboxes alone in a text become a list."""
-        if isinstance(body, dict):
-            return {key: self.shaped(value, known) for key, value in body.items()}
-        if isinstance(body, list):
-            return [self.shaped(value, known) for value in body]
-        if not isinstance(body, str):
-            return body
-        if (alone := config.VARIABLE.fullmatch(body.strip())) and (setting := self.target.form.get(alone[1])) and setting.type == "checkboxes":
-            return [choice for choice in known[alone[1]].split(",") if choice]
-        return fill(body, known)
-
-
-def first_line(text: str) -> tuple[str, str]:
-    """A title and the rest: the first line, without its marks. One that is long, or alone, also stays in the text."""
-    line, _, rest = text.strip().partition("\n")
-    title = re.sub(r"^(subject|objet)\s*:\s*", "", line.strip().lstrip("#").strip().strip("*").strip(), flags=re.I).strip("*").strip()
-    if len(title) > 150:
-        return title[:149].rstrip() + "…", text
-    return title, rest.strip() or text
-
-
-class Runner:
-    def __init__(self, finished: Callable[[Job, Answer | None], None]) -> None:
-        """finished(job, answer): answer is None when the tool will answer later."""
-        self.finished = finished
-        self.pool = ThreadPoolExecutor(config.WORKERS, thread_name_prefix="tool")
-        self.readers = ThreadPoolExecutor(4, thread_name_prefix="read")  # apart: long agents do not make a metric wait
+class Tools:
+    def __init__(self) -> None:
         self.processes: dict[str, subprocess.Popen] = {}
-        self.cancelled: set[str] = set()
+        self.closed = False
         self.lock = threading.Lock()
 
-    def submit(self, job: Job) -> None:
-        (self.readers if job.target.kind == "read" else self.pool).submit(self.run, job)
-
-    def run(self, job: Job) -> None:
+    def do(self, task: Task) -> Answer | None:
+        """None: the tool will answer later."""
         try:
-            answer = {"command": self.command, "http": self.http, "grafana": self.grafana, "email": self.email, "read": self.read}[job.target.kind](job)
+            if task.tool in ("logs", "metric", "calendar"):
+                return {"logs": logs, "metric": metric, "calendar": calendar}[task.tool](task)
+            target = (config.AGENTS if task.tool == "agent" else config.ACTIONS).get(task.name)
+            if not target:
+                raise ValueError(f"{task.name}: {t('no longer configured')}")
+            return {"command": self.command, "http": self.http, "kafka": message, "grafana": grafana, "email": email}[target.kind](task, target)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
-            answer = Answer(UNREACHABLE, error=str(error) or type(error).__name__)
+            return Answer("unreachable", error=str(error) or type(error).__name__)
         except (ValueError, OSError, httpx.HTTPError, httpx.InvalidURL) as error:
-            answer = Answer("failed", error=str(error) or type(error).__name__)
+            return Answer("failed", error=str(error) or type(error).__name__)
         except Exception as error:
-            log.exception("%s failed", job.node.value)
-            answer = Answer("failed", error=type(error).__name__)
-        for attempt in range(5):  # the answer must not be lost to a short database outage
-            try:
-                return self.finished(job, answer)
-            except Exception:
-                log.exception("answer of %s not saved", job.node.value)
-                time.sleep(2 ** attempt)
+            log.exception("%s failed", task.name)
+            return Answer("failed", error=type(error).__name__)
 
-    def command(self, job: Job) -> Answer:
+    def command(self, task: Task, target: Target) -> Answer:
         """The text on standard input, the answer on standard output. No shell: a value cannot become a command."""
-        filled = {**job.known, **job.params}
-        args = [fill(arg, filled) for arg in job.target.command]
+        args = [fill(arg, known(task)) for arg in target.command]
         kept = {k: v for k, v in os.environ.items() if k not in SECRETS and not k.startswith("TISSERIN_")}
-        run_id = job.id.split(":")[0]
         with self.lock:
-            if run_id in self.cancelled:
+            if self.closed:
                 return Answer("failed", error=t("Cancelled"))
             process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-                                       env={**kept, **job.target.env, "TISSERIN_ID": job.id})
-            self.processes[job.id] = process
+                                       env={**kept, **target.env, "TISSERIN_ID": task.id})
+            self.processes[task.id] = process
         try:
-            out, err = process.communicate(job.text.encode(), timeout=config.TIMEOUT)
+            out, err = process.communicate(task.text.encode(), timeout=config.TIMEOUT)
         except subprocess.TimeoutExpired:
             kill(process)
             process.communicate()
             raise ValueError(t("Stopped after {minutes} min", minutes=config.TIMEOUT // 60))
         finally:
             with self.lock:
-                self.processes.pop(job.id, None)
+                self.processes.pop(task.id, None)
         result = out[:MAX_BYTES].decode("utf-8", "replace").replace("\x00", "").strip()
         if process.returncode:
             detail = err.decode("utf-8", "replace").replace("\x00", "").strip()[-1000:] or result[-1000:]
             return Answer("failed", result, t("Exit code {code}", code=process.returncode) + (f": {detail}" if detail else ""))
         return Answer(result=result)
 
-    def http(self, job: Job) -> Answer | None:
-        filled = {name: quote(value, safe="") for name, value in {**job.known, **job.params}.items()}
+    def http(self, task: Task, target: Target) -> Answer | None:
+        filled = {name: quote(value, safe="") for name, value in known(task).items()}
         end = time.monotonic() + config.TIMEOUT
-        with httpx.stream(job.target.method, fill(job.target.url, filled), json=job.request(), timeout=httpx.Timeout(config.TIMEOUT, connect=20),
-                          headers={"user-agent": "tisserin", "idempotency-key": job.id, **job.target.headers}) as answer:
+        with httpx.stream(target.method, fill(target.url, filled), json=request(task, target), timeout=httpx.Timeout(config.TIMEOUT, connect=20),
+                          headers={"user-agent": "tisserin", "idempotency-key": task.id, **target.headers}) as answer:
             text = body(answer, end)
             if not answer.is_success:
                 problem = refusal(text) or f"HTTP {answer.status_code}{': ' + text[:400] if text else ''}"
                 if answer.status_code == 503:
-                    return Answer(UNREACHABLE, error=problem)
+                    return Answer("unreachable", error=problem)
                 raise ValueError(problem)
             if answer.status_code == 202:
                 return None
@@ -183,40 +126,79 @@ class Runner:
             return Answer(result=text.strip())
         return parse_answer(found)
 
-    def grafana(self, job: Job) -> Answer:
-        return Answer(result=monitoring.BUILT_IN[job.node.value](job.context, job.params, job.text))
-
-    def read(self, job: Job) -> Answer:
-        node = job.node
-        try:
-            query = fill(node.value.strip(), job.context, quoted=True)
-            return Answer(result=monitoring.logs(query, node.minutes()) if node.type == "logs" else monitoring.metric(query))
-        except monitoring.ERRORS as problem:
-            return Answer("failed", error=f"{node.value}: {problem or type(problem).__name__}")
-
-    def email(self, job: Job) -> Answer:
-        message = mail.compose(mail.recipients(job.params["to"]), job.params["subject"], job.text, job.id)
-        try:
-            server = mail.connect()
-        except OSError as error:  # nothing was sent: it can be tried again
-            return Answer(UNREACHABLE, error=str(error) or type(error).__name__)
-        mail.send(server, message)
-        return Answer()
-
-    def stop(self, run_id: str) -> None:
-        """A cancelled run: its commands are killed."""
+    def stop(self, task_id: str) -> None:
+        """A cancelled task: its command is killed."""
         with self.lock:
-            self.cancelled.add(run_id)
-            for job_id, process in self.processes.items():
-                if job_id.startswith(f"{run_id}:"):
-                    kill(process)
+            if process := self.processes.get(task_id):
+                kill(process)
 
     def close(self) -> None:
-        self.pool.shutdown(wait=False, cancel_futures=True)
-        self.readers.shutdown(wait=False, cancel_futures=True)
         with self.lock:
+            self.closed = True
             for process in self.processes.values():
                 kill(process)
+
+
+def message(task: Task, target: Target) -> None:
+    """The tool knows a message sent twice by its id."""
+    try:
+        kafka.send(target.topic, request(task, target))
+    except RuntimeError as error:
+        return Answer("unreachable", error=f"{task.name}: {error}")
+    except ValueError as error:
+        raise ValueError(f"{task.name}: {error}") from error
+
+
+def grafana(task: Task, _: Target) -> Answer:
+    return Answer(result=monitoring.BUILT_IN[task.name](task.context, task.params, task.text))
+
+
+def email(task: Task, _: Target) -> Answer:
+    composed = mail.compose(mail.recipients(task.params["to"]), task.params["subject"], task.text, task.id)
+    try:
+        server = mail.connect()
+    except OSError as error:  # nothing was sent: it can be tried again
+        return Answer("unreachable", error=str(error) or type(error).__name__)
+    mail.send(server, composed)
+    return Answer()
+
+
+def logs(task: Task) -> Answer:
+    return read(task, monitoring.logs, int(task.params["minutes"]))
+
+
+def metric(task: Task) -> Answer:
+    return read(task, monitoring.metric)
+
+
+def read(task: Task, reading, *args) -> Answer:
+    try:
+        return Answer(result=reading(task.name, *args))
+    except monitoring.ERRORS as problem:
+        return Answer("failed", error=f"{task.name}: {problem or type(problem).__name__}")
+
+
+def calendar(task: Task) -> Answer:
+    """The iCalendar objects, unless they are those already held. An address in .ics is a file; any other, a CalDAV calendar."""
+    try:
+        target = config.CALENDARS[task.name]
+        is_file = target.url.split("?")[0].endswith(".ics") or "?" in target.url
+        with httpx.stream("GET" if is_file else "REPORT", target.url, timeout=SECONDS, follow_redirects=is_file,
+                          headers={"user-agent": "tisserin", **({} if is_file else {"depth": "1", "content-type": "application/xml"}), **target.headers},
+                          content=None if is_file else QUERY.format(start=task.params["start"], end=task.params["end"])) as answer:
+            if not answer.is_success:
+                raise ValueError(f"HTTP {answer.status_code}")
+            content = b""
+            for chunk in answer.iter_bytes():
+                content += chunk
+                if len(content) > 10 * MAX_BYTES:
+                    raise ValueError("calendar over 9 MB")
+        objects = [content.decode("utf-8", "replace")] if is_file else [
+            found.text for found in ElementTree.fromstring(content).iter("{urn:ietf:params:xml:ns:caldav}calendar-data") if found.text]
+    except (httpx.HTTPError, httpx.InvalidURL, KeyError, ValueError, ElementTree.ParseError) as error:
+        return Answer("failed", error=str(error) or type(error).__name__)
+    held = hashlib.sha256("\0".join(sorted(objects)).encode("utf-8", "replace")).hexdigest()
+    return Answer(result=json.dumps({"held": held} if held == task.params["held"] else {"held": held, "objects": objects}))
 
 
 def refusal(text: str) -> str:
@@ -233,17 +215,3 @@ def kill(process: subprocess.Popen) -> None:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-
-
-def parse_answer(found: dict) -> Answer:
-    """{result, error, status, url}, all optional."""
-    values = {k: (v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)).replace("\x00", "")
-              for k in ("status", "result", "error", "url") if (v := found.get(k)) is not None}
-    failed = values.get("status", "done") != "done" or "status" not in values and bool(values.get("error"))
-    url = values.get("url", "")
-    return Answer("failed" if failed else "done", values.get("result", ""), values.get("error", "") or (t("Stopped") if values.get("status") == "stopped" else t("The tool refused.") if failed else ""),
-                  url if url.startswith(("http://", "https://")) else "")
-
-
-def send(job: Job) -> None:
-    kafka.send(job.target.topic, job.request())

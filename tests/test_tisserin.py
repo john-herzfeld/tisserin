@@ -16,13 +16,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-from tisserin import app as web, calendars, config, db, engine, mail, monitoring, sso
+from tisserin import app as web, config, db, engine, mail, monitoring, queues, sso, triggers
 from tisserin.__main__ import main
 from tisserin.config import ZONE, Target
 from tisserin.graph import Graph, Node, activation_errors, as_value, calculate, key_value, meets, next_time, structure_errors, value_error, rework
-from tisserin.tools import Answer, first_line
+from tisserin.orders import first_line
 
-from .conftest import HOOK
+from .conftest import HOOK, WORKER
 
 
 def serve(handle):
@@ -97,10 +97,22 @@ def finish(client, **content):
     assert client.post("/api/finished", json=content, headers=HOOK).status_code == 202
 
 
+def settled():
+    """The engine has dealt with all that arrived."""
+    until(lambda: not db.query("SELECT 1 FROM inbox"))
+
+
+def started():
+    """How many workflows the signals started."""
+    settled()
+    return db.one("SELECT coalesce(sum(workflows), 0) AS n FROM signals")["n"]
+
+
 def announce(client, name, body, **headers):
+    before = started()
     answer = client.post(f"/api/signals/{name}", json=body, headers=HOOK | headers)
     assert answer.status_code == 202, answer.text
-    return answer.json()["started"]
+    return started() - before
 
 
 def alert(client, rule="memory", status="firing", severity="warning", folder="machines", **labels):
@@ -108,7 +120,9 @@ def alert(client, rule="memory", status="firing", severity="warning", folder="ma
     body = {"alerts": [{"status": status, "labels": {"alertname": rule.title(), "grafana_folder": folder, "severity": severity, **labels},
                         "annotations": {"summary": f"{rule} on {labels.get('host')}"}, "startsAt": since, "fingerprint": "f",
                         "generatorURL": f"http://grafana/alerting/grafana/{rule}/view?orgId=1"}]}
-    return client.post("/api/alerts", json=body, headers=HOOK).json()["started"]
+    before = started()
+    assert client.post("/api/alerts", json=body, headers=HOOK).status_code == 202
+    return started() - before
 
 
 def runs(client, workflow, count=1, status=None):
@@ -300,8 +314,8 @@ def test_what_a_tool_receives(client):
 def test_cancel_kills_the_command(client):
     w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", "slow")}, "p>a"), False).json()
     start(client, w, "p")
-    until(lambda: engine.runner.processes)
-    [process] = engine.runner.processes.values()
+    until(lambda: WORKER["it"].tools.processes)
+    [process] = WORKER["it"].tools.processes.values()
     assert client.post(f"/api/runs/{runs(client, w)[0]['id']}/cancel").status_code == 204
     assert process.wait(5) and runs(client, w)[0]["status"] == "cancelled"
 
@@ -312,12 +326,15 @@ def test_restart(client):
     w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", "slow"), "b": ("agent", name)}, "p>a", "p>b"), False).json()
     start(client, w, "p")
     [(_, step)] = received(name)
-    until(lambda: engine.runner.processes)
-    until(lambda: db.query("SELECT 1 FROM steps WHERE remote AND status = 'sent' AND run_id = %s", step.split(":")[0]))
-    engine.fail_interrupted()
+    until(lambda: WORKER["it"].tools.processes)
+    task = f"{step.split(':')[0]}:a"
+    until(lambda: not db.query("SELECT 1 FROM tasks WHERE id = %s", step))
+    db.query("UPDATE tasks SET worker = gen_random_uuid() WHERE id = %s", task)  # that of a worker nobody hears any more
+    queues.give_back()
+    settled()
     steps = {s["node_id"]: s for s in runs(client, w)[0]["steps"]}
     assert steps["a"]["error"] == "Interrupted by a restart." and steps["b"]["status"] == "sent"
-    engine.runner.stop(step.split(":")[0])
+    WORKER["it"].tools.stop(task)
 
 
 # --- going from node to node ----------------------------------------------------------
@@ -453,14 +470,11 @@ def test_a_slow_reading_delays_nothing(client, monkeypatch):
     received(name)
     assert time.monotonic() - began < 2
     assert outputs(client, runs(client, slow, 1, "done")[0])[-1] == "late"
-    # Interrupted by a restart, it is read again; a command is not run again.
-    run = db.one("SELECT id::text FROM runs WHERE workflow_id = %s", slow["id"])["id"]
-    db.query("UPDATE runs SET status = 'running' WHERE id = %s", run)
-    db.query("DELETE FROM steps WHERE run_id = %s AND node_id = 'z'", run)
-    db.query("UPDATE steps SET status = 'sent', output = '' WHERE run_id = %s", run)
-    engine.fail_interrupted()
-    engine.clock.wake.set()
-    assert outputs(client, runs(client, slow, 1, "done")[0])[-1] == "late"
+    # Its worker dies: it is read again.
+    start(client, slow, "m")
+    until(lambda: db.query("UPDATE tasks SET worker = gen_random_uuid() WHERE worker IS NOT NULL AND light AND run_id::text = %s RETURNING 1", runs(client, slow, 2)[0]["id"]))
+    queues.give_back()
+    assert outputs(client, runs(client, slow, 2, "done")[0])[-1] == "late"
 
 
 def test_a_long_loop_is_quick(client):
@@ -481,6 +495,7 @@ def test_old_runs_are_forgotten(client):
     w = save(client, graph({"p": ("prompt", "x"), "z": ("preview", "")}, "p>z"), False).json()
     for _ in range(22):
         start(client, w, "p")
+    settled()
     db.query("UPDATE runs SET created_at = created_at - interval '80 days' WHERE workflow_id = %s", w["id"])
     count = lambda: db.one("SELECT count(*) AS n, (SELECT count(*) FROM steps s JOIN runs r ON r.id = s.run_id WHERE r.workflow_id = %s) AS steps FROM runs WHERE workflow_id = %s", w["id"], w["id"])
     engine.forget()
@@ -495,7 +510,8 @@ def test_no_answer_expires(client):
     w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", name)}, "p>a"), False).json()
     start(client, w, "p")
     run_id = received(name)[0][1].split(":")[0]
-    until(lambda: db.query("UPDATE steps SET sent_at = now() - interval '25 hours' WHERE remote AND run_id = %s RETURNING 1", run_id))
+    until(lambda: not db.query("SELECT 1 FROM tasks WHERE run_id = %s", run_id)), settled()
+    until(lambda: db.query("UPDATE steps SET sent_at = now() - interval '25 hours' WHERE status = 'sent' AND run_id = %s RETURNING 1", run_id))
     engine.expire()
     assert runs(client, w, status="failed")
 
@@ -571,8 +587,8 @@ def test_filters(client):
     announce(client, "github.issue", ISSUE)
     assert received(passed)[0][0] == "it breaks" and received(merged)[0][0] == "Sort\n\nSignal github.issue:\n\nit breaks"
     assert not runs(client, stopped, 0)
-    refused = client.post(f"/api/workflows/{stopped['id']}/runs", json={"node": "s"})
-    assert refused.status_code == 422 and "An If stops" in refused.text
+    start(client, stopped, "s")  # asked for: the run is there, and says where it stopped
+    assert [s["status"] for s in runs(client, stopped, status="done")[0]["steps"]] == ["skipped"]
 
 
 def test_alert_reaches_only_what_is_linked(client):
@@ -903,6 +919,15 @@ def vevent(uid, start, *lines, length=1800):
     return "\r\n".join(["BEGIN:VEVENT", f"UID:{uid}", "DTSTAMP:20260101T000000Z", f"DTSTART:{start:%Y%m%dT%H%M%SZ}", f"DTEND:{end:%Y%m%dT%H%M%SZ}", *lines, "END:VEVENT"])
 
 
+def refresh(whole=False):
+    """The engine asks for the calendars, a worker reads them, the engine saves what they hold."""
+    with db.pool.connection() as conn:
+        conn.execute("UPDATE calendars SET asked_at = NULL" + (", held = ''" if whole else ""))
+        engine.calendars.ask(conn)
+    until(lambda: not db.query("SELECT 1 FROM tasks WHERE id LIKE 'calendar:%%'"))
+    settled()
+
+
 @pytest.fixture
 def team(monkeypatch):
     """A CalDAV calendar: its events, to change at will. down: it does not answer."""
@@ -919,7 +944,6 @@ def team(monkeypatch):
             f"<d:response><d:propstat><d:prop><c:calendar-data>{e.replace('&', '&amp;').replace('<', '&lt;')}</c:calendar-data></d:prop></d:propstat></d:response>" for e in whole) + "</d:multistatus>"
     server, held.address = serve(handle)
     monkeypatch.setattr(config, "CALENDARS", {"team": Target("http", url=f"{held.address}/team/", headers={"Authorization": "Basic x"})})
-    calendars.seen.clear(), calendars.problems.clear()
     db.query("DELETE FROM occurrences"), db.query("DELETE FROM calendars")
     yield held
     server.shutdown()
@@ -937,7 +961,7 @@ def test_an_event_starts_a_workflow(client, team):
     now = datetime.now(timezone.utc).replace(microsecond=0)
     team.events = [vevent("talk/1", now + timedelta(seconds=2), "SUMMARY:Talk with Ana", "DESCRIPTION:Bring the numbers\\, all of them", "LOCATION:Lyon",
                           "CATEGORIES:Sales,Visit", "ATTENDEE;CN=Ana:mailto:ana@x.test", length=2)]
-    calendars.refresh()
+    refresh()
     assert team.asked[0][:2] == ("REPORT", "Basic x") and "time-range" in team.asked[0][2]
     [event] = client.get("/api/events").json()["events"]
     assert (event["value"], event["title"], event["categories"]) == ("team/talk/1", "Talk with Ana", ["Sales", "Visit"])
@@ -953,8 +977,7 @@ def test_an_event_starts_a_workflow(client, team):
     assert {r["output"] for r in db.query("SELECT output FROM runs WHERE workflow_id = %s", w["id"])} == {"start", "end"}
     known = db.one("SELECT context FROM runs WHERE workflow_id = %s LIMIT 1", w["id"])["context"]
     assert (known["title"], known["category"], known["place"], known["guests"], known["calendar"]) == ("Talk with Ana", "Sales, Visit", "Lyon", "Ana", "team")
-    calendars.seen.clear()
-    calendars.refresh()  # read again just after: nothing starts twice
+    refresh(whole=True)  # read again just after: nothing starts twice
     time.sleep(1)
     engine.fire_due()
     assert len(REQUESTS[one]) == 2 and len(REQUESTS[whole]) == 1
@@ -964,23 +987,23 @@ def test_a_run_follows_its_event(client, team):
     day = (datetime.now(ZONE) + timedelta(days=3)).replace(hour=9, minute=0, second=0, microsecond=0)
     utc = day.astimezone(timezone.utc)
     team.events = [vevent("daily", utc, "SUMMARY:Report", "RRULE:FREQ=DAILY;COUNT=3")]
-    calendars.refresh()
+    refresh()
     _, w = waiting(client, "team/daily", before="30")
     at = lambda: (found := client.get(f"/api/workflows/{w['id']}").json()["triggers"][0]["next_at"]) and datetime.fromisoformat(found)  # noqa: E731
     assert at() == day - timedelta(minutes=30)
     team.events = [vevent("daily", utc, "SUMMARY:Report", "RRULE:FREQ=DAILY;COUNT=3", f"EXDATE:{utc:%Y%m%dT%H%M%SZ}")]
-    calendars.refresh()
+    refresh()
     assert at() == day + timedelta(days=1, minutes=-30)
     team.down = True
-    calendars.refresh()
+    refresh()
     assert at() and "503" in client.get("/api/events").json()["problems"]["team"]
     team.down, team.events = False, []
-    calendars.refresh()
+    refresh()
     assert at() is None and client.get("/api/events").json() == {"problems": {}, "events": []}
     # As a file, with a whole day and a time without a zone.
     config.CALENDARS["team"] = Target("http", url=f"{team.address}/team.ics")
     team.events = ["BEGIN:VEVENT\r\nUID:daily\r\nDTSTAMP:20260101T000000Z\r\n" + f"DTSTART;VALUE=DATE:{day:%Y%m%d}\r\nEND:VEVENT", "BEGIN:VEVENT\r\nUID:broken\r\nEND:VEVENT"]
-    calendars.refresh()
+    refresh()
     assert team.asked[-1][0] == "GET" and at() == day.replace(hour=0) - timedelta(minutes=30)
     content = db.one("SELECT content FROM occurrences WHERE uid = 'daily'")["content"]
     assert content["start"] == content["end"] == f"{day:%Y-%m-%d}" and content["title"] == "Untitled"
@@ -989,7 +1012,7 @@ def test_a_run_follows_its_event(client, team):
 def test_events_missed_during_an_outage(client, team):
     now = datetime.now(timezone.utc).replace(microsecond=0)
     team.events = [vevent("hourly", now - timedelta(hours=5, minutes=30), "SUMMARY:Often", "RRULE:FREQ=HOURLY;COUNT=20"), vevent("once", now - timedelta(hours=2), "SUMMARY:Once")]
-    calendars.refresh()
+    refresh()
     found, w = waiting(client, "team")
     db.query("UPDATE triggers SET next_at = %s WHERE workflow_id = %s", now - timedelta(hours=4, minutes=30), w["id"])
     received(found, 2)
@@ -1001,7 +1024,7 @@ def test_events_missed_during_an_outage(client, team):
     late, _ = waiting(client, "team/category:Late")
     team.events += [vevent("late", now - timedelta(seconds=1), "SUMMARY:Late", "CATEGORIES:Late"), vevent("old", now - timedelta(hours=1), "SUMMARY:Old", "CATEGORIES:Late")]
     db.query("UPDATE calendars SET read_at = %s", now - timedelta(seconds=30))
-    calendars.refresh()
+    refresh()
     assert received(late)[0][0].startswith("Late")
     time.sleep(0.3)
     assert len(REQUESTS[late]) == 1
@@ -1013,7 +1036,7 @@ def test_run_an_event_by_hand(client, team):
     run = lambda output="start": client.post(f"/api/workflows/{w['id']}/runs", json={"node": "e", "output": output})  # noqa: E731
     assert "calendar" in run().text and run().status_code == 422 and run("").status_code == 400
     team.events = [vevent("x", now + timedelta(days=9), "SUMMARY:Coming"), vevent("y", now + timedelta(days=1), "SUMMARY:Other")]
-    calendars.refresh()
+    refresh()
     assert run().status_code == 201 and received(found)[0][0].startswith("Coming")
     assert [(e["text"]) for e in activation_errors(Graph.model_validate(graph({"e": ("event", "gone/x"), "a": ("agent", found)}, "e:start>a")))] == ["Choose an event."]
 
@@ -1077,7 +1100,8 @@ def test_config(client):
 def test_unknown_answers_are_ignored(client):
     finish(client, id=f"{uuid.uuid4()}:a", result="x")
     finish(client, id="-" * 36 + ":a", result="x")
-    engine.finish("nothing", Answer())
+    finish(client, id="nothing", result="x")
+    settled()
 
 
 def test_command_line(client, capsys):
@@ -1416,7 +1440,7 @@ def test_a_message_read_twice_starts_one_run(client):
     w = save(client, graph({"k": ("kafka", "bank.empty"), "a": ("agent", "echo")}, "k>a")).json()
     followed("bank.empty")
     for _ in range(2):
-        engine.on_topic("bank.empty", 0, 100, {"text": "once"})
+        triggers.topic("bank.empty", 0, 100, {"text": "once"})
     assert len(runs(client, w, status="done")) == 1
 
 
@@ -1451,13 +1475,12 @@ def test_a_message_too_long_for_kafka_stops_only_its_run(client):
     w = save(client, graph({"p": ("prompt", "x"), "l": ("agent", "echo"), "a": ("agent", "queue")}, "l>a"), False).json()
     with db.pool.connection() as conn:
         run_id = engine.start_run(conn, w["id"], w["graph"], "l", output='"' * 600_000)  # twice as long in JSON
-    engine.clock.wake.set()
     until(lambda: db.query("SELECT 1 FROM runs WHERE id = %s AND status = 'failed'", run_id))
     assert "too large" in db.one("SELECT error FROM steps WHERE run_id = %s AND node_id = 'a'", run_id)["error"]
 
 
 def test_a_tool_that_restarts_is_asked_again(client, monkeypatch):
-    monkeypatch.setattr(engine, "RETRY_EVERY", "0 seconds")
+    monkeypatch.setattr(queues, "RETRY_EVERY", "0 seconds")
     answers = iter([(503, "starting"), (503, "starting"), (200, "ready")])
     server, url = serve(lambda *_: next(answers))
     config.AGENTS["waking"] = Target("http", url=url)
@@ -1468,8 +1491,8 @@ def test_a_tool_that_restarts_is_asked_again(client, monkeypatch):
     server.shutdown()
     w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", "gone")}, "p>a"), False).json()
     start(client, w, "p")
-    until(lambda: db.query("SELECT 1 FROM steps WHERE retry_at IS NOT NULL AND run_id = %s", runs(client, w)[0]["id"]))
-    monkeypatch.setattr(engine, "RETRY_FOR", "0 seconds")
+    until(lambda: db.query("SELECT 1 FROM tasks WHERE first_at < now() - interval '1 second' AND run_id = %s", runs(client, w)[0]["id"]))
+    monkeypatch.setattr(queues, "RETRY_FOR", "0 seconds")
     assert "refused" in runs(client, w, status="failed")[0]["steps"][0]["error"]
 
 

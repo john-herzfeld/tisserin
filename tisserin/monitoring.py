@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from . import config
-from .config import ALERT, GRAFANA, LOKI, PROMETHEUS, ZONE
+from .config import GRAFANA, LOKI, PROMETHEUS, ZONE
 from .i18n import said, t
 from .web import fetch
 
