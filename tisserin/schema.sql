@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS steps (
     finished_at timestamptz,
     PRIMARY KEY (run_id, key)
 );
+-- A tool that could not be reached: when to ask it again.
+ALTER TABLE steps ADD COLUMN IF NOT EXISTS retry_at timestamptz;
 CREATE INDEX IF NOT EXISTS steps_open ON steps (status) WHERE status IN ('queued', 'sent');
 
 -- What applications announced, kept 30 days. The same id received twice starts nothing the second time.

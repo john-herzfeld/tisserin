@@ -59,7 +59,7 @@ An action has `"action": "github.comment"` instead of `"agent"`. The tool answer
 - **now**: plain text, or `{"result": "…", "url": "https://…"}`, or `{"error": "…"}`. `url` is where to see the work: the editor links to it.
 - **later**: status `202`, then a `POST` to `callback` with `{"id": "6f1c…:a1", "result": "…"}`, within 24 hours. An answer that comes after a failure resumes the workflow where it stopped.
 
-`id` is also in the `Idempotency-Key` header.
+`id` is also in the `Idempotency-Key` header. A tool that cannot be reached, or answers `503`, is asked again for 10 minutes.
 
 When an agent finishes by itself, outside any workflow, `POST /api/finished` with `{"agent": "reviewer", "result": "…"}` starts the workflows that begin with it.
 
@@ -81,7 +81,15 @@ For alerts to arrive, add a contact point of type *Webhook* in Grafana with the 
 
 ### Kafka
 
-With `KAFKA_BOOTSTRAP`, signals are also read from `tisserin.signals.<app>.<what-happened>`, and answers from `tisserin.finished`, in the same formats.
+Kafka is optional. With `KAFKA_BOOTSTRAP`, any topic you already have can start workflows:
+
+```sh
+TISSERIN_SIGNAL_SHOP_ORDER=kafka:orders.events | number=order.id, title=order.name, text=order.summary
+```
+
+The fields are read as in any other [signal](#signals). Tisserin never creates this topic, and starts with the messages that arrive after you declare it. **Each message starts the workflows that wait for it, and is kept 30 days**: what goes in the topic, and how much, is up to you. A **Filter** node sorts what is left.
+
+Signals without a topic of their own are also read from `tisserin.signals.<app>.<what-happened>`, and answers from `tisserin.finished`, in the same formats.
 
 Tools that already speak over Kafka keep their own topics and words:
 

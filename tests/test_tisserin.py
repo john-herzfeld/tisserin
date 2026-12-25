@@ -947,6 +947,52 @@ def test_a_tool_keeps_its_own_words(client):
     assert step["url"] == "https://office/s1"
 
 
+@needs_kafka
+def test_a_topic_of_an_application(client):
+    """What it held before starts nothing; two signals may read it; what is not JSON is a text."""
+    from confluent_kafka import Producer
+
+    from tisserin import kafka
+    paid = save(client, graph({"s": ("signal", "bank.paid"), "a": ("agent", "echo")}, "s>a")).json()
+    audit = save(client, graph({"s": ("signal", "bank.audit"), "a": ("agent", "echo")}, "s>a")).json()
+    kafka.send("bank.events", {"payment": {"amount": 20, "label": "new"}})
+    [run] = runs(client, paid, status="done")
+    assert outputs(client, run) == ["new"] and len(runs(client, audit)) == 1
+    assert db.one("SELECT context FROM runs WHERE id = %s", run["id"])["context"]["amount"] == "20"
+    assert not db.query("SELECT 1 FROM signals WHERE content->>'text' = 'old'")
+    producer = Producer(kafka.SERVERS)
+    producer.produce("bank.events", b"plain \xff text")
+    producer.flush(10)
+    assert outputs(client, runs(client, audit, 2, "done")[0]) == ["plain \ufffd text"]
+
+
+@needs_kafka
+def test_a_message_too_long_for_kafka_stops_only_its_run(client):
+    w = save(client, graph({"p": ("prompt", "x"), "l": ("agent", "echo"), "a": ("agent", "queue")}, "l>a"), False).json()
+    with db.pool.connection() as conn:
+        run_id = engine.start_run(conn, w["id"], w["graph"], "l", output='"' * 600_000)  # twice as long in JSON
+    engine.clock.wake.set()
+    until(lambda: db.query("SELECT 1 FROM runs WHERE id = %s AND status = 'failed'", run_id))
+    assert "too large" in db.one("SELECT error FROM steps WHERE run_id = %s AND node_id = 'a'", run_id)["error"]
+
+
+def test_a_tool_that_restarts_is_asked_again(client, monkeypatch):
+    monkeypatch.setattr(engine, "RETRY_EVERY", "0 seconds")
+    answers = iter([(503, "starting"), (503, "starting"), (200, "ready")])
+    server, url = serve(lambda *_: next(answers))
+    config.AGENTS["waking"] = Target("http", url=url)
+    config.AGENTS["gone"] = Target("http", url="http://127.0.0.1:1")
+    w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", "waking")}, "p>a"), False).json()
+    start(client, w, "p")
+    assert outputs(client, runs(client, w, status="done")[0]) == ["ready"]
+    server.shutdown()
+    w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", "gone")}, "p>a"), False).json()
+    start(client, w, "p")
+    until(lambda: db.query("SELECT 1 FROM steps WHERE retry_at IS NOT NULL AND run_id = %s", runs(client, w)[0]["id"]))
+    monkeypatch.setattr(engine, "RETRY_FOR", "0 seconds")
+    assert "refused" in runs(client, w, status="failed")[0]["steps"][0]["error"]
+
+
 def test_import(client):
     graph = {"nodes": [{"id": "p", "type": "prompt", "value": "Hi"}, {"id": "a", "type": "agent", "value": "elsewhere"}], "edges": [{"source": "p", "target": "a"}]}
     made = client.post("/api/workflows", json={"name": "Copy", "graph": graph, "layout": {"p": {"x": 5}, "gone": {"x": 1}}, "enabled": True}).json()

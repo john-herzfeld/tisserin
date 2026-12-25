@@ -21,8 +21,21 @@ if os.environ.get("KAFKA_BOOTSTRAP"):
         "TISSERIN_AGENT_QUEUE": "kafka:queue",
         "TISSERIN_AGENT_OFFICE": "kafka:office | agent={{agent}}, prompt={{text}}, origin={{id}}, level={{level=low}}",
         "TISSERIN_ANSWER_OFFICE": "kafka:office-finished | id={{origin}}, url=https://office/{{session}}",
+        "TISSERIN_SIGNAL_BANK_PAID": "kafka:bank.events | amount=payment.amount, text=payment.label",
+        "TISSERIN_SIGNAL_BANK_AUDIT": "kafka:bank.events",
         "TISSERIN_SIGNAL_GRAFANA_ALERT": "status, rule, title, folder=domain, severity, labels",
     })
+
+    from confluent_kafka import Producer
+    from confluent_kafka.admin import AdminClient, NewTopic
+    # A topic that lived before Tisserin, and what it held.
+    servers = {"bootstrap.servers": os.environ["KAFKA_BOOTSTRAP"]}
+    admin = AdminClient(servers)
+    admin.create_topics([NewTopic("bank.events", num_partitions=2)])["bank.events"].result()
+    old = Producer(servers)
+    for partition in range(2):
+        old.produce("bank.events", b'{"payment": {"amount": 1, "label": "old"}}', partition=partition)
+    old.flush(10)
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

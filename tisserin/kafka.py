@@ -1,4 +1,5 @@
-"""Optional: signals and answers read from Kafka, requests sent to it. Only used when KAFKA_BOOTSTRAP is set."""
+"""Optional: signals and answers read from Kafka, requests sent to it. Only used when KAFKA_BOOTSTRAP is set.
+A signal may name a topic of its own: it belongs to its application, so it is neither created nor read from its beginning."""
 import json
 import logging
 import threading
@@ -30,10 +31,13 @@ def create_topics(topics: list[str]) -> None:
 
 
 def send(topic: str, content: dict) -> None:
-    from confluent_kafka import Producer
+    from confluent_kafka import KafkaException, Producer
     errors = []
     producer = Producer({**SERVERS, "message.timeout.ms": 10_000})
-    producer.produce(topic, json.dumps(content, ensure_ascii=False).encode(), on_delivery=lambda error, _: errors.append(error))
+    try:
+        producer.produce(topic, json.dumps(content, ensure_ascii=False).encode(), on_delivery=lambda error, _: errors.append(error))
+    except KafkaException as error:  # refused at once, too long for example: sending it again would change nothing
+        raise ValueError(error.args[0].str()) from error
     producer.flush(12)
     if errors != [None]:
         raise RuntimeError(f"message not delivered to Kafka: {errors}")
@@ -50,6 +54,30 @@ def translate(content: dict, fields: dict[str, str]) -> dict:
         except ValueError:
             return ""
     return {**content, **{name: value(template) for name, template in fields.items()}}
+
+
+def content_of(raw: bytes | None) -> object:
+    """JSON, or else the text as it is."""
+    try:
+        return json.loads(raw or b"")
+    except ValueError:
+        return (raw or b"").decode("utf-8", "replace")
+
+
+def start_at_the_end(topics: set[str]):
+    """The first time a topic of an application is read, what it already holds starts nothing. Its place is saved at once: what
+    comes while Tisserin is stopped is read afterwards."""
+    def assigned(consumer, partitions) -> None:
+        new = [p for p in consumer.committed([p for p in partitions if p.topic in topics], timeout=10) if p.offset < 0]
+        for partition in new:
+            partition.offset = consumer.get_watermark_offsets(partition, timeout=10)[1]
+        if new:
+            consumer.commit(offsets=new, asynchronous=False)
+        ends = {(p.topic, p.partition): p.offset for p in new}
+        for partition in partitions:
+            partition.offset = ends.get((partition.topic, partition.partition), partition.offset)
+        consumer.assign(partitions)
+    return assigned
 
 
 class Listener(threading.Thread):
@@ -69,11 +97,15 @@ class Listener(threading.Thread):
     def listen(self) -> None:
         from confluent_kafka import Consumer
         answers = {FINISHED: {}, **ANSWERS}
-        topics = [*answers, *(SIGNAL + name for name in SIGNALS)]
-        create_topics(sorted({*topics, *(target.topic for target in (*AGENTS.values(), *ACTIONS.values()) if target.topic)}))
+        signals: dict[str, list[str]] = {}
+        for name, signal in SIGNALS.items():
+            signals.setdefault(signal.topic or SIGNAL + name, []).append(name)
+        theirs = {signal.topic for signal in SIGNALS.values() if signal.topic} - set(answers)
+        topics = sorted({*answers, *signals})
+        create_topics(sorted({*topics, *(target.topic for target in (*AGENTS.values(), *ACTIONS.values()) if target.topic)} - theirs))
         consumer = Consumer({**SERVERS, "group.id": "tisserin", "auto.offset.reset": "earliest", "enable.auto.commit": False,
                              "topic.metadata.refresh.interval.ms": 10_000})
-        consumer.subscribe(topics)
+        consumer.subscribe(topics, on_assign=start_at_the_end(theirs))
         try:
             while not self.stopping.is_set():
                 message = consumer.poll(1)
@@ -83,14 +115,17 @@ class Listener(threading.Thread):
                     log.warning("Kafka: %s", message.error())
                     continue
                 # Another error leaves listen() without committing: the message will be read again.
+                topic, place = message.topic(), f"{message.partition()}-{message.offset()}"
                 try:
-                    content = json.loads(message.value())
-                    if message.topic() in answers:
-                        self.on_finished(translate(content, answers[message.topic()]))
-                    else:  # the place of a message is its id, unless the application gives one
-                        self.on_signal(message.topic().removeprefix(SIGNAL), content, f"{message.partition()}-{message.offset()}")
+                    if topic in answers:
+                        self.on_finished(translate(json.loads(message.value()), answers[topic]))
+                    for name in signals.get(topic, []):  # the place of a message is its id, unless the application gives one
+                        if topic in theirs:
+                            self.on_signal(name, content_of(message.value()), f"{topic}:{place}")
+                        else:
+                            self.on_signal(name, json.loads(message.value()), place)
                 except (ValueError, KeyError, TypeError, AttributeError) as error:
-                    log.error("unreadable message skipped (%s, offset %s): %s", message.topic(), message.offset(), error)
+                    log.error("unreadable message skipped (%s, offset %s): %s", topic, message.offset(), error)
                 consumer.commit(message, asynchronous=False)
         finally:
             consumer.close()

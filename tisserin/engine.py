@@ -20,6 +20,8 @@ STEP = re.compile(r"([0-9a-f-]{36}):([A-Za-z0-9-]{1,40}(?:~\d+)?)")
 # A tool that never answers: the run does not stay open forever.
 REMOTE_TIMEOUT = "24 hours"
 KEEP_SIGNALS = "30 days"
+# A tool that is restarting: it is asked again, for a while.
+RETRY_EVERY, RETRY_FOR = "10 seconds", "10 minutes"
 
 
 def sync_triggers(conn, workflow_id: int, graph: Graph, enabled: bool) -> None:
@@ -228,7 +230,7 @@ def send_queued() -> None:
         with db.pool.connection() as conn:
             step = conn.execute(
                 """SELECT s.run_id::text, s.key, s.node_id, s.input, r.graph, r.context FROM steps s JOIN runs r ON r.id = s.run_id
-                   WHERE s.status = 'queued' AND r.status = 'running'
+                   WHERE s.status = 'queued' AND r.status = 'running' AND (s.retry_at IS NULL OR s.retry_at <= now())
                    ORDER BY s.created_at, s.key LIMIT 1 FOR UPDATE OF s SKIP LOCKED""").fetchone()
             if not step:
                 return
@@ -241,12 +243,11 @@ def send_queued() -> None:
                 if not target:
                     raise ValueError(t("no longer configured"))
                 job = Job(f"{step['run_id']}:{step['key']}", node, target, step["input"], step["context"])
+                if is_kafka := target.kind == "kafka":
+                    tools.send(job)
             except ERRORS as problem:
                 settle(conn, step["run_id"], step["key"], Answer("failed", error=f"{node.value}: {problem or type(problem).__name__}"))
                 continue
-            is_kafka = target.kind == "kafka"
-            if is_kafka:
-                tools.send(job)
             conn.execute("UPDATE steps SET status = 'sent', remote = %s, sent_at = now() WHERE run_id = %s AND key = %s",
                          (is_kafka, step["run_id"], step["key"]))
         if not is_kafka:
@@ -293,7 +294,12 @@ def on_answer(job: Job, answer: Answer | None) -> None:
     if answer is None:
         run_id, key = job.id.split(":")
         db.query("UPDATE steps SET remote = true WHERE run_id = %s AND key = %s", run_id, key)
-    else:
+    elif answer.status != tools.UNREACHABLE:
+        finish(job.id, answer)
+    elif not db.query(f"""UPDATE steps SET status = 'queued', retry_at = now() + interval '{RETRY_EVERY}'
+                          WHERE run_id = %s AND key = %s AND status = 'sent' AND created_at > now() - interval '{RETRY_FOR}'
+                          RETURNING 1""", *job.id.split(":")):
+        answer.status = "failed"
         finish(job.id, answer)
 
 

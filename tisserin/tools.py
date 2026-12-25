@@ -25,9 +25,12 @@ log = logging.getLogger("tisserin.tools")
 SECRETS = {"DATABASE_URL", "GRAFANA_TOKEN", "LOKI_TOKEN", "PROMETHEUS_TOKEN"}
 
 
+UNREACHABLE = "unreachable"  # the tool got nothing: it can be asked again
+
+
 @dataclass
 class Answer:
-    status: str = "done"
+    status: str = "done"  # done, failed or unreachable
     result: str = ""
     error: str = ""
     url: str = ""
@@ -78,6 +81,8 @@ class Runner:
     def run(self, job: Job) -> None:
         try:
             answer = {"command": self.command, "http": self.http, "grafana": self.grafana}[job.target.kind](job)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+            answer = Answer(UNREACHABLE, error=str(error) or type(error).__name__)
         except (ValueError, OSError, httpx.HTTPError, httpx.InvalidURL) as error:
             answer = Answer("failed", error=str(error) or type(error).__name__)
         except Exception as error:
@@ -124,7 +129,10 @@ class Runner:
                           headers={"user-agent": "tisserin", "idempotency-key": job.id, **job.target.headers}) as answer:
             text = body(answer, end)
             if not answer.is_success:
-                raise ValueError(f"HTTP {answer.status_code}{': ' + text[:400] if text else ''}")
+                problem = f"HTTP {answer.status_code}{': ' + text[:400] if text else ''}"
+                if answer.status_code == 503:
+                    return Answer(UNREACHABLE, error=problem)
+                raise ValueError(problem)
             if answer.status_code == 202:
                 return None
         try:
