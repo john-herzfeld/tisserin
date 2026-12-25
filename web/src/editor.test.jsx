@@ -650,6 +650,8 @@ test("a node in a loop says how far it is, and its steps are listed on demand", 
   assert.equal(shown("b").querySelector(".badge").textContent, "Queued")
   assert.ok(!shown("b").querySelector(".node-progress"))
   assert.equal(document.querySelector(".line-progress").textContent, "1,340 / 2,0002 failed")
+  await click(button("Retry"))
+  assert.deepEqual(calls.find(([method, path]) => method === "POST" && path.endsWith("/retry")), ["POST", "runs/r/retry", { node: "a" }])
   assert.equal(all("td button.link").length, 2)
   await click(document.querySelector("td button.link"))
   assert.deepEqual(all("td button.link").map(b => b.textContent).slice(1, 5), ["1", "2", "3", "4"])

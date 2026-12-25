@@ -492,6 +492,38 @@ def test_what_waits_for_a_worker_is_counted_apart(client, monkeypatch):
     assert counts() == {"done": 100}
 
 
+def test_only_what_failed_is_done_again(client):
+    first, then = agent(), agent()
+    w = save(client, graph({"p": ("prompt", '["a", "b", "c"]'), "e": ("foreach", ""), "a": ("agent", first), "k": ("collect", "items"), "z": ("agent", then)}, "p>e", "e>a", "a>k", "k>z"), False).json()
+    start(client, w, "p")
+    asked = {text: step for text, step in received(first, 3)}
+    for text, step in asked.items():
+        finish(client, id=step, **({"error": "busy"} if text == "b" else {"result": text.upper()}))
+    run = runs(client, w, 1, "failed")[0]
+    again = lambda node: client.post(f"/api/runs/{run['id']}/retry", json={"node": node}).status_code  # noqa: E731
+    assert [again("k"), again("z"), again("a")] == [409, 409, 202]
+    assert received(first, 4)[-1] == ("b", asked["b"])
+    assert runs(client, w, 1, "running") and again("a") == 409
+    finish(client, id=asked["b"], result="B")
+    text, step = received(then)[0]
+    assert json.loads(text) == ["A", "B", "C"]
+    finish(client, id=step, result="ok")
+    runs(client, w, 1, "done")
+
+
+def test_a_field_is_read_again_from_its_cable(client, monkeypatch):
+    seen = []
+    server, address = serve(lambda handler, body: seen.append((handler.path, json.loads(body))) or ((400, "no") if len(seen) == 1 else (200, "{}")))
+    monkeypatch.setitem(config.ACTIONS, "plugin.tickets", replace(config.ACTIONS["plugin.tickets"], url=address + "/{{level}}"))
+    run = ran(client, with_params(graph({"p": ("prompt", "text"), "q": ("prompt", "a title"), "t": ("action", "plugin.tickets")}, "p>t", "q>t@set.title"), "t", team="ops", level="high"))
+    assert run["status"] == "failed" and client.post(f"/api/runs/{run['id']}/retry", json={"node": "t"}).status_code == 202
+    until(lambda: len(seen) == 2)
+    settled()
+    assert seen[0] == seen[1] and "a title" in json.dumps(seen[1])
+    assert until(lambda: db.one("SELECT status FROM runs WHERE id = %s", run["id"])["status"] == "done")
+    server.shutdown()
+
+
 def test_a_long_loop_is_quick(client):
     chain = {f"m{i}": ("math", "add") for i in range(8)}
     ids = ["p", "e", *chain, "k", "z"]

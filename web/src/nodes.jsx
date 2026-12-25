@@ -164,7 +164,7 @@ function Card({ id, type, data, selected }) {
         {!touch && <button className="node-button nodrag" aria-label={collapsed ? t("Expand this node") : t("Collapse this node")} aria-expanded={!collapsed}
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}
         <Icon name={family} className="size-3.5 shrink-0 node-glyph" />
-        <span className="truncate flex-1" title={name}>{role}{chosen && <span className="node-chosen">{chosen}</span>}</span>
+        <span className="truncate flex-1" title={name}>{isRole(family) && chosen || role}{!isRole(family) && chosen && <span className="node-chosen">{chosen}</span>}</span>
         {step && !step.off && <a className={`badge badge-xs ${STEPS[step.status][1]}`} title={step.error || t("Last run")}
           href={step.url || undefined} target="_blank" rel="noreferrer">{STEPS[step.status][0]}</a>}
         {canLaunch && !touch && <button className="node-button nodrag" disabled={busy} onClick={() => launch(id, firstOutput(type))} aria-label={t("Run")}

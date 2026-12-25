@@ -16,7 +16,7 @@ export function progressOf(steps) {
     queued: n("queued") + n("waiting"), over: n("done") + n("failed") + n("skipped"), total: Object.values(counts).reduce((a, b) => a + b, 0) }
 }
 
-const number = n => n.toLocaleString(settings.lang)
+export const number = n => n.toLocaleString(settings.lang)
 
 function Bar({ of }) {
   return <div className="progress-bar" role="progressbar" aria-valuenow={of.over} aria-valuemin={0} aria-valuemax={of.total}>

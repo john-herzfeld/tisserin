@@ -2,7 +2,7 @@
 
 Visual workflows for the agents and tools you already have.
 
-Tisserin (French for the weaver bird, which builds its nests in colonies) connects **what starts something** (a schedule, a webhook, a Grafana alert) to **what does the work** (your agents, your scripts, your APIs). You draw the workflow in the browser; an engine runs it, on one machine or on many. Your tools are declared in environment variables: there is no plugin to write.
+Tisserin (French for the weaver bird, which builds its nests in colonies) connects **what starts something** (a schedule, a webhook, a Grafana alert) to **what does the work** (your agents, your scripts, your APIs). You draw the workflow in the browser; an engine runs it, on one machine or on many. Your tools are declared in environment variables, and an action with its own fields is a small YAML file: there is no code to write.
 
 ![A GitHub issue and a prompt go to an agent, whose answer becomes a comment](docs/editor.png)
 
@@ -237,7 +237,7 @@ tisserin engine & tisserin worker & tisserin web
 ## Good to know
 
 - Times follow `TISSERIN_TIMEZONE`. After an outage, a missed time runs once.
-- Signals are kept for 30 days. Runs are kept for 90 (`TISSERIN_KEEP_DAYS`), and the last 20 of each workflow always are. ▶ on a signal replays the last one received.
+- Signals are kept for 30 days. **Retry** in the runs does again only what failed at a node, with the same input, and the run goes on from there. Runs are kept for 90 (`TISSERIN_KEEP_DAYS`), and the last 20 of each workflow always are. ▶ on a signal replays the last one received.
 - `/metrics` can be read by Prometheus: runs, signals, what waits, and how many engines and workers are alive.
 
 ## License

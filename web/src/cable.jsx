@@ -2,6 +2,7 @@ import { BaseEdge, EdgeLabelRenderer, EdgeToolbar, useEdges, useNodesStore } fro
 import { useContext } from "react"
 import { Icon } from "./icons.jsx"
 import { Editor } from "./nodes.jsx"
+import { number } from "./progress.jsx"
 import { draw, labels, routes, unmoved } from "./routes.js"
 import { t } from "./settings.js"
 
@@ -37,7 +38,7 @@ function Cable({ id, selected, interactionWidth, ...ends }) {
   const way = ways[id] ?? [[ends.sourceX, ends.sourceY], [ends.targetX, ends.targetY]], [x, y] = places[id] ?? way[0], count = counts[id]
   return <>
     <BaseEdge id={id} path={draw(way)} interactionWidth={interactionWidth} />
-    {count > 1 && !selected && <EdgeLabelRenderer><span className="cable-count" style={{ transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` }}>×{count}</span></EdgeLabelRenderer>}
+    {count > 1 && !selected && <EdgeLabelRenderer><span className="cable-count" style={{ transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` }}>×{number(count)}</span></EdgeLabelRenderer>}
     <EdgeToolbar edgeId={id} x={x} y={y} isVisible={!!selected} className="nodrag nopan" style={{ pointerEvents: "all", zIndex: 1001 }}>
       <button className="cable-cut" aria-label={t("Delete this cable")} title={t("Delete this cable")} onClick={() => cut(id)}><Icon name="close" /></button>
     </EdgeToolbar>

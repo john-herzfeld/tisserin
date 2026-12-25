@@ -169,6 +169,20 @@ class Progress:
         else:
             self.add(node, parent, "sent", input=data)
 
+    def retry(self, node_id: str) -> None:
+        """Does what failed at this node again, with the same input. What was waiting for it then goes on."""
+        node = self.node(node_id)
+        gathers = self.graph.gathers(node)  # its fields are read again from its cables
+        with self.conn.pipeline():
+            for step in [s for s in self.of.get(node_id, ()) if s["status"] == "failed" and len(s["input"].encode()) <= MAX_BYTES]:
+                problem = "" if gathers else self.order(node, step["key"], step["input"])
+                status = "failed" if problem else "waiting" if gathers else "sent"
+                self.conn.execute("""UPDATE steps SET status = %s, output = '', error = %s, url = '', sent_at = now(), finished_at = CASE WHEN %s = 'failed' THEN clock_timestamp() END
+                                     WHERE run_id = %s AND key = %s""", (status, problem, status, self.run["id"], step["key"]))
+                step |= {"status": status, "output": ""}
+                self.sort(step)
+        self.advance()
+
     def hold(self, node: Node, data: str) -> None:
         """Keeps the data until the delay is over, or the trigger comes."""
         minutes = None if node.value == ON_TRIGGER else node.minutes()
@@ -521,6 +535,13 @@ def on_run(conn, content: dict) -> None:
         begin(conn, run, Graph.model_validate(run["graph"]), content["text"])
 
 
+def on_retry(conn, content: dict) -> None:
+    """Someone asked for what failed to be done again."""
+    run = conn.execute("SELECT *, id::text FROM runs WHERE id = %s AND status IN ('running', 'failed') FOR UPDATE", (content["id"],)).fetchone()
+    if run:
+        Progress(conn, run, Graph.model_validate(run["graph"])).retry(content["node"])
+
+
 def on_launch(conn, content: dict) -> None:
     """The time of a workflow has come."""
     workflow = conn.execute("SELECT graph FROM workflows WHERE id = %s AND deleted_at IS NULL", (content["workflow_id"],)).fetchone()
@@ -583,7 +604,7 @@ def on_signal(conn, content: dict) -> None:
         log.warning("signal %s (%s) received, no enabled workflow waits for it", name, signal["id"])
 
 
-DEAL = {"run": on_run, "launch": on_launch, "answer": on_answer, "later": on_later, "finished": on_finished, "topic": on_topic, "message": on_message, "signal": on_signal}
+DEAL = {"run": on_run, "retry": on_retry, "launch": on_launch, "answer": on_answer, "later": on_later, "finished": on_finished, "topic": on_topic, "message": on_message, "signal": on_signal}
 
 
 def deal() -> bool:

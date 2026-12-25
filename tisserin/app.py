@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__, calendars, config, db, kafka, listeners, monitoring, queues, sso, triggers
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
-from .graph import ENDS, NOW, OUTPUTS, TIMES, Graph, Node, activation_errors, next_time, structure_errors, value_error
+from .graph import ENDS, NOW, OUTPUTS, READ, TIMES, Graph, Node, activation_errors, next_time, structure_errors, value_error
 from .i18n import LANG, MESSAGES, t
 from .texts import MAX_BYTES, variables
 
@@ -151,6 +151,10 @@ class Workflow(NewWorkflow):
 class Start(BaseModel):
     node: str
     output: str = ""  # for an alert: firing or resolved
+
+
+class Retry(BaseModel):
+    node: str
 
 
 class Login(BaseModel):
@@ -431,6 +435,18 @@ def cancel_run(run_id: UUID):
     """Nothing else leaves, and commands are stopped. A tool that answers later goes on by itself."""
     with db.pool.connection() as conn:
         cancel(conn, "id", run_id)
+
+
+@private.post("/runs/{run_id}/retry", status_code=202)
+def retry_run(run_id: UUID, body: Retry):
+    """Does again what failed at a node, in the same run: what succeeded is not touched."""
+    with db.pool.connection() as conn:
+        if not conn.execute("""SELECT 1 FROM runs r JOIN workflows w ON w.id = r.workflow_id AND w.deleted_at IS NULL
+                               JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = %s AND n.node->>'type' = ANY(%s)
+                               WHERE r.id = %s AND r.status IN ('running', 'failed') AND EXISTS (SELECT 1 FROM steps WHERE run_id = r.id AND node_id = %s AND status = 'failed')""",
+                            (body.node, ["agent", "action", *READ], run_id, body.node)).fetchone():
+            raise refuse(409, t("Nothing to retry here."))
+        queues.post(conn, "retry", {"id": str(run_id), "node": body.node}, f"run:{run_id}")
 
 
 def last_signal(node: Node, output: str) -> dict | None:

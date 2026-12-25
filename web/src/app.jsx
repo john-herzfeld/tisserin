@@ -19,6 +19,7 @@ const RUNS = { running: [t("Running"), "badge-info"], done: [t("Done"), "badge-s
   failed: [t("Failed"), "badge-error"], cancelled: [t("Cancelled"), "badge-warning"] }
 // Done at once, by Tisserin itself: only their failures are worth a line.
 const INSIDE = ["union", "filter", "group", "foreach", "collect", "if", "math", "keyvalue", "tojson", "preview", "split", "strip", "replace", "contains", "length", "count"]
+const OUTSIDE = ["agent", "action", "logs", "metric"] // may work the next time
 const STORE = "tisserin"
 const isTyping = target => target instanceof Element && target.closest("input, textarea, select")
 // Not randomUUID, which browsers only offer over https or on localhost.
@@ -110,12 +111,14 @@ function Step({ run, step, name, close }) {
     </div>, document.body)
 }
 
-function Runs({ runs, cancel }) {
+function Runs({ runs, cancel, retry }) {
   const [shown, setShown] = useState(null) // { run, key }
   const [opened, setOpened] = useState(null) // the node whose steps are listed one by one
   const step = shown && runs.find(r => r.id === shown.run)?.steps.find(s => s.key === shown.key)
   const name = ({ type, value }) => type === "agent" ? agents.find(a => a.slug === value)?.name ?? value
     : type === "action" ? actions.find(a => a.name === value)?.label ?? value : type === "tojson" || TYPES[type].family === "text" ? TYPES[type].label : `${TYPES[type].label} ${value}`
+  const again = (run, node, { type, off }, failed) => failed > 0 && !off && OUTSIDE.includes(type) && ["failed", "running"].includes(run.status)
+    && <button className="btn btn-xs" title={t("Only what failed, with the same input")} onClick={() => retry(run.id, node)}>{t("Retry")}</button>
   const one = (run, step, label) => <span key={step.key} title={step.error}><button className="link" onClick={() => setShown({ run: run.id, key: step.key })}>{label}</button>
     {" "}<Badge of={step.off ? [t("Off"), "badge-ghost"] : STEPS[step.status]} /></span>
   return (
@@ -127,11 +130,11 @@ function Runs({ runs, cancel }) {
           <tbody>{runs.map(run => <tr key={run.id}>
             <td className="whitespace-nowrap">{when(run.created_at)}</td>
             <td><Badge of={RUNS[run.status]} /></td>
-            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{[...Map.groupBy(run.steps, s => s.node_id)].filter(([, steps]) => !INSIDE.includes(steps[0].type) || steps.some(s => s.status === "failed")).map(([node, steps]) => {
+            <td><div className="flex flex-wrap items-center gap-x-4 gap-y-1">{[...Map.groupBy(run.steps, s => s.node_id)].filter(([, steps]) => !INSIDE.includes(steps[0].type) || steps.some(s => s.status === "failed")).map(([node, steps]) => {
               const progress = progressOf(steps), group = `${run.id} ${node}`, isOpen = opened === group
-              if (progress.total === 1) return one(run, steps[0], name(steps[0]))
+              if (progress.total === 1) return <span key={node} className="inline-flex items-center gap-2">{one(run, steps[0], name(steps[0]))}{again(run, node, steps[0], progress.failed)}</span>
               return <span key={node} className={isOpen ? "w-full" : ""}>
-                <span className="inline-flex items-center gap-2"><button className="link" aria-expanded={isOpen} onClick={() => setOpened(isOpen ? null : group)}>{name(steps[0])}</button><LineProgress of={progress} /></span>
+                <span className="inline-flex items-center gap-2"><button className="link" aria-expanded={isOpen} onClick={() => setOpened(isOpen ? null : group)}>{name(steps[0])}</button><LineProgress of={progress} />{again(run, node, steps[0], progress.failed)}</span>
                 {isOpen && <span className="flex flex-wrap gap-x-4 gap-y-1 py-1">{steps.map(s => one(run, s, s.key.split("~").slice(1).join("~") || name(s)))}</span>}</span>
             })}</div></td>
             <td>{run.status === "running" && <button className="btn btn-xs" onClick={() => cancel(run.id)}>{t("Cancel")}</button>}</td>
@@ -267,6 +270,10 @@ export function App() {
   const reload = target => attempt(async () => {
     const workflow = await api(`workflows/${target.id}`)
     patch(target.id, openTab(workflow))
+  })
+  const retry = (id, node) => attempt(async () => {
+    await api(`runs/${id}/retry`, "POST", { node })
+    await loadRuns(tab.id)
   })
   const cancel = id => attempt(async () => {
     await api(`runs/${id}/cancel`, "POST")
@@ -486,7 +493,7 @@ export function App() {
         </Editor.Provider>}
         {touch && more && <Sheet title={tab.name} close={() => setMore(false)}>
           {next && <p>{t("Next: {time}", { time: when(next) })}</p>}
-          <Runs runs={runs} cancel={cancel} />
+          <Runs runs={runs} cancel={cancel} retry={retry} />
           <div className="join w-full">
             <button className="btn join-item flex-1" disabled={!canUndo(tab)} onClick={() => step(tab.id, undo)}><Icon name="undo" />{t("Undo")}</button>
             <button className="btn join-item flex-1" disabled={!canRedo(tab)} onClick={() => step(tab.id, redo)}><Icon name="redo" />{t("Redo")}</button>
@@ -496,7 +503,7 @@ export function App() {
           <button className="btn btn-error btn-outline w-full" onClick={() => destroy(tab)}>{t("Delete the workflow")}</button>
         </Sheet>}
         {menu && <AddMenu x={menu.x} y={menu.y} families={offered} ready={made.filter(fits)} pick={add} close={() => setMenu(null)} />}
-        {!touch && <Runs runs={runs} cancel={cancel} />}
+        {!touch && <Runs runs={runs} cancel={cancel} retry={retry} />}
       </>}
     </div>
   )
