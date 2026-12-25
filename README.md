@@ -213,8 +213,8 @@ One process at a time per database.
 ## Good to know
 
 - Times follow `TISSERIN_TIMEZONE`. After an outage, a missed time runs once.
-- A command interrupted by a restart is marked as failed, and is not run again: it may have done half of its work.
-- Signals are kept for 30 days, runs until you delete them. ▶ on a signal replays the last one received.
+- A command interrupted by a restart is marked as failed, and is not run again: it may have done half of its work. Reading metrics or logs is done again.
+- Signals are kept for 30 days. Runs are kept for 90 (`TISSERIN_KEEP_DAYS`), and the last 20 of each workflow always are. ▶ on a signal replays the last one received.
 - `/metrics` can be read by Prometheus, `/healthz` by your orchestrator.
 
 ## License

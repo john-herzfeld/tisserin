@@ -41,9 +41,11 @@ async def lifespan(_: FastAPI):
     engine.runner, engine.clock = tools.Runner(engine.on_answer), engine.Clock()
     engine.fail_interrupted()
     engine.clock.start()
-    reader = engine.Clock("calendars", config.CALENDAR_SECONDS, (calendars.refresh,)) if config.CALENDARS else None
-    if reader:
-        reader.start()
+    others = [engine.Clock("cleaner", 3600, (engine.forget,))]
+    if config.CALENDARS:
+        others.append(engine.Clock("calendars", config.CALENDAR_SECONDS, (calendars.refresh,)))
+    for clock in others:
+        clock.start()
     listeners = [kafka.Listener(engine.on_message, engine.on_finished), kafka.Reader(engine.on_topic)] if config.KAFKA else []
     for listener in listeners:
         listener.start()
@@ -52,7 +54,7 @@ async def lifespan(_: FastAPI):
         listener.stopping.set()
     for listener in listeners:
         listener.join(10)
-    for clock in filter(None, (engine.clock, reader)):
+    for clock in (engine.clock, *others):
         clock.stopping = True
         clock.wake.set()
         clock.join(25)
@@ -403,7 +405,7 @@ def start(workflow_id: int, body: Start):
 @private.get("/workflows/{workflow_id}/runs")
 def list_runs(workflow_id: int):
     runs = db.query("""SELECT id::text, source, status, created_at, finished_at FROM runs
-                       WHERE workflow_id = %s ORDER BY created_at DESC LIMIT 20""", workflow_id)
+                       WHERE workflow_id = %s ORDER BY created_at DESC LIMIT %s""", workflow_id, engine.SHOWN)
     steps = db.query("""SELECT s.run_id::text, s.key, s.node_id, s.status, s.error, s.url, n.node->>'type' AS type,
                                coalesce(n.node->>'value', '') AS value, coalesce((n.node->>'off')::boolean, false) AS off
                         FROM steps s JOIN runs r ON r.id = s.run_id

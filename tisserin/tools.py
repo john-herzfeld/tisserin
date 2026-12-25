@@ -110,16 +110,17 @@ class Runner:
         """finished(job, answer): answer is None when the tool will answer later."""
         self.finished = finished
         self.pool = ThreadPoolExecutor(config.WORKERS, thread_name_prefix="tool")
+        self.readers = ThreadPoolExecutor(4, thread_name_prefix="read")  # apart: long agents do not make a metric wait
         self.processes: dict[str, subprocess.Popen] = {}
         self.cancelled: set[str] = set()
         self.lock = threading.Lock()
 
     def submit(self, job: Job) -> None:
-        self.pool.submit(self.run, job)
+        (self.readers if job.target.kind == "read" else self.pool).submit(self.run, job)
 
     def run(self, job: Job) -> None:
         try:
-            answer = {"command": self.command, "http": self.http, "grafana": self.grafana, "email": self.email}[job.target.kind](job)
+            answer = {"command": self.command, "http": self.http, "grafana": self.grafana, "email": self.email, "read": self.read}[job.target.kind](job)
         except (httpx.ConnectError, httpx.ConnectTimeout) as error:
             answer = Answer(UNREACHABLE, error=str(error) or type(error).__name__)
         except (ValueError, OSError, httpx.HTTPError, httpx.InvalidURL) as error:
@@ -185,6 +186,14 @@ class Runner:
     def grafana(self, job: Job) -> Answer:
         return Answer(result=monitoring.BUILT_IN[job.node.value](job.context, job.params, job.text))
 
+    def read(self, job: Job) -> Answer:
+        node = job.node
+        try:
+            query = fill(node.value.strip(), job.context, quoted=True)
+            return Answer(result=monitoring.logs(query, node.minutes()) if node.type == "logs" else monitoring.metric(query))
+        except monitoring.ERRORS as problem:
+            return Answer("failed", error=f"{node.value}: {problem or type(problem).__name__}")
+
     def email(self, job: Job) -> Answer:
         message = mail.compose(mail.recipients(job.params["to"]), job.params["subject"], job.text, job.id)
         try:
@@ -204,6 +213,7 @@ class Runner:
 
     def close(self) -> None:
         self.pool.shutdown(wait=False, cancel_futures=True)
+        self.readers.shutdown(wait=False, cancel_futures=True)
         with self.lock:
             for process in self.processes.values():
                 kill(process)

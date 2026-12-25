@@ -443,6 +443,51 @@ def test_cancel_and_delete(client):
     assert not db.query("SELECT 1 FROM triggers WHERE workflow_id = %s", w["id"])
 
 
+def test_a_slow_reading_delays_nothing(client, monkeypatch):
+    monkeypatch.setattr(monitoring, "metric", lambda query: time.sleep(4) or "late")
+    slow = save(client, graph({"m": ("metric", "up"), "z": ("preview", "")}, "m>z"), False).json()
+    start(client, slow, "m")
+    runs(client, slow, 1, "running")
+    name, began = agent(), time.monotonic()
+    start(client, save(client, graph({"p": ("prompt", "hi"), "a": ("agent", name)}, "p>a"), False).json(), "p")
+    received(name)
+    assert time.monotonic() - began < 2
+    assert outputs(client, runs(client, slow, 1, "done")[0])[-1] == "late"
+    # Interrupted by a restart, it is read again; a command is not run again.
+    run = db.one("SELECT id::text FROM runs WHERE workflow_id = %s", slow["id"])["id"]
+    db.query("UPDATE runs SET status = 'running' WHERE id = %s", run)
+    db.query("DELETE FROM steps WHERE run_id = %s AND node_id = 'z'", run)
+    db.query("UPDATE steps SET status = 'sent', output = '' WHERE run_id = %s", run)
+    engine.fail_interrupted()
+    engine.clock.wake.set()
+    assert outputs(client, runs(client, slow, 1, "done")[0])[-1] == "late"
+
+
+def test_a_long_loop_is_quick(client):
+    chain = {f"m{i}": ("math", "add") for i in range(8)}
+    ids = ["p", "e", *chain, "k", "z"]
+    g = graph({"p": ("prompt", json.dumps(list(range(100)))), "e": ("foreach", "100"), **chain, "k": ("collect", "items"), "z": ("preview", "")}, *map(">".join, zip(ids, ids[1:])))
+    for name in chain:
+        with_params(g, name, value="1")
+    w, began = save(client, g, False).json(), time.monotonic()
+    start(client, w, "p")
+    assert time.monotonic() - began < 5
+    assert outputs(client, runs(client, w, 1, "done")[0])[-1] == json.dumps([n + 8 for n in range(100)])
+
+
+def test_old_runs_are_forgotten(client):
+    w = save(client, graph({"p": ("prompt", "x"), "z": ("preview", "")}, "p>z"), False).json()
+    for _ in range(22):
+        start(client, w, "p")
+    db.query("UPDATE runs SET created_at = created_at - interval '80 days' WHERE workflow_id = %s", w["id"])
+    count = lambda: db.one("SELECT count(*) AS n, (SELECT count(*) FROM steps s JOIN runs r ON r.id = s.run_id WHERE r.workflow_id = %s) AS steps FROM runs WHERE workflow_id = %s", w["id"], w["id"])
+    engine.forget()
+    assert count() == {"n": 22, "steps": 44}
+    db.query("UPDATE runs SET created_at = created_at - interval '11 days' WHERE workflow_id = %s", w["id"])
+    engine.forget()
+    assert count() == {"n": 20, "steps": 40}
+
+
 def test_no_answer_expires(client):
     name = agent()
     w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", name)}, "p>a"), False).json()
