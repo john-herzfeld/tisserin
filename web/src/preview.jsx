@@ -21,11 +21,11 @@ export function pretty(text) {
   }).join("")
 }
 
-/** What went through in the last run. */
+/** What went through in the last run that could come here. */
 export function PreviewField({ id }) {
-  const { run, steps } = useContext(Editor)
+  const run = useContext(Editor).lastFor(id)
   const [large, setLarge] = useState(false)
-  const step = steps[id]
+  const step = run?.steps.findLast(s => s.node_id === id)
   const found = useApi(run && step ? `runs/${run.id}/steps/${encodeURIComponent(step.key)}` : "")
   if (!run) return <p className="text-xs opacity-70">{t("Not run yet")}</p>
   const text = found?.output === undefined ? "" : pretty(found.output)

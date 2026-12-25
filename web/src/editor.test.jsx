@@ -36,7 +36,7 @@ Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.e
   actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours"] },
     { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] }] })
 const { App } = await import("./app.jsx")
-const { become, cableKind, canConnect, fromFlow, link: cableOf, signature, through, toFlow } = await import("./graph.js")
+const { become, cableKind, canConnect, fromFlow, canReach, link: cableOf, signature, through, toFlow } = await import("./graph.js")
 
 const { nameFor, pathsOf } = await import("./kafka.jsx")
 const { pretty } = await import("./preview.jsx")
@@ -479,10 +479,22 @@ test("preview: what went through in the last run", async () => {
   await click(button("Enlarge"))
   assert.equal(document.querySelector("[role=dialog] pre").textContent, "all good")
   await click(button("Close"))
-  server.runs = run([])
+  // A run that could not come here does not hide the last result.
+  server.runs = [{ ...run([])[0], id: "r2" }, ...server.runs]
+  await click(button("All"))
+  await click(all("[role=tab]").find(t => t.textContent.startsWith("Other")))
+  assert.equal(document.querySelector("pre[aria-label=Preview]").textContent, "all good")
+  server.runs = [{ ...server.runs[0], source: id }, server.runs[1]]
   await click(button("All"))
   await click(all("[role=tab]").find(t => t.textContent.startsWith("Other")))
   assert.match(document.querySelector("pre[aria-label=Preview]").textContent, /Nothing came here/)
+})
+
+test("a run stops at a collect that waits, and leaves from it", () => {
+  const nodes = value => [["c", "cron", ""], ["k", "collect", value], ["p", "preview", ""]].map(([id, type, value]) => ({ id, type, data: { value } }))
+  const edges = [cableOf({ source: "c", target: "k", targetHandle: "now" }), cableOf({ source: "k", target: "p" })]
+  assert.deepEqual(["c", "k", "gone"].map(id => canReach(id, "p", nodes("trigger"), edges)), [false, true, false])
+  assert.ok(canReach("c", "p", nodes("items"), edges))
 })
 
 test("collect: a trigger has its own input, which goes with it", async () => {

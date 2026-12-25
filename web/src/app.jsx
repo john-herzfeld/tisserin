@@ -5,7 +5,7 @@ import { createPortal } from "react-dom"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
 import { cableUnder, edgeTypes } from "./cable.jsx"
-import { become, cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, inputsOf, link, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
+import { become, cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, inputsOf, canReach, link, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
 import { AddMenu } from "./menu.jsx"
 import { Editor, NodeSheet, nodeTypes, STEPS } from "./nodes.jsx"
 import { exported, parseExport } from "./transfer.js"
@@ -340,7 +340,8 @@ export function App() {
   const editor = useMemo(() => tab && {
     agents, signals, actions, monitoring, busy, launch,
     known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), signals, monitoring.rules), errors: tab.errors,
-    run: runs[0], steps: Object.fromEntries((runs[0]?.steps ?? []).map(s => [s.node_id, s])),
+    lastFor: id => runs.find(r => r.steps.some(s => s.node_id === id) || canReach(r.source, id, tab.nodes, tab.edges)),
+    steps: Object.fromEntries((runs[0]?.steps ?? []).map(s => [s.node_id, s])),
     inputs: new Set(tab.edges.flatMap(e => [e.target, `${e.target}@${e.targetHandle ?? ""}`])),
     setValue: (id, value) => patch(tab.id, t => ({
       // Another action does not have the same settings.

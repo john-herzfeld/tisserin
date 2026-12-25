@@ -389,6 +389,7 @@ def send_queued() -> None:
             try:
                 if node.type in READ:
                     settle(conn, step["run_id"], step["key"], Answer(result=read(node, step["context"])))
+                    clock.wake.set()  # a "collect" may have been released
                     continue
                 target = (config.AGENTS if node.type == "agent" else config.ACTIONS).get(node.value)
                 if not target:

@@ -592,6 +592,15 @@ def test_collect_waits_for_a_trigger(client):
     assert not structure_errors(Graph.model_validate(g)) and structure_errors(Graph.model_validate(graph({"c": c, "k": ("collect", "60")}, "c>k@now")))
 
 
+def test_collect_leaves_as_soon_as_a_reading_triggers_it(client, monkeypatch):
+    monkeypatch.setattr(monitoring, "metric", lambda query: "up 1")
+    w = save(client, graph({"m": ("metric", "up"), "k": ("collect", "trigger"), "p": ("preview", "")}, "m>k", "m>k@now", "k>p"), False).json()
+    start(client, w, "m")
+    last, first = runs(client, w, 2, "done")
+    assert [last["source"], first["source"]] == ["k", "m"] and outputs(client, last)[-1] == "up 1"
+    assert datetime.fromisoformat(last["created_at"]) - datetime.fromisoformat(first["created_at"]) < timedelta(seconds=3)
+
+
 @pytest.fixture
 def grafana(monkeypatch):
     seen = []

@@ -207,6 +207,17 @@ export function toFlow({ graph, layout = {} }) {
   }
 }
 
+/** Whether a run that starts at this node can come to the other. A "collect" that waits ends it: what it holds leaves in another run. */
+export function canReach(start, id, nodes, edges) {
+  const seen = new Set([start]), byId = Object.fromEntries(nodes.map(n => [n.id, n]))
+  for (const current of seen) {
+    const { type, data } = byId[current] ?? {}
+    if (current === start || type !== "collect" || data.value === "items" || data.off)
+      for (const e of edges) if (e.source === current) seen.add(e.target)
+  }
+  return seen.has(id)
+}
+
 /** graph: what the engine runs; layout: where the editor draws it. */
 export const fromFlow = (nodes, edges) => ({
   graph: {
