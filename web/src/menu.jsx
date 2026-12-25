@@ -9,6 +9,7 @@ const plain = text => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLow
 export function AddMenu({ x, y, families, pick, close }) {
   const [query, setQuery] = useState("")
   const [open, setOpen] = useState(null)
+  const hovered = useRef(null) // the family a mouse has just opened by passing over it: the first click leaves it open
   const root = useRef(null)
   const search = useRef(null)
   useEffect(() => { if (!isTouch()) search.current.focus() }, []) // with a finger, the keyboard would hide the menu
@@ -41,6 +42,10 @@ export function AddMenu({ x, y, families, pick, close }) {
       : [search.current, ...root.current.querySelectorAll("[data-entry]")]
     list[(list.indexOf(event.target) + step + list.length) % list.length]?.focus()
   }
+  const toggle = family => {
+    setOpen(open === family && hovered.current !== family ? null : family)
+    hovered.current = null
+  }
   const Item = ({ item, ...rest }) => (
     <li role="none"><button role="menuitem" className="truncate block w-full text-left" onClick={() => pick(item)} {...rest}>{item.label}</button></li>)
 
@@ -54,10 +59,14 @@ export function AddMenu({ x, y, families, pick, close }) {
         {matches.map(item => <Item key={`${item.type}:${item.value}`} item={item} data-entry="" />)}
         {!matches.length && <li className="p-2 text-xs opacity-70">{t("No result")}</li>}
       </ul> : <ul className="menu menu-sm p-0 w-full">
-        {shown.map(([family, items]) => <li key={family} role="none" className="relative" onMouseEnter={() => setOpen(family)}>
-          <button role="menuitem" aria-haspopup="menu" aria-expanded={open === family} data-entry="" data-family={family} onClick={() => setOpen(family)}>
+        {shown.map(([family, items]) => <li key={family} role="none" className="relative" onPointerEnter={event => {
+          if (event.pointerType !== "mouse" || open === family) return // a finger "enters" too, just before its click
+          hovered.current = family
+          setOpen(family)
+        }}>
+          <button role="menuitem" aria-haspopup="menu" aria-expanded={open === family} data-entry="" data-family={family} onClick={() => toggle(family)}>
             <span className="size-2.5 rounded-xs" style={{ background: FAMILIES[family].color }} />
-            <span className="flex-1 text-left">{FAMILIES[family].label}</span><span aria-hidden="true">▸</span>
+            <span className="flex-1 text-left">{FAMILIES[family].label}</span><span aria-hidden="true" className="menu-arrow">▸</span>
           </button>
           {open === family && <ul role="menu" aria-label={FAMILIES[family].label} data-submenu=""
             className={`add-submenu ${flipped ? "right-full" : "left-full"}`}>

@@ -83,7 +83,7 @@ For alerts to arrive, add a contact point of type *Webhook* in Grafana with the 
 
 Kafka is optional. With `KAFKA_BOOTSTRAP`, the **Kafka** node starts a workflow with every message of a topic you already have. Choose the topic, then the fields to read in its messages: `order_id` at `order.id` becomes `{{order_id}}` in the nodes that follow. The next node receives the whole message, or the field you name `text`.
 
-Tisserin reads a topic while an enabled workflow uses it, from the messages that arrive after it is enabled. What goes in the topic, and how much, is up to you: **each message is a run**. A **Filter** node sorts what is left. Whoever can open the editor can read the last message of any topic this address gives access to.
+Tisserin reads a topic while an enabled workflow uses it, from the messages that arrive after it is enabled. What goes in the topic, and how much, is up to you: **each message is a run**. An **If** node sorts what is left. Whoever can open the editor can read the last message of any topic this address gives access to.
 
 Signals are also read from `tisserin.signals.<app>.<what-happened>`, and answers from `tisserin.finished`, in the same formats.
 
@@ -141,11 +141,11 @@ A node does one thing. Richer behaviour comes from connecting several.
 | Actionable | **Agent**, and the actions you declared |
 | Sources | **Alert**, **Kafka**, **Logs**, **Metric**, **Silence**, **Annotate** |
 | Data | **Prompt**, **JSON**, **HTTP** (reads an address) |
-| Transform | **Union** (several texts into one), **Filter**, **Group** (holds what arrives, then sends it together; urgent alerts do not wait), **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable) |
+| Transform | **Union** (several texts into one), **If** (sends the data to one of two sides), **Group** (holds what arrives, then sends it together; urgent alerts do not wait), **Math**, **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable), **Preview** (shows what went through in the last run, and lets it go on) |
 
 Three kinds of cable: *data trigger* starts a node and brings it data, *trigger* only starts it, *data* only brings data. A node starts once for each cable that reaches it; use a **Union** to wait for several.
 
-A node can be turned off (⏻, or `M`): it does nothing, and lets through what it gets. An agent that is off passes its input on, a filter lets everything through, and a start starts nothing.
+A node can be turned off (⏻, or `M`): it does nothing, and lets through what it gets. An agent that is off passes its input on, an If lets everything through its true side, and a start starts nothing.
 
 `Shift+A` or a right click adds a node, `Shift+D` duplicates, `X` deletes, `Ctrl+S` saves. On a phone, touch a node to set it.
 

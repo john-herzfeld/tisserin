@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from psycopg.types.json import Jsonb
 
 from . import calendars, config, db, kafka, monitoring, tools
-from .graph import FIRING, READ, RESOLVED, TIMES, Edge, Graph, Node, as_value, fill, key_value, merge, next_time, pick, timestamp, variables
+from .graph import FIRING, READ, RESOLVED, TIMES, Edge, Graph, Node, as_value, calculate, fill, key_value, meets, merge, next_time, pick, timestamp, variables
 from .i18n import said, t
 from .monitoring import ALERT, ERRORS
 from .tools import Answer, Job
@@ -22,6 +22,13 @@ REMOTE_TIMEOUT = "24 hours"
 KEEP_SIGNALS = "30 days"
 # A tool that is restarting: it is asked again, for a while.
 RETRY_EVERY, RETRY_FOR = "10 seconds", "10 minutes"
+
+
+def upgrade() -> None:
+    """Workflows saved with nodes that changed since are saved again."""
+    with db.pool.connection() as conn:
+        for row in conn.execute("""SELECT id, graph FROM workflows WHERE graph->'nodes' @> '[{"type": "filter"}]' FOR UPDATE""").fetchall():
+            conn.execute("UPDATE workflows SET graph = %s WHERE id = %s", (Jsonb(Graph.model_validate(row["graph"]).stored()), row["id"]))
 
 
 def sync_triggers(conn, workflow_id: int, graph: Graph, enabled: bool) -> None:
@@ -45,7 +52,7 @@ def sync_triggers(conn, workflow_id: int, graph: Graph, enabled: bool) -> None:
 
 def start_run(conn, workflow_id: int, graph: dict, source: str, *, signal: str = "", output: str | None = None,
               context: dict[str, str] | None = None, event: str | None = None, url: str = "", ancestors: list[int] = ()) -> str | None:
-    """The run created; None when it exists already, or when a filter stops it at once: it would have nothing to show.
+    """The run created; None when it exists already, or when an "if" stops it at once: it would have nothing to show.
     output: the data of the start, when it is known (signal received, answer of an agent); context: what the {{names}} are worth."""
     run = conn.execute(
         """INSERT INTO runs (workflow_id, source, output, graph, context, ancestors, event) VALUES (%s, %s, %s, %s, %s, %s, %s)
@@ -78,35 +85,34 @@ class Progress:
     def __init__(self, conn, run: dict, graph: Graph) -> None:
         self.conn, self.run, self.graph = conn, run, graph
         self.steps = {s["key"]: s for s in conn.execute(
-            """SELECT key, node_id, parent, status, input, output FROM steps WHERE run_id = %s
+            """SELECT key, node_id, parent, status, input, output, branch FROM steps WHERE run_id = %s
                ORDER BY finished_at NULLS LAST, created_at, key""", (run["id"],))}
         self.path = graph.reachable(run["source"], run["output"])
 
     def add(self, node: Node, parent: str, status: str, *, input: str = "", output: str = "", error: str = "",
-            url: str = "") -> None:
+            url: str = "", branch: str = "") -> None:
         times = sum(s["node_id"] == node.id for s in self.steps.values())
         key = f"{node.id}~{times + 1}" if times else node.id
         self.conn.execute(
-            """INSERT INTO steps (run_id, key, node_id, parent, status, input, output, error, url, created_at, finished_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, clock_timestamp(), CASE WHEN %s IN ('done', 'failed', 'skipped') THEN clock_timestamp() END)""",
-            (self.run["id"], key, node.id, parent, status, input, output, error, url, status))
-        self.steps[key] = {"key": key, "node_id": node.id, "parent": parent, "status": status, "input": input, "output": output}
+            """INSERT INTO steps (run_id, key, node_id, parent, status, input, output, error, url, branch, created_at, finished_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, clock_timestamp(), CASE WHEN %s IN ('done', 'failed', 'skipped') THEN clock_timestamp() END)""",
+            (self.run["id"], key, node.id, parent, status, input, output, error, url, branch, status))
+        self.steps[key] = {"key": key, "node_id": node.id, "parent": parent, "status": status, "input": input, "output": output, "branch": branch}
 
     def activate(self, node: Node, parent: str = "", data: str = "") -> None:
         """A cable starts this node, and brings its data."""
         if node.off:
-            self.add(node, parent, "done", output=data)
+            self.add(node, parent, "done", output=data, branch="true" if node.type == "if" else "")
         elif node.type in ("prompt", "json"):
             self.add(node, parent, "done", output=node.value)
+        elif node.type == "preview":
+            self.add(node, parent, "done", output=data)
         elif node.type in READ:
             self.add(node, parent, "queued")
-        elif node.type == "filter":
-            passes = node.lets(self.run["context"], data)
-            self.add(node, parent, "done" if passes else "skipped", output=data if passes else "")
         elif node.type == "group":
             self.hold(node, data)
             self.add(node, parent, "done", output=data)
-        elif node.type in ("union", "keyvalue", "tojson"):
+        elif node.type in ("union", "if", "math", "keyvalue", "tojson"):
             self.add(node, parent, "waiting", input="" if node.type == "tojson" else data)
             key = next(reversed(self.steps))
             # An address nothing starts is read when it is needed.
@@ -133,20 +139,19 @@ class Progress:
         while moved:
             moved = False
             for step in list(self.steps.values()):
-                if step["status"] == "waiting" and self.graph.node(step["node_id"]).type == "union":
-                    moved |= self.complete(step)
                 if step["status"] != "done":
                     continue
                 if self.graph.holds(step["node_id"]) and step["node_id"] != self.run["source"]:
                     continue  # the rest leaves with the group
                 started = {s["node_id"] for s in self.steps.values() if s["parent"] == step["key"]}
-                for target in self.graph.fired(step["node_id"], self.output_of(step["node_id"])):
+                for target in self.graph.fired(step["node_id"], self.output_of(step)):
                     # Read for a union, an address nothing starts does not start its other cables.
                     if target not in started and not self.fetched_for_union(step) and not self.joined(target):
                         self.activate(self.graph.node(target), step["key"], step["output"])
                         moved = True
             if not moved:  # everything that can arrive now has
-                moved = any(self.complete(s) for s in list(self.steps.values()) if s["status"] == "waiting")
+                waiting = [s for s in self.steps.values() if s["status"] == "waiting"]
+                moved = any(self.complete(s) for s in sorted(waiting, key=lambda s: self.graph.node(s["node_id"]).type == "union"))
         found = {s["status"] for s in self.steps.values()}
         # A union still waiting when nothing runs was waiting for a failed step.
         status = "running" if found & {"queued", "sent"} else "failed" if found & {"failed", "waiting"} else "done"
@@ -156,9 +161,14 @@ class Progress:
     def complete(self, step: dict) -> bool:
         if not (answer := self.gather(step)):
             return False
-        self.conn.execute("""UPDATE steps SET status = %s, output = %s, error = %s, finished_at = clock_timestamp()
-                             WHERE run_id = %s AND key = %s""", (answer.status, answer.result, answer.error, self.run["id"], step["key"]))
-        step |= {"status": answer.status, "output": answer.result}
+        node, branch = self.graph.node(step["node_id"]), ""
+        if node.type == "if" and answer.status == "done":
+            answer, branch = Answer(result=step["input"]), answer.result
+            if not any(e.source == node.id and e.output == branch for e in self.graph.edges):
+                answer.status = "skipped"  # nothing on this side
+        self.conn.execute("""UPDATE steps SET status = %s, output = %s, error = %s, branch = %s, finished_at = clock_timestamp()
+                             WHERE run_id = %s AND key = %s""", (answer.status, answer.result, answer.error, branch, self.run["id"], step["key"]))
+        step |= {"status": answer.status, "output": answer.result, "branch": branch}
         return True
 
     def joined(self, node_id: str) -> bool:
@@ -166,8 +176,9 @@ class Progress:
         node = self.graph.node(node_id)
         return node.type == "tojson" and not node.off and any(s["node_id"] == node_id for s in self.steps.values())
 
-    def output_of(self, node_id: str) -> str:
-        return self.run["output"] if node_id == self.run["source"] else ""
+    def output_of(self, step: dict) -> str:
+        """The output by which it leaves."""
+        return self.run["output"] if step["node_id"] == self.run["source"] else step["branch"]
 
     def fetched_for_union(self, step: dict) -> bool:
         return bool(step["parent"]) and self.graph.static(self.graph.node(step["node_id"]))
@@ -176,19 +187,29 @@ class Progress:
         """What a node that waits for its cables gives; None when it must still wait."""
         node = self.graph.node(step["node_id"])
         try:
-            return Answer(result=self.union(step, node)) if node.type == "union" else self.key_value(step, node) if node.type == "keyvalue" else self.to_json(step, node)
+            return {"union": self.union, "if": self.choose, "math": self.calculate, "keyvalue": self.key_value, "tojson": self.to_json}[node.type](step, node)
         except Later:
             return None
         except ValueError as error:
             return Answer("failed", error=str(error))
 
-    def union(self, step: dict, node: Node) -> str:
+    def union(self, step: dict, node: Node) -> Answer:
         trigger = self.origin(self.steps[step["parent"]])
         parts = {trigger.id: (trigger, step["input"])}
         for edge in self.graph.inputs(node.id):
             if not edge.fires and edge.source not in parts and (found := self.brought(step, edge)) and found[0].id not in parts:
                 parts[found[0].id] = found
-        return merge(list(parts.values()))
+        return Answer(result=merge(list(parts.values())))
+
+    def choose(self, step: dict, node: Node) -> Answer:
+        """The output an "if" takes."""
+        field = node.params.get("field", "")
+        found = self.run["context"].get(field, "") if field else step["input"]
+        wanted = self.given(step, node, "value") or "" if "value" in node.inputs else ""
+        return Answer(result="true" if meets(node.value, found, wanted, bool(field)) else "false")
+
+    def calculate(self, step: dict, node: Node) -> Answer:
+        return Answer(result=calculate(node.value, step["input"], self.given(step, node, "value") or ""))
 
     def key_value(self, step: dict, node: Node) -> Answer:
         given = {name: self.given(step, node, name) for name in node.inputs if name}
@@ -198,7 +219,7 @@ class Progress:
         return Answer("skipped") if found is None else Answer(result=found)
 
     def to_json(self, step: dict, node: Node) -> Answer:
-        """A single object. A pair whose key or value will not come, stopped by a filter for example, is left out."""
+        """A single object. A pair whose key or value will not come, stopped by an "if" for example, is left out."""
         found = {}
         for key, value in [(self.given(step, node, f"key{n}"), self.given(step, node, f"value{n}")) for n in node.pairs]:
             if key is None or value is None:
@@ -228,31 +249,34 @@ class Progress:
             mine = [s for s in mine if s["parent"] == step["key"]]
             if any(s["status"] != "done" for s in mine):
                 raise Later
-        elif source.id not in self.path or edge.output != self.output_of(source.id):
+        elif source.id not in self.path or source.id == self.run["source"] and edge.output != self.run["output"]:
             return None  # comes from another start: will not arrive
         elif node.type != "union" and self.graph.holds(source.id) and source.id != self.run["source"]:
             return None  # leaves with the group
-        done, expected = [s for s in mine if s["status"] == "done"], self.expected(source.id, step["key"])
-        if not done and self.held_back(source.id) and not expected:
+        done, expected = [s for s in mine if s["status"] == "done" and self.output_of(s) == edge.output], self.expected(source.id, step["key"])
+        # An "if" that left by its other output counts as held back.
+        if not done and not expected and (self.held_back(source.id) or any(s["status"] == "done" for s in mine)):
             return None
         if node.wait and (not done or expected):
             raise Later
         return (self.origin(done[-1]), done[-1]["output"]) if done else None
 
     def origin(self, step: dict) -> Node:
-        """Where the data of a step comes from: a filter, or a node that is off, only lets it through."""
-        while (node := self.graph.node(step["node_id"])).type == "filter" or node.off and step["parent"]:
+        """Where the data of a step comes from: an "if", a preview, or a node that is off, only lets it through."""
+        while (node := self.graph.node(step["node_id"])).type in ("if", "preview") or node.off and step["parent"]:
             step = self.steps[step["parent"]]
         return node
 
     def held_back(self, node_id: str) -> bool:
-        """Did a filter stop what led to this node?"""
-        return any(s["status"] == "skipped" and node_id in self.graph.reachable(s["node_id"]) for s in self.steps.values())
+        """Did something stop what led to this node, or an "if" take its other output?"""
+        return any(s["status"] == "skipped" and node_id in self.graph.reachable(s["node_id"])
+                   or s["branch"] and node_id != s["node_id"] and node_id in self.graph.reachable(s["node_id"], "false" if s["branch"] == "true" else "true")
+                   for s in self.steps.values())
 
     def expected(self, node_id: str, waiting: str) -> bool:
         """Does a step in progress still lead to this node?"""
         return any(s["status"] in ("waiting", "queued", "sent") and s["key"] != waiting
-                   and node_id in self.graph.reachable(s["node_id"], self.output_of(s["node_id"])) for s in self.steps.values())
+                   and node_id in self.graph.reachable(s["node_id"], self.run["output"] if s["node_id"] == self.run["source"] else None) for s in self.steps.values())
 
 
 def fire_due() -> None:

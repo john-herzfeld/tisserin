@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS steps (
     node_id text NOT NULL,
     -- The step that started this one; empty for the start.
     parent text NOT NULL DEFAULT '',
-    -- waiting (a union), skipped (stopped by a filter), queued, sent (the tool has it), done, failed
+    -- waiting (a union), skipped (stopped by an "if"), queued, sent (the tool has it), done, failed
     status text NOT NULL,
     -- The tool answers later, by itself: a restart does not interrupt it.
     remote boolean NOT NULL DEFAULT false,
@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS steps (
 );
 -- A tool that could not be reached: when to ask it again.
 ALTER TABLE steps ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+-- The output an "if" took: true or false.
+ALTER TABLE steps ADD COLUMN IF NOT EXISTS branch text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS steps_open ON steps (status) WHERE status IN ('queued', 'sent');
 
 -- What applications announced, kept 30 days. The same id received twice starts nothing the second time.

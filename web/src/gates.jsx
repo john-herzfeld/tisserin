@@ -7,19 +7,20 @@ import { t } from "./settings.js"
 /** user_login -> User login */
 export const fieldName = name => name === "text" ? t("Text") : name.replaceAll("_", " ").replace(/^./, c => c.toUpperCase())
 
-/** A condition: this field of the start has this value. */
-export function FilterField({ id, data }) {
+export const CONDITIONS = [["is", t("is")], ["is-not", t("is not")], ["contains", t("contains")], ["contains-not", t("does not contain")],
+  ["greater", t("is greater than")], ["less", t("is less than")], ["empty", t("is empty")], ["empty-not", t("is not empty")]]
+/** Tests the data, or a field of what started the workflow. */
+export function IfField({ id, data: { value, params } }) {
   const { known, setData, setValue } = useContext(Editor)
-  const field = data.params.field ?? ""
-  const names = [...new Set([...known.map(f => f.name), ...field && field !== "text" ? [field] : []])]
+  const { field = "", ...others } = params
+  const names = [...new Set([...known.map(f => f.name), ...field ? [field] : []])]
   return <>
-    <select className="select select-sm w-full nodrag" aria-label={t("Field")} value={field} onChange={event => setData(id, { params: { field: event.target.value } })}>
-      <option value="" disabled>{t("Field")}</option>
-      <option value="text">{t("Text")}</option>
+    {names.length > 0 && <select className="select select-sm w-full nodrag" aria-label={t("Field")} value={field}
+      onChange={event => setData(id, { params: event.target.value ? { ...others, field: event.target.value } : others })}>
+      <option value="">{t("Data")}</option>
       {names.map(name => <option key={name} value={name}>{fieldName(name)}</option>)}
-    </select>
-    {field && <TextInput className="input input-sm w-full nodrag" aria-label={t("Expected value")} placeholder={field === "text" ? t("Contains") : t("Is")}
-      value={data.value} onChange={text => setValue(id, text)} />}
+    </select>}
+    <Choice label={t("Condition")} options={CONDITIONS} value={value} onChange={next => setValue(id, next)} />
   </>
 }
 
@@ -46,19 +47,23 @@ export function GroupField({ id, value }) {
   )
 }
 
-export const OPERATIONS = [["get", t("Get")], ["set", t("Set")], ["remove", t("Remove")]]
-export function OperationField({ id, value }) {
+const Choice = ({ label, options, value, onChange }) => <select className="select select-sm w-full nodrag" aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
+  {options.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+</select>
+
+export const OPERATIONS = {
+  keyvalue: [["get", t("Get")], ["set", t("Set")], ["remove", t("Remove")]],
+  math: [["add", t("Add")], ["subtract", t("Subtract")], ["multiply", t("Multiply")], ["divide", t("Divide")], ["round", t("Round")], ["min", t("Minimum")], ["max", t("Maximum")]],
+}
+export function OperationField({ id, type, value }) {
   const { setValue } = useContext(Editor)
-  return <select className="select select-sm w-full nodrag" aria-label={t("Operation")} value={value} onChange={event => setValue(id, event.target.value)}>
-    {OPERATIONS.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
-  </select>
+  return <Choice label={t("Operation")} options={OPERATIONS[type]} value={value} onChange={next => setValue(id, next)} />
 }
 
 /** A key or a value typed in its socket, as long as no cable brings it. */
-export function SocketField({ id, name, params }) {
+export function SocketField({ id, name, label, params }) {
   const { inputs, setData } = useContext(Editor)
   if (!/^(key|value)/.test(name) || inputs.has(`${id}@${name}`)) return null
-  const label = name.startsWith("key") ? t("Key") : t("Value")
   const { [name]: text = "", ...others } = params
   return <TextInput className="input input-sm flex-1 min-w-0 nodrag" aria-label={label} placeholder={label} value={text}
     onChange={next => setData(id, { params: next ? { ...others, [name]: next } : others })} />
@@ -82,8 +87,8 @@ export function AddPair({ id, value }) {
 /** In the sheet, where there are no sockets. */
 export function SocketFields({ id, type, data }) {
   return <>
-    {Object.keys(inputsOf({ type, data })).filter(Boolean).map(name => <div key={name} className="flex items-center gap-1">
-      <SocketField id={id} name={name} params={data.params} />{type === "tojson" && <RemovePair id={id} name={name} data={data} />}</div>)}
+    {Object.entries(inputsOf({ type, data })).filter(([name]) => name).map(([name, [label]]) => <div key={name} className="flex items-center gap-1">
+      <SocketField id={id} name={name} label={label} params={data.params} />{type === "tojson" && <RemovePair id={id} name={name} data={data} />}</div>)}
     {type === "tojson" && <AddPair id={id} value={data.value} />}
   </>
 }

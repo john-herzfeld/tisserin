@@ -56,12 +56,14 @@ def logs(query: str, minutes: int, lines: int = 200) -> str:
 
 
 def metric(query: str) -> str:
-    """The current values, one line per series."""
+    """The current value; one line per series when there are several."""
     data = get(f"{PROMETHEUS}/api/v1/query", {"query": query})
     if data["resultType"] == "scalar":
         return str(data["result"][1])
     if data["resultType"] != "vector":
         raise ValueError("this query returns a range; wrap it in a function such as avg_over_time")
+    if len(data["result"]) == 1:  # a number, to calculate or compare
+        return str(data["result"][0]["value"][1])
     rows = [f"{shown(s['metric'])}: {s['value'][1]}" for s in data["result"][:MAX_SERIES]]
     if (more := len(data["result"]) - MAX_SERIES) > 0:
         rows.append(said("… and {count} more series", count=more))

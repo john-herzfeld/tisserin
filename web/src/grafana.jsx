@@ -101,7 +101,7 @@ export function useApi(path) {
   return answer
 }
 
-const PERIODS = [["", t("Total")], ["1h", "1 h"], ["24h", "24 h"], ["7d", t("{n} d", { n: 7 })]]
+const PERIODS = [["", t("Total")], ...[["1h", "1 h"], ["24h", "24 h"], ["7d", t("{n} d", { n: 7 })]].map(([key, time]) => [key, t("Increase over {time}", { time })])]
 function MetricPlan({ plan, change }) {
   const { known } = useContext(Editor)
   const labels = useApi(`metrics/${plan.name}`)

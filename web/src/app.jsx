@@ -117,7 +117,7 @@ function Runs({ runs, cancel }) {
           <tbody>{runs.map(run => <tr key={run.id}>
             <td className="whitespace-nowrap">{when(run.created_at)}</td>
             <td><Badge of={RUNS[run.status]} /></td>
-            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group", "keyvalue", "tojson"].includes(s.type) || s.status === "failed").map(s => <span key={s.key} title={s.error}>
+            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group", "if", "math", "keyvalue", "tojson", "preview"].includes(s.type) || s.status === "failed").map(s => <span key={s.key} title={s.error}>
               <button className="link" onClick={() => setShown({ run: run.id, key: s.key })}>{name(s)}</button>
               {" "}<Badge of={s.off ? [t("Off"), "badge-ghost"] : STEPS[s.status]} /></span>)}</div></td>
             <td>{run.status === "running" && <button className="btn btn-xs" onClick={() => cancel(run.id)}>{t("Cancel")}</button>}</td>
@@ -334,7 +334,7 @@ export function App() {
   const editor = useMemo(() => tab && {
     agents, signals, actions, monitoring, busy, launch,
     known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), signals, monitoring.rules), errors: tab.errors,
-    steps: Object.fromEntries((runs[0]?.steps ?? []).map(s => [s.node_id, s])),
+    run: runs[0], steps: Object.fromEntries((runs[0]?.steps ?? []).map(s => [s.node_id, s])),
     inputs: new Set(tab.edges.flatMap(e => [e.target, `${e.target}@${e.targetHandle ?? ""}`])),
     setValue: (id, value) => patch(tab.id, t => ({
       // Another action does not have the same settings.

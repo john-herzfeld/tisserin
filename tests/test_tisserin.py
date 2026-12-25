@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from tisserin import app as web, calendars, config, db, engine, monitoring, sso
 from tisserin.__main__ import main
 from tisserin.config import ZONE, Target
-from tisserin.graph import Graph, Node, activation_errors, as_value, key_value, next_time, structure_errors, value_error
+from tisserin.graph import Graph, Node, activation_errors, as_value, calculate, key_value, meets, next_time, structure_errors, value_error
 from tisserin.tools import Answer
 
 from .conftest import HOOK
@@ -511,7 +511,7 @@ def test_filters(client):
     assert received(passed)[0][0] == "it breaks" and received(merged)[0][0] == "Sort\n\nSignal github.issue:\n\nit breaks"
     assert not runs(client, stopped, 0)
     refused = client.post(f"/api/workflows/{stopped['id']}/runs", json={"node": "s"})
-    assert refused.status_code == 422 and "filter" in refused.text
+    assert refused.status_code == 422 and "An If stops" in refused.text
 
 
 def test_alert_reaches_only_what_is_linked(client):
@@ -587,7 +587,7 @@ def test_alert_brings_its_logs_and_metrics(client, grafana):
     assert save(client, g).status_code == 200
     alert(client, "disk", folder="other", host='ma"rs')
     text = received(name)[0][0]
-    assert text.index("Grafana alert") < text.index("first") < text.index("second") < text.index("host=mars: 1")
+    assert text.index("Grafana alert") < text.index("first") < text.index("second") < text.index("Metric up")
     assert {q for _, q in grafana} == {'{host=~"ma\\"rs"}', 'up{host="ma\\"rs"}'}
 
 
@@ -670,7 +670,7 @@ def errors(nodes, *links):
 
 def test_activation_errors(client):
     a, c, p = ("agent", "echo"), ("cron", "0 9 * * *"), ("prompt", "x")
-    assert errors({}) == {"This workflow starts no agent and no action."}
+    assert errors({}) == {"This workflow leads to no agent, action or preview."}
     assert errors({"c": c, "a": a}, "c>a") == set()
     assert errors({"p": p, "a": a}, "p>a") == errors({"c": c, "p": p, "a": a}, "c>a", "p>a") == {"Nothing starts it."}
     assert errors({"c": c, "p": p, "f": ("union", ""), "a": a}, "c>f@trigger", "p>f@aggregate", "f>a") == set()
@@ -695,10 +695,11 @@ def test_too_many_steps():
 
 
 def test_values():
-    def check(kind, value="", **params):
-        return value_error(Node(id="x", type=kind, value=value, params=params))
+    def check(kind, chosen="", **params):
+        return value_error(Node(id="x", type=kind, value=chosen, params=params))
     assert check("alert", "memory") is None and check("alert") == check("alert", "folder:") == "Choose an alert."
-    assert check("filter", "mars", field="host") is None and check("filter", "mars") == "Incomplete filter."
+    assert check("if", "is", field="host", value="mars") is None and check("if", "like") == "Choose a condition." and "number" in check("if", "less", value="x")
+    assert check("math", "add", value="{{n}}") is None and "number" in check("math", "add", value="x") and check("math", "power") == "Choose an operation."
     assert check("group", "60") is None and check("group", "soon") == check("group", "0") == check("logs", "{}", minutes="99999") == "Invalid duration."
     assert check("logs") == "Empty query." and check("signal", "github") == "Choose a signal."
     assert check("action", "tickets.create", project="x") is None and "nope" in check("action", "tickets.create", nope="x")
@@ -989,6 +990,81 @@ def test_key_value_in_a_run(client):
     _, found = run(data, "set", "done", "k>v@key", "p>m", "m>v@value", nodes={"k": ("prompt", "copy"), "m": ("agent", "echo")}.items())
     text = next(client.get(f"/api/runs/{found['id']}/steps/a").json()["output"] for _ in [0])
     assert json.loads(text) == {"client": {"name": "Ana"}, "copy": {"client": {"name": "Ana"}}}
+
+
+def test_conditions_and_calculations():
+    for condition, found, wanted in (("is", " Mars", "mars "), ("is", "1.0", "1"), ("is-not", "a,b", "a"), ("contains", "xAy", "a"), ("contains-not", "x", "a"),
+                                     ("greater", "10", "9"), ("less", "-1", "0.5"), ("empty", " \n", ""), ("empty-not", "0", "")):
+        assert meets(condition, found, wanted) and not meets(condition.removesuffix("-not") if condition.endswith("-not") else condition + "-not", found, wanted)
+    assert meets("is", "a, b|c", "B", items=True)
+    for a, operation, b, found in (("0.1", "add", "0.2", "0.3"), ("1", "subtract", "3", "-2"), ("1e3", "multiply", "2", "2000"), ("42", "divide", "200", "0.21"), ("1", "divide", "3", "0.333333333333333"),
+                                   ("2.5", "round", "", "3"), ("2.345", "round", "2", "2.35"), ("-0.1", "round", "0", "0"), (" 3\n", "min", "2", "2"), ("3", "max", "2", "3"),
+                                   ("12345678901234567890", "add", "1", "12345678901234567891")):
+        assert calculate(operation, a, b) == found, (a, operation, b)
+    for a, operation, b in (("x", "add", "1"), ("", "add", "1"), ("1", "divide", "0"), ("NaN", "add", "1"), ("1e999999999", "add", "1"), ("1", "round", "1.5"), ("1", "round", "99")):
+        with pytest.raises(ValueError):
+            calculate(operation, a, b)
+
+
+def test_if(client):
+    """One side in each run; what joins both sides again does not wait for the other."""
+    yes, no, last = agent(), agent(), agent()
+    g = graph({"s": ("signal", "github.issue"), "i": ("if", "greater"), "p": ("prompt", "10"), "y": ("agent", yes), "n": ("agent", no),
+               "z": ("agent", "echo"), "q": ("prompt", "Sum up"), "u": ("union", ""), "o": ("tojson", "1,2"), "a": ("agent", last)},
+              "s>i", "p>i@value", "i:true>y", "i:false>n", "y>z", "n>z", "s>u@trigger", "z>u@aggregate", "q>u@aggregate", "u>a", "i:true>o@value1", "i:false>o@value2", "o>a")
+    w = save(client, with_params(with_params(g, "i", field="number"), "o", key1="yes", key2="no"))
+    assert w.status_code == 200, w.text
+    announce(client, "github.issue", {"issue": {"number": 11, "body": "eleven"}})
+    [(text, job)] = received(yes)
+    assert text == "eleven" and no not in REQUESTS
+    until(lambda: len(REQUESTS.get(last, [])) == 1)
+    assert REQUESTS[last][0]["text"] == '{"yes": "eleven"}'
+    time.sleep(0.3)
+    assert len(REQUESTS[last]) == 1, "the union still waits"
+    finish(client, id=job, result="from yes")
+    assert "from yes" in received(last, 2)[1][0]
+    announce(client, "github.issue", {"issue": {"number": 9, "body": "nine"}})
+    finish(client, id=received(no)[0][1], result="from no")
+    assert "from no" in received(last, 4)[3][0] and len(REQUESTS[yes]) == 1
+
+
+def test_if_and_math_in_a_run(client):
+    def run(data, status="done", **params):
+        g = graph({"p": ("prompt", data), "l": ("agent", "echo"), "m": ("math", "divide"), "i": ("if", "greater"), "a": ("agent", "echo")}, "p>l", "l>m", "m>i", "i:true>a")
+        w = save(client, with_params(with_params(g, "m", value="200"), "i", value="0.1"), False).json()
+        start(client, w, "p")
+        [found] = runs(client, w, status=status)
+        return {s["node_id"]: s for s in found["steps"]}, outputs(client, found)
+    assert run("42")[1][-1] == "0.21"
+    steps, _ = run("2")
+    assert steps["i"]["status"] == "skipped" and "a" not in steps
+    assert "not a number" in run("many", "failed")[0]["m"]["error"]
+
+
+def test_a_filter_becomes_an_if(client):
+    old = {"nodes": [{"id": "s", "type": "signal", "value": "github.issue"}, {"id": "k", "type": "filter", "value": "ana", "params": {"field": "author"}, "off": True},
+                     {"id": "l", "type": "filter", "value": "x", "params": {"field": "text"}}, {"id": "a", "type": "agent", "value": "echo"}],
+           "edges": [{"source": "s", "target": "k"}, {"source": "k", "target": "l"}, {"source": "l", "target": "a"}]}
+    w = client.post("/api/workflows", json={"name": "Old"}).json()
+    db.query("UPDATE workflows SET graph = %s WHERE id = %s", json.dumps(old), w["id"])
+    engine.upgrade()
+    found = client.get(f"/api/workflows/{w['id']}").json()["graph"]
+    assert found["nodes"][1:3] == [{"id": "k", "type": "if", "value": "is", "params": {"field": "author", "value": "ana"}, "off": True},
+                                   {"id": "l", "type": "if", "value": "contains", "params": {"value": "x"}}]
+    assert [e.get("output") for e in found["edges"]] == [None, "true", "true"]
+
+
+def test_preview(client):
+    """A workflow may lead only to a preview, which lets the data go on."""
+    w = save(client, graph({"c": ("cron", "0 9 * * *"), "p": ("prompt", '{"a": 1}'), "v": ("preview", ""), "o": ("tojson", "1"), "z": ("preview", "")}, "c>p", "p>v", "v>o@value1", "o>z"))
+    assert "Missing key" in w.text
+    g = with_params(graph({"c": ("cron", "0 9 * * *"), "p": ("prompt", '{"a": 1}'), "v": ("preview", ""), "o": ("tojson", "1"), "z": ("preview", "")}, "c>p", "p>v", "v>o@value1", "o>z"), "o", key1="k")
+    w = save(client, g)
+    assert w.status_code == 200, w.text
+    start(client, w.json(), "c")
+    [run] = runs(client, w.json(), status="done")
+    assert [(s["node_id"], o) for s, o in zip(run["steps"], outputs(client, run))] == [("v", '{"a": 1}'), ("o", '{"k": {"a": 1}}'), ("z", '{"k": {"a": 1}}')]
+    assert "Input not connected." in save(client, graph({"v": ("preview", "")})).text
 
 
 needs_kafka = pytest.mark.skipif(not os.environ.get("KAFKA_BOOTSTRAP"), reason="no Kafka")

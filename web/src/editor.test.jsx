@@ -39,6 +39,7 @@ const { App } = await import("./app.jsx")
 const { cableKind, canConnect, fromFlow, signature, toFlow } = await import("./graph.js")
 
 const { nameFor, pathsOf } = await import("./kafka.jsx")
+const { pretty } = await import("./preview.jsx")
 const { buildMetric, parseMetric } = await import("./grafana.jsx")
 const { buildCron, morning, parseCron } = await import("./schedule.js")
 
@@ -125,15 +126,15 @@ beforeEach(async () => {
 })
 
 test("what can be linked, and the kinds of cable", () => {
-  const nodes = ["signal", "alert", "cron", "prompt", "json", "http", "logs", "agent", "action", "union", "filter"].map(t => ({ id: t, type: t })).concat({ id: "b", type: "agent" })
+  const nodes = ["signal", "alert", "cron", "prompt", "json", "http", "logs", "agent", "action", "union", "if"].map(t => ({ id: t, type: t })).concat({ id: "b", type: "agent" })
   const cable = text => {
     const [from, to] = text.split(">"), [source, sourceHandle = null] = from.split(":"), [target, targetHandle = null] = to.split("@")
     return { id: `${source}:${sourceHandle ?? ""}>${target}@${targetHandle ?? ""}`, source, sourceHandle, target, targetHandle }
   }
   const ok = (text, ...edges) => canConnect(cable(text), nodes, edges.map(cable))
-  for (const text of ["cron>prompt", "cron>agent", "agent>prompt", "agent>b", "signal>agent", "alert:firing>union@trigger", "agent>filter", "filter>b", "prompt>union@aggregate", "http>action", "action>agent", "alert:firing>logs", "logs>union@aggregate"])
+  for (const text of ["cron>prompt", "cron>agent", "agent>prompt", "agent>b", "signal>agent", "alert:firing>union@trigger", "agent>if", "if:true>b", "if:false>b", "prompt>union@aggregate", "http>action", "action>agent", "alert:firing>logs", "logs>union@aggregate"])
     assert.ok(ok(text), text)
-  for (const text of ["signal:s>agent", "alert:x>agent", "cron:s>agent", "alert>agent", "agent>alert", "agent>cron", "prompt>union", "prompt>agent@trigger", "agent>agent"])
+  for (const text of ["if>b", "signal:s>agent", "alert:x>agent", "cron:s>agent", "alert>agent", "agent>alert", "agent>cron", "prompt>union", "prompt>agent@trigger", "agent>agent"])
     assert.ok(!ok(text), text)
   assert.ok(!ok("b>agent", "agent>b") && !ok("agent>b", "agent>b") && !ok("union>agent", "agent>union@aggregate"))
   assert.ok(ok("alert:firing>agent", "alert:resolved>agent"), "two outputs to the same input")
@@ -275,12 +276,12 @@ test("app: choose a signal, filter it with a node, replay it", async () => {
   await pick("Briefing")
   assert.deepEqual(titles(), ["News: Briefing"])
   assert.ok(!document.querySelector("[role=option]"))
-  await addNode("transform", "Filter")
+  await addNode("transform", "If")
   await choose(document.querySelector("[aria-label=Field]"), "reader")
-  await type(document.querySelector("[aria-label='Expected value']"), "export")
+  await type(document.querySelector("[aria-label=Value]"), "export")
   await click(button("Save"))
   const nodes = saves()[0].graph.nodes
-  assert.deepEqual(nodes.map(n => [n.type, n.value, n.params]), [["signal", "news.briefing", {}], ["filter", "export", { field: "reader" }]])
+  assert.deepEqual(nodes.map(n => [n.type, n.value, n.params]), [["signal", "news.briefing", {}], ["if", "is", { field: "reader", value: "export" }]])
   assert.ok(button("Save").disabled)
   await click(button("Run"))
   assert.deepEqual(calls.findLast(([method]) => method === "POST")[2], { node: nodes[0].id, output: "" })
@@ -422,6 +423,74 @@ test("key value: the value is only asked to set", async () => {
   assert.deepEqual(saves()[1].graph.edges, [])
 })
 
+test("if and math: two sides, a value typed or brought", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("transform", "Math")
+  assert.deepEqual(titles(), ["Math: Add"])
+  await choose(document.querySelector("[aria-label=Operation]"), "round")
+  await type(document.querySelector("[aria-label=Decimals]"), "2")
+  await addNode("transform", "If")
+  assert.deepEqual(titles(), ["Math: Round", "If"])
+  assert.ok(!document.querySelector("[aria-label=Field]"), "nothing starts it yet")
+  assert.deepEqual(all("[data-node]").at(-1).querySelectorAll(".source").length, 2)
+  await choose(document.querySelector("[aria-label=Condition]"), "less")
+  await addNode("data", "Prompt")
+  await link(all(".react-flow__handle.source").at(-1), all("[data-handleid=value]").at(-1))
+  await click(button("Save"))
+  const { nodes, edges } = saves()[0].graph
+  assert.deepEqual(nodes.slice(0, 2).map(n => [n.type, n.value, n.params]), [["math", "round", { value: "2" }], ["if", "less", {}]])
+  assert.deepEqual(edges.map(e => [e.target, e.input]), [[nodes[1].id, "value"]])
+  await choose(document.querySelector("[aria-label=Condition]"), "empty")
+  await click(button("Save"))
+  assert.deepEqual(saves()[1].graph.edges, [])
+})
+
+test("preview: what went through in the last run", async () => {
+  assert.equal(pretty('{"a":[1.10,{"b":"x, {y}"}],"c":[],"d":12345678901234567890}'), '{\n  "a": [\n    1.10,\n    {\n      "b": "x, {y}"\n    }\n  ],\n  "c": [],\n  "d": 12345678901234567890\n}')
+  assert.deepEqual(["1.10", "a: b", '"x"', "{no"].map(pretty), ["1.10", "a: b", '"x"', "{no"])
+  await mount()
+  await click(button("Other"))
+  await addNode("transform", "Preview")
+  assert.match(document.querySelector("[data-node]").textContent, /Not run yet/)
+  const id = document.querySelector("[data-node]").dataset.node
+  const run = steps => [{ id: "r", source: "x", status: "done", created_at: "2026-12-24T10:00:00Z", steps }]
+  server.runs = run([{ key: id, node_id: id, type: "preview", status: "done", value: "", error: "", url: "" }])
+  await click(button("All"))
+  await click(all("[role=tab]").find(t => t.textContent.startsWith("Other")))
+  assert.equal(document.querySelector("pre[aria-label=Preview]").textContent, "all good")
+  await click(button("Enlarge"))
+  assert.equal(document.querySelector("[role=dialog] pre").textContent, "all good")
+  await click(button("Close"))
+  server.runs = run([])
+  await click(button("All"))
+  await click(all("[role=tab]").find(t => t.textContent.startsWith("Other")))
+  assert.match(document.querySelector("pre[aria-label=Preview]").textContent, /Nothing came here/)
+})
+
+test("menu: a family opens and closes", async () => {
+  await mount()
+  await click(button("Other"))
+  await rightClick()
+  const family = document.querySelector("[data-family=data]"), submenu = () => document.querySelector("[data-submenu]")
+  const enter = async pointerType => {
+    const event = new window.MouseEvent("pointerover", { bubbles: true })
+    Object.defineProperty(event, "pointerType", { value: pointerType })
+    await act(async () => family.dispatchEvent(event))
+  }
+  await enter("touch")
+  await click(family)
+  assert.ok(submenu())
+  await click(family)
+  assert.ok(!submenu())
+  await enter("mouse")
+  assert.ok(submenu(), "a mouse opens it by passing over")
+  await click(family)
+  assert.ok(submenu(), "its first click changes nothing")
+  await click(family)
+  assert.ok(!submenu())
+})
+
 test("duplicate the selection", async () => {
   await mount()
   await click(button("Other"))
@@ -515,7 +584,7 @@ test("event: one, a category or a whole calendar, some time before", async () =>
   assert.deepEqual(titles(), ["Event: Report"])
   assert.match(document.querySelector("[data-node]").textContent, /Next: /)
   await choose(document.querySelector("[aria-label=When]"), "60")
-  await addNode("transform", "Filter")
+  await addNode("transform", "If")
   assert.ok(all("[aria-label=Field] option").some(o => o.value === "category"))
   await click(button("Run"))
   const [node] = saves()[0].graph.nodes
@@ -600,8 +669,8 @@ test("kafka: a topic, the fields of its last message, then a filter", async () =
   await type(names()[0], "num ber")
   await click(button("Last message"))
   assert.match(document.querySelector("[aria-label='Last message']").textContent, /"id": 42/)
-  await addNode("transform", "Filter")
-  assert.deepEqual(all("[aria-label=Field] option").map(o => o.value), ["", "text", "num_ber", "name"])
+  await addNode("transform", "If")
+  assert.deepEqual(all("[aria-label=Field] option").map(o => o.value), ["", "num_ber", "name"])
   await click(button("Run"))
   const [node] = saves()[0].graph.nodes
   assert.deepEqual([node.type, node.value, node.params], ["kafka", "orders.events", { num_ber: "order.id", name: "order.lines.name" }])

@@ -14,6 +14,7 @@
   "… and {count} more series": "… et {count} autres séries",
   "JSON": "JSON",
   "Data": "Data",
+  "Result": "Résultat",
   "Answer of {name}": "Réponse de {name}",
   "Signal {name}": "Signal {name}",
   "Grafana alert": "Alerte de Grafana",

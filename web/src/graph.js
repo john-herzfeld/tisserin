@@ -38,9 +38,11 @@ export const TYPES = {
   json: { label: "JSON", family: "data", inputs: TRIGGERED },
   http: { label: "HTTP", family: "data", inputs: TRIGGERED },
   union: { label: t("Union"), family: "transform", inputs: { trigger: [t("Trigger"), "data-trigger"], aggregate: [t("Data"), "data"] } },
-  filter: { label: t("Filter"), family: "transform", inputs: ACTIVATED },
+  if: { label: t("If"), family: "transform", inputs: { "": [t("Data"), "data-trigger"], value: [t("Value"), "data"] } },
   group: { label: t("Group"), family: "transform", inputs: ACTIVATED },
+  math: { label: t("Math"), family: "transform", inputs: { "": ["A", "data-trigger"], value: ["B", "data"] } },
   keyvalue: { label: t("Key Value"), family: "transform", inputs: { "": ["JSON", "data-trigger"], key: [t("Key"), "data"] } },
+  preview: { label: t("Preview"), family: "transform", inputs: { "": [t("Data"), "data-trigger"] } },
   tojson: { label: t("To JSON"), family: "transform", inputs: { key1: [t("Key"), "data"], value1: [t("Value"), "data-trigger"] } },
 }
 
@@ -48,6 +50,8 @@ export const pairsOf = value => value.split(",").filter(Boolean)
 /** The sockets on the left of a node: those of its type, or those of its settings. */
 export function inputsOf({ type, data }) {
   if (type === "keyvalue" && data?.value === "set") return { ...TYPES.keyvalue.inputs, value: [t("Value"), "data"] }
+  if (type === "if" && data?.value.startsWith("empty")) return { "": TYPES.if.inputs[""] }
+  if (type === "math" && data?.value === "round") return { "": TYPES.math.inputs[""], value: [t("Decimals"), "data"] }
   if (type === "tojson" && data) return Object.fromEntries(pairsOf(data.value).flatMap(n => [["key" + n, [t("Key"), "data"]], ["value" + n, [t("Value"), "data-trigger"]]]))
   return TYPES[type].inputs
 }
@@ -55,7 +59,7 @@ const isSingle = handle => /^(key|value)\d*$/.test(handle ?? "")
 
 const GRAFANA = "grafana" // an app like another for the engine, a family here
 export const FOLDER = "folder:"
-export const outputsOf = type => ({ alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") } })[type] ?? { "": null }
+export const outputsOf = type => ({ alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
 export const firstOutput = type => Object.keys(outputsOf(type))[0]
 export const isData = type => ["prompt", "json", "http", "logs", "metric"].includes(type)
 export const appOf = name => name.split(".")[0]
@@ -120,8 +124,8 @@ export function catalog({ signals, actions }) {
       ...simple(...settings.kafka ? ["kafka"] : [], ...settings.logs ? ["logs"] : [], ...settings.metrics ? ["metric"] : []),
       ...actions.filter(a => a.app === GRAFANA).map(a => ({ type: "action", value: a.name, label: a.label === "Silence" ? t("Silence") : t("Annotate") }))]],
     ["data", simple("prompt", "json", "http")],
-    ["transform", [...simple("union", "filter"), { type: "group", value: "60", label: t("Group") },
-      { type: "keyvalue", value: "get", label: t("Key Value") }, { type: "tojson", value: "1", label: t("To JSON") }]],
+    ["transform", [...simple("union"), { type: "if", value: "is", label: t("If"), output: "true" }, { type: "group", value: "60", label: t("Group") },
+      { type: "math", value: "add", label: t("Math") }, { type: "keyvalue", value: "get", label: t("Key Value") }, { type: "tojson", value: "1", label: t("To JSON") }, ...simple("preview")]],
   ]
 }
 

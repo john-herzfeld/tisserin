@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__, calendars, config, db, engine, kafka, monitoring, sso, tools
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
-from .graph import MAX_STEPS, OUTPUTS, TIMES, Graph, activation_errors, next_time, structure_errors, value_error, variables
+from .graph import ENDS, MAX_STEPS, OUTPUTS, TIMES, Graph, activation_errors, next_time, structure_errors, value_error, variables
 from .i18n import LANG, MESSAGES, t
 from .web import MAX_BYTES
 
@@ -35,6 +35,7 @@ SESSION = hmac.new(TOKEN.encode(), b"session", hashlib.sha256).hexdigest() if TO
 async def lifespan(_: FastAPI):
     db.pool.open(wait=True)
     db.migrate()
+    engine.upgrade()
     engine.runner, engine.clock = tools.Runner(engine.on_answer), engine.Clock()
     engine.fail_interrupted()
     engine.clock.start()
@@ -370,8 +371,8 @@ def start(workflow_id: int, body: Start):
         path = graph.reachable(node.id, body.output)
         needed = path | {e.source for e in graph.edges if e.target in path and graph.static(graph.node(e.source))}
         errors = [{"node": n.id, "text": text} for n in graph.nodes if n.id in needed and not n.off and (text := value_error(n))]
-        if not any(graph.node(i).type in ("agent", "action") for i in path):
-            errors.append({"node": node.id, "text": t("Leads to no agent and no action.")})
+        if not any(graph.node(i).type in ENDS for i in path):
+            errors.append({"node": node.id, "text": t("Leads to no agent, action or preview.")})
         if graph.activations(node.id, body.output) > MAX_STEPS:
             errors.append({"node": node.id, "text": t("Over {count} steps.", count=MAX_STEPS)})
         if node.off:
@@ -385,7 +386,7 @@ def start(workflow_id: int, body: Start):
         run_id = engine.start_run(conn, workflow_id, workflow["graph"], node.id, signal=body.output,
                                   output=signal["text"] if signal else None, context=variables([signal]) if signal else None)
         if not run_id:
-            raise refuse(422, t("A filter stops the last signal received."))
+            raise refuse(422, t("An If stops the last signal received."))
     engine.clock.wake.set()
     return {"id": run_id}
 
@@ -398,7 +399,7 @@ def list_runs(workflow_id: int):
                                coalesce(n.node->>'value', '') AS value, coalesce((n.node->>'off')::boolean, false) AS off
                         FROM steps s JOIN runs r ON r.id = s.run_id
                         JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id
-                        WHERE s.run_id = ANY(%s::uuid[]) AND n.node->>'type' IN ('agent', 'action', 'http', 'logs', 'metric', 'union', 'filter', 'group', 'keyvalue', 'tojson')
+                        WHERE s.run_id = ANY(%s::uuid[]) AND n.node->>'type' IN ('agent', 'action', 'http', 'logs', 'metric', 'union', 'group', 'if', 'math', 'keyvalue', 'tojson', 'preview')
                         ORDER BY s.created_at, s.key""", [r["id"] for r in runs])
     for run in runs:
         run["steps"] = [s for s in steps if s["run_id"] == run["id"]]
