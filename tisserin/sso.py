@@ -70,4 +70,14 @@ def is_open(cookie: str) -> bool:
     if not text or not hmac.compare_digest(signature.encode(), sign(text).encode()):
         return False
     entry, _, end = text.partition(".")
-    return int(end) > time.time() and base64.urlsafe_b64decode(entry + "=" * (-len(entry) % 4)).decode() in config.OIDC_USERS
+    return int(end) > time.time() and entry_of(entry) in config.OIDC_USERS
+
+
+def entry_of(text: str) -> str:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode()
+
+
+def renewed(cookie: str) -> str:
+    """An open session starts again once a day, so it only ends when nobody uses it; "" when it is too early."""
+    entry, end, _ = cookie.split(".")
+    return session(entry_of(entry)) if int(end) - time.time() < SECONDS - 86400 else ""

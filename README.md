@@ -130,7 +130,7 @@ TISSERIN_OIDC_CLIENT_SECRET=…
 TISSERIN_OIDC_USERS=ana@example.com, @example.org, bob
 ```
 
-`TISSERIN_OIDC_USERS` lists who may enter: an address, a whole domain, a user name, or `*` for everyone the provider lets through. An address only counts when the provider says it is verified. Use a user name only if people cannot choose their own. A session lasts 30 days, and ends when its entry is removed from the list. Everyone who enters has the same rights.
+`TISSERIN_OIDC_USERS` lists who may enter: an address, a whole domain, a user name, or `*` for everyone the provider lets through. An address only counts when the provider says it is verified. Use a user name only if people cannot choose their own. A session ends after 30 days without use, or when its entry is removed from the list. Everyone who enters has the same rights.
 
 `TISSERIN_TOKEN` still works next to it, for scripts. Applications need it, or `TISSERIN_WEBHOOK_TOKEN`.
 

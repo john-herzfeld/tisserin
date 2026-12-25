@@ -203,6 +203,12 @@ def test_sign_in_with_openid(client, identity, monkeypatch):
     challenge = base64.urlsafe_b64encode(hashlib.sha256(identity.asked["code_verifier"].encode()).digest()).rstrip(b"=").decode()
     assert asked["code_challenge"] == challenge and identity.asked["redirect_uri"] == asked["redirect_uri"]
     assert identity.asked["bearer"] == "Bearer for-ana" and identity.asked["basic"].startswith("Basic ")
+    assert "set-cookie" not in browser.get("/api/workflows").headers  # signed in today
+    start = sso.time.time()
+    for days in (20, 40, 60):  # used now and then: never over
+        monkeypatch.setattr(sso.time, "time", lambda: start + days * 86400)
+        answer = browser.get("/api/workflows")
+        assert answer.status_code == 200 and "Max-Age=2592000" in answer.headers["set-cookie"]
     forged = sso.session("ana")[:-1] + "x"
     assert not sso.is_open(forged) and not sso.is_open("") and not sso.is_open("a.b.c")
     monkeypatch.setattr(sso.time, "time", lambda: 9e9)

@@ -72,13 +72,17 @@ def check_local(request: Request) -> None:
         raise refuse(403, t("Set TISSERIN_TOKEN, or add this name to TISSERIN_ALLOWED_HOSTS."))
 
 
-def check_user(request: Request) -> None:
+def check_user(request: Request, response: Response) -> None:
     if not TOKEN and not config.OIDC_ISSUER:
         return check_local(request)
     cookie = request.cookies.get(COOKIE, "")
     by_token = TOKEN and (same(request.headers.get("authorization", ""), f"Bearer {TOKEN}") or same(cookie, SESSION))
-    if not by_token and not (config.OIDC_ISSUER and sso.is_open(cookie)):
+    if by_token:
+        return
+    if not (config.OIDC_ISSUER and sso.is_open(cookie)):
         raise refuse(401, t("Sign in in another tab, then try again."))
+    if again := sso.renewed(cookie):
+        remember(request, response, again)
 
 
 def check_tool(request: Request) -> None:
