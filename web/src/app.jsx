@@ -118,7 +118,7 @@ function Runs({ runs, cancel }) {
           <tbody>{runs.map(run => <tr key={run.id}>
             <td className="whitespace-nowrap">{when(run.created_at)}</td>
             <td><Badge of={RUNS[run.status]} /></td>
-            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group", "if", "math", "keyvalue", "tojson", "preview", "split", "strip", "replace", "contains", "length", "count"].includes(s.type) || s.status === "failed").map(s => <span key={s.key} title={s.error}>
+            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group", "foreach", "collect", "if", "math", "keyvalue", "tojson", "preview", "split", "strip", "replace", "contains", "length", "count"].includes(s.type) || s.status === "failed").map(s => <span key={s.key} title={s.error}>
               <button className="link" onClick={() => setShown({ run: run.id, key: s.key })}>{name(s)}</button>
               {" "}<Badge of={s.off ? [t("Off"), "badge-ghost"] : STEPS[s.status]} /></span>)}</div></td>
             <td>{run.status === "running" && <button className="btn btn-xs" onClick={() => cancel(run.id)}>{t("Cancel")}</button>}</td>

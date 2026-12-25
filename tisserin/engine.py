@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from psycopg.types.json import Jsonb
 
 from . import calendars, config, db, kafka, monitoring, tools
-from .graph import FIRING, GATHER, READ, RESOLVED, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, fill, key_value, meets, merge, next_time, pick, rework, timestamp, variables
+from .graph import FIRING, GATHER, MAX_STEPS, READ, RESOLVED, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, fill, items, key_value, meets, merge, next_time, pick, rework, timestamp, together, variables
 from .i18n import said, t
 from .monitoring import ALERT, ERRORS
 from .tools import Answer, Job
@@ -27,7 +27,7 @@ RETRY_EVERY, RETRY_FOR = "10 seconds", "10 minutes"
 def upgrade() -> None:
     """Workflows saved with nodes that changed since are saved again."""
     with db.pool.connection() as conn:
-        for row in conn.execute("""SELECT id, graph FROM workflows WHERE graph->'nodes' @> '[{"type": "filter"}]' FOR UPDATE""").fetchall():
+        for row in conn.execute("""SELECT id, graph FROM workflows WHERE graph->'nodes' @> '[{"type": "filter"}]' OR graph->'nodes' @> '[{"type": "group"}]' FOR UPDATE""").fetchall():
             conn.execute("UPDATE workflows SET graph = %s WHERE id = %s", (Jsonb(Graph.model_validate(row["graph"]).stored()), row["id"]))
 
 
@@ -36,7 +36,7 @@ def sync_triggers(conn, workflow_id: int, graph: Graph, enabled: bool) -> None:
     before = {(r["node_id"], r["type"], r["value"]): r["next_at"] for r in conn.execute(
         "DELETE FROM triggers WHERE workflow_id = %s RETURNING *", (workflow_id,))}
     for node, output in graph.sources() if enabled else []:
-        if node.type == "group" or node.off:
+        if node.type == "collect" or node.off:
             continue  # started by what reaches it, or not at all
         kind, value = node.type, output or node.value
         at, now = before.get((node.id, kind, value)), datetime.now(timezone.utc)
@@ -46,7 +46,7 @@ def sync_triggers(conn, workflow_id: int, graph: Graph, enabled: bool) -> None:
             at = next_time(kind, value)
         conn.execute("INSERT INTO triggers (workflow_id, node_id, type, value, next_at) VALUES (%s, %s, %s, %s, %s)",
                      (workflow_id, node.id, kind, value, at))
-    groups = [n.id for n in graph.nodes if n.type == "group"] if enabled else []
+    groups = [n.id for n in graph.nodes if n.type == "collect"] if enabled else []
     conn.execute("DELETE FROM held WHERE workflow_id = %s AND node_id <> ALL(%s)", (workflow_id, groups))
 
 
@@ -88,6 +88,7 @@ class Progress:
             """SELECT key, node_id, parent, status, input, output, branch FROM steps WHERE run_id = %s
                ORDER BY finished_at NULLS LAST, created_at, key""", (run["id"],))}
         self.path = graph.reachable(run["source"], run["output"])
+        self.trails: dict[str, tuple[str, ...]] = {}
 
     def add(self, node: Node, parent: str, status: str, *, input: str = "", output: str = "", error: str = "",
             url: str = "", branch: str = "") -> None:
@@ -109,11 +110,22 @@ class Progress:
             self.add(node, parent, "done", output=data)
         elif node.type in READ:
             self.add(node, parent, "queued")
-        elif node.type == "group":
+        elif node.type == "foreach":  # a step for each item
+            try:
+                found = items(data, int(node.value))
+                if len(self.steps) + len(found) > MAX_STEPS:
+                    raise ValueError(t("Over {count} steps.", count=MAX_STEPS))
+            except ValueError as error:
+                return self.add(node, parent, "failed", input=data[:MAX_BYTES], error=str(error))
+            for item in found:
+                self.add(node, parent, "done", output=item)
+            if not found:
+                self.add(node, parent, "skipped")
+        elif self.graph.holds(node.id):
             self.hold(node, data)
             self.add(node, parent, "done", output=data)
         elif node.type in GATHER:
-            self.add(node, parent, "waiting", input="" if node.type == "tojson" else data)
+            self.add(node, parent, "waiting", input="" if node.type in ("tojson", "collect") else data)
             key = next(reversed(self.steps))
             # An address nothing starts is read when it is needed.
             for source in {e.source for e in self.graph.inputs(node.id) if not e.fires or node.type == "tojson"}:
@@ -125,13 +137,12 @@ class Progress:
             self.add(node, parent, "queued", input=data)
 
     def hold(self, node: Node, data: str) -> None:
-        """Keeps the data until the delay is over. An urgent alert does not wait, and leaves alone."""
-        urgent = self.run["context"].get("severity", "").lower() in config.URGENT
-        self.conn.execute("""INSERT INTO held (workflow_id, node_id, urgent, content, due_at)
-                             VALUES (%s, %s, %s, %s, now() + make_interval(mins => %s))""",
-                          (self.run["workflow_id"], node.id, urgent, Jsonb({
+        """Keeps the data until the delay is over."""
+        self.conn.execute("""INSERT INTO held (workflow_id, node_id, content, due_at)
+                             VALUES (%s, %s, %s, now() + make_interval(mins => %s))""",
+                          (self.run["workflow_id"], node.id, Jsonb({
                               "text": data, "context": self.run["context"], "ancestors": self.run["ancestors"]}),
-                           0 if urgent else node.minutes()))
+                           node.minutes()))
 
     def advance(self) -> None:
         """As far as possible."""
@@ -142,11 +153,11 @@ class Progress:
                 if step["status"] != "done":
                     continue
                 if self.graph.holds(step["node_id"]) and step["node_id"] != self.run["source"]:
-                    continue  # the rest leaves with the group
+                    continue  # the rest leaves later
                 started = {s["node_id"] for s in self.steps.values() if s["parent"] == step["key"]}
                 for target in self.graph.fired(step["node_id"], self.output_of(step)):
                     # Read for a union, an address nothing starts does not start its other cables.
-                    if target not in started and not self.fetched_for_union(step) and not self.joined(target):
+                    if target not in started and not self.fetched_for_union(step) and not self.joined(target, step):
                         self.activate(self.graph.node(target), step["key"], step["output"])
                         moved = True
             if not moved:  # everything that can arrive now has
@@ -171,10 +182,33 @@ class Progress:
         step |= {"status": answer.status, "output": answer.result, "branch": branch}
         return True
 
-    def joined(self, node_id: str) -> bool:
-        """An object is made once in a run: the cables that reach it later are waited for."""
-        node = self.graph.node(node_id)
-        return node.type == "tojson" and not node.off and any(s["node_id"] == node_id for s in self.steps.values())
+    def joined(self, node_id: str, by: dict) -> bool:
+        """An object, or a "collect", is made once: the cables that reach it later are waited for."""
+        node, trail = self.graph.node(node_id), self.trail(by)
+        if node.collects_items:
+            trail = trail[:-1]
+        elif node.type != "tojson" or node.off:
+            return False
+        return any(s["node_id"] == node_id and self.trail(s) == trail for s in self.steps.values())
+
+    def trail(self, step: dict) -> tuple[str, ...]:
+        """The items a step works on: one for each "for each" it is in. A "collect" comes out of the last."""
+        todo = []
+        while step["key"] not in self.trails:
+            todo.append(step)
+            if not step["parent"]:
+                break
+            step = self.steps[step["parent"]]
+        for one in reversed(todo):
+            before = self.trails[one["parent"]] if one["parent"] else ()
+            node = self.graph.node(one["node_id"])
+            self.trails[one["key"]] = (*before, one["key"]) if node.type == "foreach" and not node.off else before[:-1] if node.collects_items else before
+        return self.trails[todo[0]["key"] if todo else step["key"]]
+
+    def around(self, step: dict) -> list[dict]:
+        """The steps it can depend on: not those of the other items."""
+        mine = self.trail(step)
+        return [s for s in self.steps.values() if all(a == b for a, b in zip(self.trail(s), mine))]
 
     def output_of(self, step: dict) -> str:
         """The output by which it leaves."""
@@ -187,7 +221,7 @@ class Progress:
         """What a node that waits for its cables gives; None when it must still wait."""
         node = self.graph.node(step["node_id"])
         try:
-            return {"union": self.union, "if": self.choose, "math": self.calculate, "keyvalue": self.key_value, "tojson": self.to_json, **dict.fromkeys(TEXT, self.rework)}[node.type](step, node)
+            return {"union": self.union, "collect": self.collect, "if": self.choose, "math": self.calculate, "keyvalue": self.key_value, "tojson": self.to_json, **dict.fromkeys(TEXT, self.rework)}[node.type](step, node)
         except Later:
             return None
         except ValueError as error:
@@ -200,6 +234,16 @@ class Progress:
             if not edge.fires and edge.source not in parts and (found := self.brought(step, edge)) and found[0].id not in parts:
                 parts[found[0].id] = found
         return Answer(result=merge(list(parts.values())))
+
+    def collect(self, step: dict, node: Node) -> Answer:
+        """What reached it, in the order of the items. What was stopped on the way is left out; what failed is waited for."""
+        around, trail, found = self.around(step), self.trail(step), []
+        for index, edge in enumerate(self.graph.inputs(node.id)):
+            if self.expected(edge.source, step) or any(s["status"] == "failed" and edge.source in self.graph.reachable(s["node_id"]) for s in around):
+                raise Later
+            found += [([int(key.partition("~")[2] or 1) for key in self.trail(s)], index, s["output"]) for s in around
+                      if s["node_id"] == edge.source and s["status"] == "done" and self.output_of(s) == edge.output and self.trail(s)[:-1] == trail]
+        return Answer(result=together([text for *_, text in sorted(found, key=lambda f: f[:2])], node))
 
     def choose(self, step: dict, node: Node) -> Answer:
         """The output an "if" takes."""
@@ -248,7 +292,7 @@ class Progress:
     def brought(self, step: dict, edge: Edge) -> tuple[Node, str] | None:
         """What comes by a cable, and the node it comes from; None when nothing will. Later when it must still wait."""
         node, source = self.graph.node(step["node_id"]), self.graph.node(edge.source)
-        mine = [s for s in self.steps.values() if s["node_id"] == source.id]
+        mine = [s for s in self.around(step) if s["node_id"] == source.id]
         if self.graph.static(source) and source.id != self.run["source"]:
             if source.off:
                 return None
@@ -260,10 +304,10 @@ class Progress:
         elif source.id not in self.path or source.id == self.run["source"] and edge.output != self.run["output"]:
             return None  # comes from another start: will not arrive
         elif node.type != "union" and self.graph.holds(source.id) and source.id != self.run["source"]:
-            return None  # leaves with the group
-        done, expected = [s for s in mine if s["status"] == "done" and self.output_of(s) == edge.output], self.expected(source.id, step["key"])
+            return None  # leaves later
+        done, expected = [s for s in mine if s["status"] == "done" and self.output_of(s) == edge.output], self.expected(source.id, step)
         # An "if" that left by its other output counts as held back.
-        if not done and not expected and (self.held_back(source.id) or any(s["status"] == "done" for s in mine)):
+        if not done and not expected and (self.held_back(source.id, step) or any(s["status"] == "done" for s in mine)):
             return None
         if node.wait and (not done or expected):
             raise Later
@@ -275,16 +319,16 @@ class Progress:
             step = self.steps[step["parent"]]
         return node
 
-    def held_back(self, node_id: str) -> bool:
+    def held_back(self, node_id: str, step: dict) -> bool:
         """Did something stop what led to this node, or an "if" take its other output?"""
         return any(s["status"] == "skipped" and node_id in self.graph.reachable(s["node_id"])
                    or s["branch"] and node_id != s["node_id"] and node_id in self.graph.reachable(s["node_id"], "false" if s["branch"] == "true" else "true")
-                   for s in self.steps.values())
+                   for s in self.around(step))
 
-    def expected(self, node_id: str, waiting: str) -> bool:
+    def expected(self, node_id: str, waiting: dict) -> bool:
         """Does a step in progress still lead to this node?"""
-        return any(s["status"] in ("waiting", "queued", "sent") and s["key"] != waiting
-                   and node_id in self.graph.reachable(s["node_id"], self.run["output"] if s["node_id"] == self.run["source"] else None) for s in self.steps.values())
+        return any(s["status"] in ("waiting", "queued", "sent") and s["key"] != waiting["key"]
+                   and node_id in self.graph.reachable(s["node_id"], self.run["output"] if s["node_id"] == self.run["source"] else None) for s in self.around(waiting))
 
 
 def fire_due() -> None:
@@ -424,7 +468,7 @@ def finish(event: str, answer: Answer, agent: str = "") -> None:
 
 
 def mark_ended(conn, signal: dict) -> None:
-    """An alert over before its group leaves is still sent, and says so."""
+    """An alert over before it leaves is still sent, and says so."""
     seen = variables([signal])
     conn.execute("""UPDATE held SET content = content || jsonb_build_object('ended', %s::text)
                     WHERE content->'context'->>'rule' = %s AND content->'context'->>'labels' IS NOT DISTINCT FROM %s
@@ -432,17 +476,18 @@ def mark_ended(conn, signal: dict) -> None:
 
 
 def fire_held() -> None:
-    """What a group holds leaves together, once the first arrived has waited; what is urgent leaves alone."""
+    """What a "collect" holds leaves together, once the first arrived has waited."""
     while True:
         with db.pool.connection() as conn:
             due = conn.execute("""SELECT h.*, w.graph FROM held h JOIN workflows w ON w.id = h.workflow_id
                                   WHERE h.due_at <= now() ORDER BY h.due_at, h.id LIMIT 1 FOR UPDATE OF w""").fetchone()
             if not due:
                 return
-            rows = conn.execute("""DELETE FROM held WHERE workflow_id = %s AND node_id = %s AND urgent = %s AND (NOT urgent OR id = %s)
-                                   RETURNING id, content""", (due["workflow_id"], due["node_id"], due["urgent"], due["id"])).fetchall()
+            rows = conn.execute("""DELETE FROM held WHERE workflow_id = %s AND node_id = %s
+                                   RETURNING id, content""", (due["workflow_id"], due["node_id"])).fetchall()
             found = [r["content"] for r in sorted(rows, key=lambda r: r["id"])]
-            if not found or not any(n["id"] == due["node_id"] for n in due["graph"]["nodes"]):
+            node = next((n for n in Graph.model_validate(due["graph"]).nodes if n.id == due["node_id"]), None)
+            if not found or not node:
                 continue
             texts = [c["text"] + (f"\n{said('Resolved since {at}', at=c['ended'])}" if c.get("ended") else "") for c in found]
             known: dict[str, dict[str, None]] = {}
@@ -450,7 +495,7 @@ def fire_held() -> None:
                 for name, value in content["context"].items():
                     known.setdefault(name, {})[value] = None
             start_run(conn, due["workflow_id"], due["graph"], due["node_id"],
-                      output=texts[0] if len(texts) == 1 else f"{said('{count} grouped', count=len(texts))}:\n\n" + "\n\n".join(texts),
+                      output=together(texts, node),
                       context={name: "|".join(v) for name, v in known.items()},
                       ancestors=sorted({a for c in found for a in c["ancestors"]}))
 

@@ -41,7 +41,8 @@ export const TYPES = {
   http: { label: "HTTP", family: "data", inputs: TRIGGERED },
   union: { label: t("Union"), family: "transform", inputs: { trigger: [t("Trigger"), "data-trigger"], aggregate: [t("Data"), "data"] } },
   if: { label: t("If"), family: "transform", inputs: { "": [t("Data"), "data-trigger"], value: [t("Value"), "data"] } },
-  group: { label: t("Group"), family: "transform", inputs: ACTIVATED },
+  foreach: { label: t("For Each"), family: "transform", inputs: { "": [t("List"), "data-trigger"] } },
+  collect: { label: t("Collect"), family: "transform", inputs: { "": [t("Item"), "data-trigger"] } },
   math: { label: t("Math"), family: "transform", inputs: { "": ["A", "data-trigger"], value: ["B", "data"] } },
   keyvalue: { label: t("Key Value"), family: "transform", inputs: { "": ["JSON", "data-trigger"], key: [t("Key"), "data"] } },
   preview: { label: t("Preview"), family: "transform", inputs: { "": [t("Data"), "data-trigger"] } },
@@ -54,12 +55,14 @@ export const TYPES = {
   count: { label: t("Count"), family: "text", inputs: { ...TEXT, find: FIND } },
 }
 
+/** The conditions that compare with nothing. */
+export const ALONE = ["empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json"]
 export const pairsOf = value => value.split(",").filter(Boolean)
 /** The sockets on the left of a node: those of its type, or those of its settings. */
 export function inputsOf({ type, data }) {
   if (type === "keyvalue" && data?.value === "set") return { ...TYPES.keyvalue.inputs, value: [t("Value"), "data"] }
   if (type === "split" && data?.value === "number") return { ...TYPES.split.inputs, number: [t("Number"), "data"] }
-  if (type === "if" && data?.value.startsWith("empty")) return { "": TYPES.if.inputs[""] }
+  if (type === "if" && ALONE.includes(data?.value)) return { "": TYPES.if.inputs[""] }
   if (type === "math" && data?.value === "round") return { "": TYPES.math.inputs[""], value: [t("Decimals"), "data"] }
   if (type === "tojson" && data) return Object.fromEntries(pairsOf(data.value).flatMap(n => [["key" + n, [t("Key"), "data"]], ["value" + n, [t("Value"), "data-trigger"]]]))
   return TYPES[type].inputs
@@ -134,7 +137,7 @@ export function catalog({ signals, actions }) {
       ...simple(...settings.kafka ? ["kafka"] : [], ...settings.logs ? ["logs"] : [], ...settings.metrics ? ["metric"] : []),
       ...actions.filter(a => a.app === GRAFANA).map(a => ({ type: "action", value: a.name, label: a.label === "Silence" ? t("Silence") : t("Annotate") }))]],
     ["data", simple("prompt", "json", "http")],
-    ["transform", [...simple("union"), { type: "if", value: "is", label: t("If"), output: "true" }, { type: "group", value: "60", label: t("Group") },
+    ["transform", [...simple("union"), { type: "if", value: "is", label: t("If"), output: "true" }, { type: "foreach", value: "20", label: t("For Each") }, { type: "collect", value: "items", label: t("Collect") },
       { type: "math", value: "add", label: t("Math") }, { type: "keyvalue", value: "get", label: t("Key Value") }, { type: "tojson", value: "1", label: t("To JSON") }, ...simple("preview")]],
     ["text", [["split", "first"], ["strip", "both"], ["replace", ""], ["contains", ""], ["length", "characters"], ["count", ""]].map(([type, value]) => ({ type, value, label: TYPES[type].label }))],
   ]

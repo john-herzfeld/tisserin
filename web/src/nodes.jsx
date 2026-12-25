@@ -1,7 +1,7 @@
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react"
 import { createContext, useContext, useEffect } from "react"
 import { CronField, DateField, LongText, TextInput } from "./fields.jsx"
-import { ActionSettings, AddPair, CONDITIONS, fieldName, GroupField, IfField, LeadField, OperationField, OPERATIONS, RemovePair, SocketField, SocketFields, TextField } from "./gates.jsx"
+import { ActionSettings, AddPair, CollectField, CONDITIONS, DELAYS, EachField, fieldName, formatOf, IfField, LeadField, OperationField, OPERATIONS, RemovePair, SocketField, SocketFields, TextField } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
 import { appName, appOf, choicesFor, FAMILIES, familyOf, firstOutput, inputsOf, isData, pairsOf, outputsOf, TYPES } from "./graph.js"
 import { Icon } from "./icons.jsx"
@@ -44,7 +44,8 @@ function Field({ id, type, data }) {
     case "logs": return <LogsField id={id} data={data} />
     case "metric": return <MetricField id={id} value={value} />
     case "if": return <IfField id={id} data={data} />
-    case "group": return <GroupField id={id} value={value} />
+    case "foreach": return <EachField id={id} value={value} />
+    case "collect": return <CollectField id={id} data={data} />
     case "math":
     case "keyvalue": return <OperationField id={id} type={type} value={value} />
     case "split":
@@ -85,7 +86,8 @@ function summary(type, { value, params }, editor) {
   }
   if (type === "event") return choicesFor(type, value, editor).find(c => c.value === value)?.note ?? ""
   if (type === "date") return value.replace("T", " ")
-  if (type === "group") return `${value} min`
+  if (type === "foreach") return t("{n} items at most", { n: value })
+  if (type === "collect") return DELAYS.find(([key]) => key === value)?.[1] ?? `${value} min`
   if (type === "if") return [params.field && fieldName(params.field), CONDITIONS.find(([key]) => key === value)?.[1], params.value].filter(Boolean).join(" ")
   if (type === "math") return params.value ?? ""
   if (type === "kafka") return Object.keys(params).map(fieldName).join(", ")
@@ -165,7 +167,7 @@ function Card({ id, type, data, selected }) {
       </div>
       {!collapsed && <div className="py-1.5 space-y-1">
         {outputs.map(output => <Socket key={output} type="source" name={output} kind={sent}
-          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: t("Result"), math: t("Result"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
+          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: t("Result"), math: t("Result"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", foreach: t("Item"), collect: formatOf(data) === "json" ? t("List") : t("Text"), split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
         {touch && type !== "preview" ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
           : <div className="px-3 space-y-1"><Field id={id} type={type} data={data} /></div>}
         {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={title}>

@@ -37,9 +37,6 @@
 .cable-legend line { stroke: var(--cable); stroke-width: 3; }
 .cable-legend .cable-trigger line { stroke-dasharray: 7 4; }
 
-/* "group" is also a type of the library, which draws a frame around it. */
-.react-flow__node.react-flow__node-group { width: auto; padding: 0; border: 0; background: none; box-shadow: none; text-align: inherit; }
-
 /* The nodes, as in Blender's shader editor: a header in the color of the family, a line for each socket. */
 .planner-node {
   width: 18rem;

@@ -528,17 +528,15 @@ def test_alert_reaches_only_what_is_linked(client):
     assert "memory on mars" in received(one)[0][0] and not runs(client, silent, 0)
 
 
-def test_group_waits_except_for_urgent(client):
+def test_collect_waits_for_some_time(client):
     name = agent()
-    w = save(client, graph({"g": ("alert", "folder:lab"), "r": ("group", "30"), "p": ("prompt", "Sort"), "f": ("union", ""), "a": ("agent", name)},
+    w = save(client, graph({"g": ("alert", "folder:lab"), "r": ("collect", "30"), "p": ("prompt", "Sort"), "f": ("union", ""), "a": ("agent", name)},
                            "g:firing>r", "r>f@trigger", "p>f@aggregate", "f>a")).json()
     alert(client, folder="lab", host="mars")
     alert(client, folder="lab", host="venus")
     alert(client, folder="lab", host="mars", status="resolved")
-    alert(client, "full", folder="lab", severity="Critical", host="pluto")
-    assert "full on pluto" in received(name)[0][0]
     db.query("UPDATE held SET due_at = due_at - interval '1 hour' WHERE workflow_id = %s", w["id"])
-    text = received(name, 2)[1][0]
+    text = received(name)[0][0]
     assert text.startswith("Sort\n\n2 grouped") and text.count("Resolved since") == 1 and "venus" in text
     assert db.one("SELECT context FROM runs WHERE workflow_id = %s ORDER BY created_at DESC LIMIT 1", w["id"])["context"]["host"] == "mars|venus"
     alert(client, folder="lab", host="mars")
@@ -688,10 +686,10 @@ def test_activation_errors(client):
 
 def test_too_many_steps():
     nodes, links = {"c": ("cron", "0 9 * * *"), "p0": ("prompt", "x")}, ["c>p0"]
-    for i in range(8):
+    for i in range(9):
         nodes |= {f"l{i}": ("prompt", "x"), f"r{i}": ("prompt", "x"), f"p{i + 1}": ("prompt", "x")}
         links += [f"p{i}>l{i}", f"p{i}>r{i}", f"l{i}>p{i + 1}", f"r{i}>p{i + 1}"]
-    assert errors({**nodes, "a": ("agent", "echo")}, *links, "p8>a") == {"Over 200 steps."}
+    assert errors({**nodes, "a": ("agent", "echo")}, *links, "p9>a") == {"Over 1000 steps."}
 
 
 def test_values():
@@ -700,7 +698,8 @@ def test_values():
     assert check("alert", "memory") is None and check("alert") == check("alert", "folder:") == "Choose an alert."
     assert check("if", "is", field="host", value="mars") is None and check("if", "like") == "Choose a condition." and "number" in check("if", "less", value="x")
     assert check("math", "add", value="{{n}}") is None and "number" in check("math", "add", value="x") and check("math", "power") == "Choose an operation."
-    assert check("group", "60") is None and check("group", "soon") == check("group", "0") == check("logs", "{}", minutes="99999") == "Invalid duration."
+    assert check("foreach", "20") is None and "from 1 to 100" in check("foreach", "101") and check("collect", "items", format="xml") == "Choose a format."
+    assert check("collect", "60") is None and check("collect", "soon") == check("collect", "0") == check("logs", "{}", minutes="99999") == "Invalid duration."
     assert check("logs") == "Empty query." and check("signal", "github") == "Choose a signal."
     assert check("action", "tickets.create", project="x") is None and "nope" in check("action", "tickets.create", nope="x")
 
@@ -1076,6 +1075,54 @@ def test_text(client):
     start(client, w.json(), "c")
     [run] = runs(client, w.json(), status="done")
     assert dict(zip([s["node_id"] for s in run["steps"]], outputs(client, run))) == {"s": "Ana, Lyon", "r": "Ana / Lyon", "n": "10", "z": "10"}
+
+
+def test_conditions_on_a_type():
+    for condition, yes, no in (("number", ["42", " -3.5 ", "0"], ["", "12,50", "Ana"]), ("digits", ["0042"], ["-1", "4 2", ""]), ("letters", ["Zoé"], ["a1", "a b", ""]),
+                               ("alphanumeric", ["Zoé12"], ["a-1", ""]), ("ascii", ["a b!"], ["é", ""]), ("json", ['{"A": 1}', "[]"], ["42", "{", ""])):
+        assert [meets(condition, text, "") for text in yes + no] == [True] * len(yes) + [False] * len(no), condition
+
+
+def test_for_each_and_collect(client):
+    cron = ("cron", "0 9 * * *")
+    def last(g):
+        w = save(client, g)
+        assert w.status_code == 200, w.text
+        start(client, w.json(), "c")
+        assert until(lambda: client.get(f"/api/workflows/{w.json()['id']}/runs").json()[0]["status"] != "running")
+        run = client.get(f"/api/workflows/{w.json()['id']}/runs").json()[0]
+        return run["status"], [(s["node_id"], o) for s, o in zip(run["steps"], outputs(client, run)) if s["node_id"] in ("k", "z", "o", "x") and s["status"] == "done"]
+    # Only the numbers, in order; the others are left out.
+    nodes = {"c": cron, "p": ("prompt", "Ana;42;Lyon;0042;7"), "s": ("split", "all"), "e": ("foreach", "20"), "i": ("if", "number"), "k": ("collect", "items"), "z": ("preview", "")}
+    links = ["c>p", "p>s", "s>e", "e>i", "i:true>k", "k>z"]
+    g = lambda: with_params(graph(nodes, *links), "s", separator=";")
+    assert last(g()) == ("done", [("k", '[42, "0042", 7]'), ("z", '[42, "0042", 7]')])
+    assert last(with_params(g(), "k", format="text")) == ("done", [("k", "3 grouped:\n\n42\n\n0042\n\n7"), ("z", "3 grouped:\n\n42\n\n0042\n\n7")])
+    # Nothing is left: nothing follows. Too many: nothing starts.
+    nodes["p"] = ("prompt", "Ana;Lyon")
+    assert last(g()) == ("done", [])
+    nodes["p"], nodes["e"] = ("prompt", "1;2;3"), ("foreach", "2")
+    assert last(g()) == ("failed", [])
+    # Each item keeps its own data: 2 cables that meet, an object by item, an agent that answers in any order.
+    name = agent()
+    assert last(with_params(with_params(graph({"c": cron, "p": ("prompt", "[1, 2, 3]"), "e": ("foreach", "20"), "a": ("math", "add"), "m": ("math", "multiply"), "o": ("tojson", "1,2"), "k": ("collect", "items"), "z": ("preview", "")},
+                      "c>p", "p>e", "e>a", "e>m", "a>m@value", "e>o@value1", "m>o@value2", "o>k", "k>z"), "a", value="10"), "o", key1="n", key2="r"))[1][-1] == (
+        "z", '[{"n": 1, "r": 11}, {"n": 2, "r": 24}, {"n": 3, "r": 39}]')
+    w = save(client, graph({"c": cron, "p": ("prompt", '["x", "y", "z"]'), "e": ("foreach", "20"), "a": ("agent", name), "k": ("collect", "items"), "v": ("preview", "")},
+                           "c>p", "p>e", "e>a", "a>k", "k>v")).json()
+    start(client, w, "c")
+    ids = dict(received(name, 3))
+    finish(client, id=ids["z"], result="Z")
+    finish(client, id=ids["x"], error="busy")
+    finish(client, id=ids["y"], result="Y")
+    [run] = runs(client, w, status="failed")
+    assert not any(s["node_id"] == "v" for s in run["steps"]), "an item that failed is not left out"
+    finish(client, id=ids["x"], result="X")  # it answers after all
+    [run] = runs(client, w, status="done")
+    assert outputs(client, run)[-1] == '["X", "Y", "Z"]'
+    # A list of lists: each Collect comes out of one For Each.
+    assert last(graph({"c": cron, "p": ("prompt", "[[1, 2], [3]]"), "e": ("foreach", "20"), "f": ("foreach", "20"), "k": ("collect", "items"), "z": ("collect", "items"), "x": ("preview", "")},
+                      "c>p", "p>e", "e>f", "f>k", "k>z", "z>x"))[1] == [("k", "[1, 2]"), ("k", "[3]"), ("z", "[[1, 2], [3]]"), ("x", "[[1, 2], [3]]")]
 
 
 def test_preview(client):

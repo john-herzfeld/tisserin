@@ -148,7 +148,7 @@ def silence(context: dict[str, str], params: dict[str, str], text: str) -> str:
     if not rule:
         raise ValueError(t("No alert started this workflow: nothing to silence."))
     if "|" in rule + labels:
-        raise ValueError(t("Several alerts were grouped: put Silence before Group."))
+        raise ValueError(t("Several alerts came together: put Silence before Collect."))
     hours = float(params.get("hours", "").replace(",", ".") or 24)
     if not 0 < hours <= 720:
         raise ValueError(t("Hours: 720 at most."))

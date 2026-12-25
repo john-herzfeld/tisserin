@@ -594,14 +594,15 @@ test("alert: the node becomes the one that is found", async () => {
   await click(button("Change"))
   await pick("All: machines")
   assert.ok(document.querySelector("[data-node]").textContent.includes("2 firing"))
-  await addNode("transform", "Group")
-  await choose(document.querySelector("[aria-label=Delay]"), "360")
+  await addNode("transform", "Collect")
+  await choose(document.querySelector("[aria-label='Wait for']"), "360")
+  assert.equal(document.querySelector("[aria-label=Format]").value, "text")
   await addNode("sources", "Silence")
   assert.deepEqual(titles().at(-1), "Silence")
   await type(document.querySelector("[aria-label=hours]"), "48")
   await click(button("Run"))
   assert.deepEqual(saves()[0].graph.nodes.map(n => [n.type, n.value, n.params]),
-    [["alert", "folder:machines", {}], ["group", "360", {}], ["action", "grafana.silence", { hours: "48" }]])
+    [["alert", "folder:machines", {}], ["collect", "360", {}], ["action", "grafana.silence", { hours: "48" }]])
   assert.equal(calls.findLast(([method]) => method === "POST")[2].output, "firing")
 })
 

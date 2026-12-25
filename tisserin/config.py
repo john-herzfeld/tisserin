@@ -161,7 +161,6 @@ if OIDC_ISSUER:
 TIMEOUT = number("TISSERIN_TIMEOUT_MINUTES", 60) * 60
 CALENDAR_SECONDS = number("TISSERIN_CALENDARS_SECONDS", 60)
 WORKERS = number("TISSERIN_WORKERS", 4)
-URGENT = {s.strip().lower() for s in env("TISSERIN_URGENT", "critical").split(",")}
 try:
     ZONE = ZoneInfo(env("TISSERIN_TIMEZONE", env("TZ", "UTC")))
 except (ZoneInfoNotFoundError, ValueError) as error:

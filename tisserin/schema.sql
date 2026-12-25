@@ -48,15 +48,15 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_workflow ON runs (workflow_id, created_at DESC);
 
--- What the "group" nodes hold until they leave. content: {text, context, ancestors, ended}.
+-- What the "collect" nodes hold until they leave. content: {text, context, ancestors, ended}.
 CREATE TABLE IF NOT EXISTS held (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     workflow_id bigint NOT NULL REFERENCES workflows,
     node_id text NOT NULL,
-    urgent boolean NOT NULL,
     content jsonb NOT NULL,
     due_at timestamptz NOT NULL
 );
+ALTER TABLE held DROP COLUMN IF EXISTS urgent;
 CREATE INDEX IF NOT EXISTS held_due ON held (due_at);
 
 -- One step per activation: a node starts again for every cable that reaches it.
