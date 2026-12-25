@@ -398,7 +398,7 @@ def list_runs(workflow_id: int):
                                coalesce(n.node->>'value', '') AS value, coalesce((n.node->>'off')::boolean, false) AS off
                         FROM steps s JOIN runs r ON r.id = s.run_id
                         JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id
-                        WHERE s.run_id = ANY(%s::uuid[]) AND n.node->>'type' IN ('agent', 'action', 'http', 'logs', 'metric', 'union', 'filter', 'group')
+                        WHERE s.run_id = ANY(%s::uuid[]) AND n.node->>'type' IN ('agent', 'action', 'http', 'logs', 'metric', 'union', 'filter', 'group', 'keyvalue', 'tojson')
                         ORDER BY s.created_at, s.key""", [r["id"] for r in runs])
     for run in runs:
         run["steps"] = [s for s in steps if s["run_id"] == run["id"]]

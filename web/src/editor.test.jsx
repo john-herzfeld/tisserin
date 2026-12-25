@@ -369,6 +369,59 @@ test("union: waiting is a box, checked at first; collapsing keeps the sockets", 
   assert.deepEqual([node.wait, saves()[0].layout[node.id].collapsed], [false, true])
 })
 
+const link = async (from, to) => {
+  await click(from)
+  document.elementFromPoint = () => to
+  await click(to)
+  document.elementFromPoint = () => null
+}
+
+test("to json: pairs typed, or brought by a cable", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("transform", "To JSON")
+  assert.deepEqual(titles(), ["To JSON"])
+  await click(button("Add a key"))
+  await click(button("Add a key"))
+  const fields = name => all(`[data-node] input[aria-label=${name}]`)
+  await type(fields("Key")[0], "client")
+  await type(fields("Key")[2], "status")
+  await type(fields("Value")[2], "new")
+  await addNode("data", "Prompt")
+  const socket = name => document.querySelector(`[data-handleid=${name}]`)
+  await link(all(".react-flow__handle.source").at(-1), socket("value2"))
+  assert.equal(fields("Value").length, 2, "brought by the cable")
+  await addNode("data", "JSON")
+  await link(all(".react-flow__handle.source").at(-1), socket("value2")) // taken
+  await link(all(".react-flow__handle.source").at(-1), socket("key1"))
+  await click(button("Save"))
+  let { nodes: [node], edges } = saves()[0].graph
+  assert.deepEqual([node.type, node.value, node.params], ["tojson", "1,2,3", { key1: "client", key3: "status", value3: "new" }])
+  assert.deepEqual(edges.map(e => e.input), ["value2", "key1"])
+  await click(all("[aria-label='Remove this key']")[1])
+  await click(button("Save"));
+  ({ nodes: [node], edges } = saves()[1].graph)
+  assert.deepEqual([node.value, edges.map(e => e.input)], ["1,3", ["key1"]], "its cables go with it")
+})
+
+test("key value: the value is only asked to set", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("transform", "Key Value")
+  assert.deepEqual(titles(), ["Key Value: Get"])
+  assert.ok(!document.querySelector("[data-node] input[aria-label=Value]"))
+  await choose(document.querySelector("[aria-label=Operation]"), "set")
+  await type(document.querySelector("[data-node] input[aria-label=Key]"), "client.name")
+  await addNode("data", "Prompt")
+  await link(all(".react-flow__handle.source").at(-1), document.querySelector("[data-handleid=value]"))
+  await click(button("Save"))
+  const { nodes: [node], edges } = saves()[0].graph
+  assert.deepEqual([node.type, node.value, node.params, edges[0].input], ["keyvalue", "set", { key: "client.name" }, "value"])
+  await choose(document.querySelector("[aria-label=Operation]"), "remove")
+  await click(button("Save"))
+  assert.deepEqual(saves()[1].graph.edges, [])
+})
+
 test("duplicate the selection", async () => {
   await mount()
   await click(button("Other"))

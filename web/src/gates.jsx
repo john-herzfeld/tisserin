@@ -1,5 +1,6 @@
 import { useContext } from "react"
 import { TextInput } from "./fields.jsx"
+import { inputsOf, pairsOf } from "./graph.js"
 import { Editor } from "./nodes.jsx"
 import { t } from "./settings.js"
 
@@ -43,6 +44,48 @@ export function GroupField({ id, value }) {
       {DELAYS.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
     </select>
   )
+}
+
+export const OPERATIONS = [["get", t("Get")], ["set", t("Set")], ["remove", t("Remove")]]
+export function OperationField({ id, value }) {
+  const { setValue } = useContext(Editor)
+  return <select className="select select-sm w-full nodrag" aria-label={t("Operation")} value={value} onChange={event => setValue(id, event.target.value)}>
+    {OPERATIONS.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+  </select>
+}
+
+/** A key or a value typed in its socket, as long as no cable brings it. */
+export function SocketField({ id, name, params }) {
+  const { inputs, setData } = useContext(Editor)
+  if (!/^(key|value)/.test(name) || inputs.has(`${id}@${name}`)) return null
+  const label = name.startsWith("key") ? t("Key") : t("Value")
+  const { [name]: text = "", ...others } = params
+  return <TextInput className="input input-sm flex-1 min-w-0 nodrag" aria-label={label} placeholder={label} value={text}
+    onChange={next => setData(id, { params: next ? { ...others, [name]: next } : others })} />
+}
+
+export function RemovePair({ id, name, data: { value, params } }) {
+  const { setData } = useContext(Editor)
+  const n = name.replace("key", ""), pairs = pairsOf(value)
+  if (!name.startsWith("key") || pairs.length < 2) return null
+  const { ["key" + n]: _, ["value" + n]: __, ...others } = params
+  return <button className="btn btn-xs btn-ghost nodrag ml-auto" aria-label={t("Remove this key")} onClick={() => setData(id, { value: pairs.filter(p => p !== n).join(), params: others })}>✕</button>
+}
+
+export function AddPair({ id, value }) {
+  const { setValue } = useContext(Editor)
+  const pairs = pairsOf(value)
+  // 20 settings at most in a node.
+  return pairs.length < 10 && <button className="btn btn-xs nodrag" aria-label={t("Add a key")} onClick={() => setValue(id, [...pairs, Math.max(0, ...pairs) + 1].join())}>+ {t("Key")}</button>
+}
+
+/** In the sheet, where there are no sockets. */
+export function SocketFields({ id, type, data }) {
+  return <>
+    {Object.keys(inputsOf({ type, data })).filter(Boolean).map(name => <div key={name} className="flex items-center gap-1">
+      <SocketField id={id} name={name} params={data.params} />{type === "tojson" && <RemovePair id={id} name={name} data={data} />}</div>)}
+    {type === "tojson" && <AddPair id={id} value={data.value} />}
+  </>
 }
 
 /** The settings of an action: the {{names}} its command or address uses. Left empty, a setting takes the field of the same name. */

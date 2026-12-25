@@ -13,6 +13,7 @@
   "{count} grouped": "{count} regroupés",
   "… and {count} more series": "… et {count} autres séries",
   "JSON": "JSON",
+  "Data": "Data",
   "Answer of {name}": "Réponse de {name}",
   "Signal {name}": "Signal {name}",
   "Grafana alert": "Alerte de Grafana",

@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from tisserin import app as web, calendars, config, db, engine, monitoring, sso
 from tisserin.__main__ import main
 from tisserin.config import ZONE, Target
-from tisserin.graph import Graph, Node, activation_errors, next_time, structure_errors, value_error
+from tisserin.graph import Graph, Node, activation_errors, as_value, key_value, next_time, structure_errors, value_error
 from tisserin.tools import Answer
 
 from .conftest import HOOK
@@ -905,6 +905,90 @@ def test_command_line(client, capsys):
             main(["schedule", "Rhythm", "--cron", cron])
     main(["workflows"])
     assert next(x for x in json.loads(capsys.readouterr().out) if x["name"] == "Rhythm")["agents"] == ["echo"]
+
+
+def test_key_value():
+    data = '{"a": {"b": [1, {"c": "x"}]}, "d.e": 1, "é": null}'
+    for path, found in {"a.b.1.c": "x", "a.b.c": '["x"]', "d.e": "1", "a.b.0": "1", "é": None, "nope": None, "a.b.9": None, "a": '{"b": [1, {"c": "x"}]}'}.items():
+        assert key_value("get", data, path) == found, path
+    assert key_value("get", '{"a": false}', "a") == "false" and key_value("get", '{"a": 0}', "a") == "0"
+    assert json.loads(key_value("set", "{}", "a.b", "x y")) == {"a": {"b": "x y"}} and key_value("set", '{"a": 1}', "a", '{"b": 2}') == '{"a": {"b": 2}}'
+    assert key_value("set", "[1, 2]", "1", "3") == "[1, 3]" and key_value("set", '{"a.b": 1}', "a.b", "2") == '{"a.b": 2}'
+    assert key_value("remove", '{"a": {"b": 1}, "c": 2}', "a.b") == '{"a": {}, "c": 2}' and key_value("remove", '{"a": 1}', "x.y") == '{"a": 1}'
+    assert key_value("remove", "[1, 2]", "0") == "[2]" and key_value("remove", "[1]", "x") == "[1]"
+    for operation, text, key in (("get", "plain", "a"), ("get", "NaN", "a"), ("get", "[" * 100_000, "a"), ("set", "[1]", "x"), ("set", "3", "x")):
+        with pytest.raises(ValueError):
+            key_value(operation, text, key)
+    assert [as_value(x) for x in ("1.10", " true ", '{"a":1}', "007", "NaN", "", 'say "hi"')] == ["1.10", "true", '{"a":1}', '"007"', '"NaN"', '""', '"say \\"hi\\""']
+
+
+def test_json_nodes_checks():
+    def errors(node, *links, value="", **params):
+        g = graph({"c": ("cron", "0 9 * * *"), "e": ("cron", "0 8 * * *"), "l": ("agent", "echo"), "p": ("prompt", "k"), "v": (node, value), "a": ("agent", "echo")}, "v>a", *links)
+        found = Graph.model_validate(with_params(g, "v", **params))
+        return structure_errors(found) or [e["text"] for e in activation_errors(found) if e["node"] == "v" or e["node"] == "p" and any("p>" in link for link in links)]
+    assert not errors("keyvalue", "c>v", value="get", key="k") and not errors("keyvalue", "c>v", "p>v@key", "p>v@value", value="set")
+    assert errors("keyvalue", "c>v", value="get") == ["Missing key."]
+    assert "cable cannot go" in errors("keyvalue", "c>v", "p>v@value", value="get", key="k")[0]
+    assert errors("keyvalue", "c>v", value="x", key="k") == ["Choose an operation."]
+    assert errors("keyvalue", "p>v@key", value="get")[0] == "Input not connected."
+    assert errors("keyvalue", "c>v", "e>l", "l>v@key", value="get") == ["Trigger and data never come from the same start."]
+    assert not errors("tojson", "c>v@value1", "p>v@value3", value="1,3", key1="a", key3="b")
+    assert errors("tojson", "p>v@value1", value="1", key1="a") == ["Nothing starts it."]
+    assert errors("tojson", value="1", key1="a") == ["Input not connected."]
+    assert errors("tojson", "c>v@value1", value="1,2", key1="a") == ["Missing key."]
+    assert errors("tojson", "c>v@value1", "p>v@value1", value="1", key1="a") == ["A key or a value takes a single cable."]
+    assert "cable cannot go" in errors("tojson", "c>v@value2", value="1", key1="a")[0]
+    assert errors("tojson", "c>v@value1", value="1,1", key1="a") == ["Add a key."]
+
+
+def test_to_json(client):
+    """One object once everything has arrived: values that take their time, data nothing starts, typed texts."""
+    fast, slow, last = agent(), agent(), agent()
+    server, site = serve(lambda *_: (200, '{"name": "Ana", "age": 30}'))
+    w = save(client, with_params(graph(
+        {"s": ("signal", "github.issue"), "a": ("agent", fast), "b": ("agent", slow), "h": ("http", site), "p": ("prompt", "wired"), "j": ("tojson", "1,2,4,5"), "z": ("agent", last)},
+        "s>a", "s>b", "a>j@value1", "b>j@value2", "h>j@value4", "p>j@key4", "j>z"), "j", key1="n", key2="text", key5="issue_{{number}}", value5="{{title}}")).json()
+    assert w["enabled"]
+    announce(client, "github.issue", {"issue": {"number": 7, "title": "Broken", "body": "x"}})
+    finish(client, id=received(fast)[0][1], result="1.10")
+    time.sleep(0.5)
+    assert last not in REQUESTS
+    finish(client, id=received(slow)[0][1], result='say "hi"')
+    assert received(last)[0][0] == '{"n": 1.10, "text": "say \\"hi\\"", "wired": {"name": "Ana", "age": 30}, "issue_7": "Broken"}'
+    server.shutdown()
+    time.sleep(0.5)
+    assert len(REQUESTS[last]) == 1
+
+
+def test_a_pair_that_will_not_come_is_left_out(client):
+    name = agent()
+    g = graph({"s": ("signal", "github.issue"), "k": ("filter", "never"), "l": ("agent", "echo"), "j": ("tojson", "1,2"), "a": ("agent", name)},
+              "s>k", "k>l", "l>j@value1", "s>j@value2", "j>a")
+    save(client, with_params(with_params(g, "k", field="text"), "j", key1="gone", key2="body"))
+    announce(client, "github.issue", {"issue": {"number": 8, "body": "here"}})
+    assert received(name)[0][0] == '{"body": "here"}'
+
+
+def test_key_value_in_a_run(client):
+    def run(data, operation, status, *links, nodes=(), **params):
+        g = graph({"p": ("prompt", data), "l": ("agent", "echo"), "v": ("keyvalue", operation), "a": ("agent", "echo"), **dict(nodes)}, "p>l", "l>v", "v>a", *links)
+        w = save(client, with_params(g, "v", **params), False).json()
+        start(client, w, "p")
+        [found] = runs(client, w, status=status)
+        return {s["node_id"]: s for s in found["steps"]}, found
+    data = '{"client": {"name": "Ana"}}'
+    steps, found = run(data, "get", "done", key="client.name")
+    assert outputs(client, found)[-1] == "Ana"
+    steps, _ = run(data, "get", "done", key="nope")
+    assert steps["v"]["status"] == "skipped" and "a" not in steps
+    steps, _ = run("plain", "get", "failed", key="x")
+    assert steps["v"]["error"] == "This data is not JSON."
+    steps, _ = run(data, "get", "failed", key="{{unknown}}")
+    assert "{{unknown}}" in steps["v"]["error"]
+    _, found = run(data, "set", "done", "k>v@key", "p>m", "m>v@value", nodes={"k": ("prompt", "copy"), "m": ("agent", "echo")}.items())
+    text = next(client.get(f"/api/runs/{found['id']}/steps/a").json()["output"] for _ in [0])
+    assert json.loads(text) == {"client": {"name": "Ana"}, "copy": {"client": {"name": "Ana"}}}
 
 
 needs_kafka = pytest.mark.skipif(not os.environ.get("KAFKA_BOOTSTRAP"), reason="no Kafka")

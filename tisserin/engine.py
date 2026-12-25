@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from psycopg.types.json import Jsonb
 
 from . import calendars, config, db, kafka, monitoring, tools
-from .graph import FIRING, READ, RESOLVED, TIMES, Graph, Node, fill, merge, next_time, timestamp, variables
+from .graph import FIRING, READ, RESOLVED, TIMES, Edge, Graph, Node, as_value, fill, key_value, merge, next_time, pick, timestamp, variables
 from .i18n import said, t
 from .monitoring import ALERT, ERRORS
 from .tools import Answer, Job
@@ -68,6 +68,10 @@ def start_run(conn, workflow_id: int, graph: dict, source: str, *, signal: str =
     return run["id"]
 
 
+class Later(Exception):
+    """Something still has to arrive."""
+
+
 class Progress:
     """A run, whose row is locked or has just been created."""
 
@@ -102,11 +106,11 @@ class Progress:
         elif node.type == "group":
             self.hold(node, data)
             self.add(node, parent, "done", output=data)
-        elif node.type == "union":
-            self.add(node, parent, "waiting", input=data)
+        elif node.type in ("union", "keyvalue", "tojson"):
+            self.add(node, parent, "waiting", input="" if node.type == "tojson" else data)
             key = next(reversed(self.steps))
-            # An address nothing starts is read when the union needs it.
-            for source in {e.source for e in self.graph.inputs(node.id) if not e.fires}:
+            # An address nothing starts is read when it is needed.
+            for source in {e.source for e in self.graph.inputs(node.id) if not e.fires or node.type == "tojson"}:
                 if (found := self.graph.node(source)).type in READ and self.graph.static(found) and not found.off:
                     self.add(found, key, "queued")
         elif len(data.encode()) > MAX_BYTES:
@@ -129,11 +133,8 @@ class Progress:
         while moved:
             moved = False
             for step in list(self.steps.values()):
-                if step["status"] == "waiting" and (text := self.union(step)) is not None:
-                    self.conn.execute("""UPDATE steps SET status = 'done', output = %s, finished_at = clock_timestamp()
-                                         WHERE run_id = %s AND key = %s""", (text, self.run["id"], step["key"]))
-                    step |= {"status": "done", "output": text}
-                    moved = True
+                if step["status"] == "waiting" and self.graph.node(step["node_id"]).type == "union":
+                    moved |= self.complete(step)
                 if step["status"] != "done":
                     continue
                 if self.graph.holds(step["node_id"]) and step["node_id"] != self.run["source"]:
@@ -141,14 +142,29 @@ class Progress:
                 started = {s["node_id"] for s in self.steps.values() if s["parent"] == step["key"]}
                 for target in self.graph.fired(step["node_id"], self.output_of(step["node_id"])):
                     # Read for a union, an address nothing starts does not start its other cables.
-                    if target not in started and not self.fetched_for_union(step):
+                    if target not in started and not self.fetched_for_union(step) and not self.joined(target):
                         self.activate(self.graph.node(target), step["key"], step["output"])
                         moved = True
+            if not moved:  # everything that can arrive now has
+                moved = any(self.complete(s) for s in list(self.steps.values()) if s["status"] == "waiting")
         found = {s["status"] for s in self.steps.values()}
         # A union still waiting when nothing runs was waiting for a failed step.
         status = "running" if found & {"queued", "sent"} else "failed" if found & {"failed", "waiting"} else "done"
         self.conn.execute("""UPDATE runs SET status = %s, finished_at = CASE WHEN %s = 'running' THEN NULL ELSE now() END
                              WHERE id = %s""", (status, status, self.run["id"]))
+
+    def complete(self, step: dict) -> bool:
+        if not (answer := self.gather(step)):
+            return False
+        self.conn.execute("""UPDATE steps SET status = %s, output = %s, error = %s, finished_at = clock_timestamp()
+                             WHERE run_id = %s AND key = %s""", (answer.status, answer.result, answer.error, self.run["id"], step["key"]))
+        step |= {"status": answer.status, "output": answer.result}
+        return True
+
+    def joined(self, node_id: str) -> bool:
+        """An object is made once in a run: the cables that reach it later are waited for."""
+        node = self.graph.node(node_id)
+        return node.type == "tojson" and not node.off and any(s["node_id"] == node_id for s in self.steps.values())
 
     def output_of(self, node_id: str) -> str:
         return self.run["output"] if node_id == self.run["source"] else ""
@@ -156,33 +172,72 @@ class Progress:
     def fetched_for_union(self, step: dict) -> bool:
         return bool(step["parent"]) and self.graph.static(self.graph.node(step["node_id"]))
 
-    def union(self, step: dict) -> str | None:
-        """The text of a union; None when it must still wait."""
-        node, parent = self.graph.node(step["node_id"]), self.steps[step["parent"]]
-        trigger = self.origin(parent)
+    def gather(self, step: dict) -> Answer | None:
+        """What a node that waits for its cables gives; None when it must still wait."""
+        node = self.graph.node(step["node_id"])
+        try:
+            return Answer(result=self.union(step, node)) if node.type == "union" else self.key_value(step, node) if node.type == "keyvalue" else self.to_json(step, node)
+        except Later:
+            return None
+        except ValueError as error:
+            return Answer("failed", error=str(error))
+
+    def union(self, step: dict, node: Node) -> str:
+        trigger = self.origin(self.steps[step["parent"]])
         parts = {trigger.id: (trigger, step["input"])}
         for edge in self.graph.inputs(node.id):
-            source = self.graph.node(edge.source)
-            if edge.fires or source.id in parts or source.off and self.graph.static(source):
-                continue
-            if self.graph.static(source) and source.type not in READ and source.id != self.run["source"]:
-                parts[source.id] = (source, source.value)
-                continue
-            mine = [s for s in self.steps.values() if s["node_id"] == source.id]
-            if self.graph.static(source) and source.id != self.run["source"]:
-                mine = [s for s in mine if s["parent"] == step["key"]]
-                if any(s["status"] != "done" for s in mine):
-                    return None
-            elif source.id not in self.path or edge.output != self.output_of(source.id):
-                continue  # comes from another start: will not arrive
-            done = [s for s in mine if s["status"] == "done"]
-            if not done and self.held_back(source.id) and not self.expected(source.id, step["key"]):
-                continue
-            if node.wait and (not done or self.expected(source.id, step["key"])):
-                return None
-            if done and (found := self.origin(done[-1])).id not in parts:
-                parts[found.id] = (found, done[-1]["output"])
+            if not edge.fires and edge.source not in parts and (found := self.brought(step, edge)) and found[0].id not in parts:
+                parts[found[0].id] = found
         return merge(list(parts.values()))
+
+    def key_value(self, step: dict, node: Node) -> Answer:
+        given = {name: self.given(step, node, name) for name in node.inputs if name}
+        if not (key := (given["key"] or "").strip()):
+            raise ValueError(t("Missing key."))
+        found = key_value(node.value, step["input"], key, given.get("value") or "")
+        return Answer("skipped") if found is None else Answer(result=found)
+
+    def to_json(self, step: dict, node: Node) -> Answer:
+        """A single object. A pair whose key or value will not come, stopped by a filter for example, is left out."""
+        found = {}
+        for key, value in [(self.given(step, node, f"key{n}"), self.given(step, node, f"value{n}")) for n in node.pairs]:
+            if key is None or value is None:
+                continue
+            if not key.strip():
+                raise ValueError(t("Missing key."))
+            found[key.strip()] = as_value(value)
+        return Answer(result="{" + ", ".join(f"{json.dumps(key, ensure_ascii=False)}: {value}" for key, value in found.items()) + "}")
+
+    def given(self, step: dict, node: Node, name: str) -> str | None:
+        """What a cable brings to this socket, or else what was typed."""
+        edge = next((e for e in self.graph.inputs(node.id) if e.input == name), None)
+        if not edge:
+            return fill(node.params.get(name, ""), self.run["context"])
+        found = self.brought(step, edge)
+        return found and found[1]
+
+    def brought(self, step: dict, edge: Edge) -> tuple[Node, str] | None:
+        """What comes by a cable, and the node it comes from; None when nothing will. Later when it must still wait."""
+        node, source = self.graph.node(step["node_id"]), self.graph.node(edge.source)
+        mine = [s for s in self.steps.values() if s["node_id"] == source.id]
+        if self.graph.static(source) and source.id != self.run["source"]:
+            if source.off:
+                return None
+            if source.type not in READ:
+                return source, source.value
+            mine = [s for s in mine if s["parent"] == step["key"]]
+            if any(s["status"] != "done" for s in mine):
+                raise Later
+        elif source.id not in self.path or edge.output != self.output_of(source.id):
+            return None  # comes from another start: will not arrive
+        elif node.type != "union" and self.graph.holds(source.id) and source.id != self.run["source"]:
+            return None  # leaves with the group
+        done, expected = [s for s in mine if s["status"] == "done"], self.expected(source.id, step["key"])
+        if not done and self.held_back(source.id) and not expected:
+            return None
+        if node.wait and (not done or expected):
+            raise Later
+        return (self.origin(done[-1]), done[-1]["output"]) if done else None
 
     def origin(self, step: dict) -> Node:
         """Where the data of a step comes from: a filter, or a node that is off, only lets it through."""
@@ -366,18 +421,6 @@ def fire_held() -> None:
                       output=texts[0] if len(texts) == 1 else f"{said('{count} grouped', count=len(texts))}:\n\n" + "\n\n".join(texts),
                       context={name: "|".join(v) for name, v in known.items()},
                       ancestors=sorted({a for c in found for a in c["ancestors"]}))
-
-
-def pick(body: object, path: str) -> object:
-    """The value at issue.user.login; "" when there is none. A list is entered by position, or item by item: labels.name."""
-    for index, part in enumerate(path.split(".")):
-        if isinstance(body, list):
-            if part.isdigit():
-                body = body[int(part)] if int(part) < len(body) else ""
-                continue
-            return [v for item in body if (v := pick(item, ".".join(path.split(".")[index:]))) != ""]
-        body = body.get(part, "") if isinstance(body, dict) else ""
-    return "" if body is None else body
 
 
 def understood(body: object, fields: dict[str, str]) -> dict:

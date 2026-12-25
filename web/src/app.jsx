@@ -4,7 +4,7 @@ import "./editor.css"
 import { createPortal } from "react-dom"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
-import { cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, link, signature, toFlow, TYPES, variables } from "./graph.js"
+import { cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, inputsOf, link, signature, toFlow, TYPES, variables } from "./graph.js"
 import { AddMenu } from "./menu.jsx"
 import { Editor, NodeSheet, nodeTypes, STEPS } from "./nodes.jsx"
 import { exported, parseExport } from "./transfer.js"
@@ -30,6 +30,14 @@ function savedState(workflow) {
     saved: signature(workflow.name, toFlow(workflow)) }
 }
 const isDirty = tab => signature(tab.name, tab) !== tab.saved
+
+/** The cables, without those of a socket this change removes. */
+function connected(edges, id, nodes, change) {
+  const node = nodes.find(n => n.id === id)
+  if (!node || change.value === undefined) return edges
+  const inputs = inputsOf({ ...node, data: { ...node.data, ...change } })
+  return edges.filter(e => e.target !== id || (e.targetHandle ?? "") in inputs)
+}
 
 function remembered() {
   try {
@@ -99,7 +107,7 @@ function Runs({ runs, cancel }) {
   const [shown, setShown] = useState(null) // { run, key }
   const step = shown && runs.find(r => r.id === shown.run)?.steps.find(s => s.key === shown.key)
   const name = ({ type, value }) => type === "agent" ? agents.find(a => a.slug === value)?.name ?? value
-    : type === "action" ? actions.find(a => a.name === value)?.label ?? value : `${TYPES[type].label} ${value}`
+    : type === "action" ? actions.find(a => a.name === value)?.label ?? value : type === "tojson" ? TYPES[type].label : `${TYPES[type].label} ${value}`
   return (
     <div className="card bg-base-100 shadow-sm"><div className="card-body">
       <h2 className="card-title">{t("Runs")}</h2>
@@ -109,7 +117,7 @@ function Runs({ runs, cancel }) {
           <tbody>{runs.map(run => <tr key={run.id}>
             <td className="whitespace-nowrap">{when(run.created_at)}</td>
             <td><Badge of={RUNS[run.status]} /></td>
-            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group"].includes(s.type)).map(s => <span key={s.key} title={s.error}>
+            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group", "keyvalue", "tojson"].includes(s.type) || s.status === "failed").map(s => <span key={s.key} title={s.error}>
               <button className="link" onClick={() => setShown({ run: run.id, key: s.key })}>{name(s)}</button>
               {" "}<Badge of={s.off ? [t("Off"), "badge-ghost"] : STEPS[s.status]} /></span>)}</div></td>
             <td>{run.status === "running" && <button className="btn btn-xs" onClick={() => cancel(run.id)}>{t("Cancel")}</button>}</td>
@@ -327,12 +335,14 @@ export function App() {
     agents, signals, actions, monitoring, busy, launch,
     known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), signals, monitoring.rules), errors: tab.errors,
     steps: Object.fromEntries((runs[0]?.steps ?? []).map(s => [s.node_id, s])),
-    inputs: new Set(tab.edges.map(e => e.target)),
+    inputs: new Set(tab.edges.flatMap(e => [e.target, `${e.target}@${e.targetHandle ?? ""}`])),
     setValue: (id, value) => patch(tab.id, t => ({
       // Another action does not have the same settings.
       nodes: t.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, value, params: n.type === "action" ? {} : n.data.params } } : n),
+      edges: connected(t.edges, id, t.nodes, { value }),
       errors: t.errors.filter(e => e.node !== id) })),
-    setData: (id, change) => patch(tab.id, t => ({ nodes: t.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, ...change } } : n) })),
+    setData: (id, change) => patch(tab.id, t => ({ nodes: t.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, ...change } } : n),
+      edges: connected(t.edges, id, t.nodes, change) })),
     remove: id => patch(tab.id, t => ({
       nodes: t.nodes.filter(n => n.id !== id), edges: t.edges.filter(e => e.source !== id && e.target !== id) })),
   }, [tab, runs, busy, monitoring])

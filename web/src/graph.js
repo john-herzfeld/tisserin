@@ -40,7 +40,18 @@ export const TYPES = {
   union: { label: t("Union"), family: "transform", inputs: { trigger: [t("Trigger"), "data-trigger"], aggregate: [t("Data"), "data"] } },
   filter: { label: t("Filter"), family: "transform", inputs: ACTIVATED },
   group: { label: t("Group"), family: "transform", inputs: ACTIVATED },
+  keyvalue: { label: t("Key Value"), family: "transform", inputs: { "": ["JSON", "data-trigger"], key: [t("Key"), "data"] } },
+  tojson: { label: t("To JSON"), family: "transform", inputs: { key1: [t("Key"), "data"], value1: [t("Value"), "data-trigger"] } },
 }
+
+export const pairsOf = value => value.split(",").filter(Boolean)
+/** The sockets on the left of a node: those of its type, or those of its settings. */
+export function inputsOf({ type, data }) {
+  if (type === "keyvalue" && data?.value === "set") return { ...TYPES.keyvalue.inputs, value: [t("Value"), "data"] }
+  if (type === "tojson" && data) return Object.fromEntries(pairsOf(data.value).flatMap(n => [["key" + n, [t("Key"), "data"]], ["value" + n, [t("Value"), "data-trigger"]]]))
+  return TYPES[type].inputs
+}
+const isSingle = handle => /^(key|value)\d*$/.test(handle ?? "")
 
 const GRAFANA = "grafana" // an app like another for the engine, a family here
 export const FOLDER = "folder:"
@@ -109,7 +120,8 @@ export function catalog({ signals, actions }) {
       ...simple(...settings.kafka ? ["kafka"] : [], ...settings.logs ? ["logs"] : [], ...settings.metrics ? ["metric"] : []),
       ...actions.filter(a => a.app === GRAFANA).map(a => ({ type: "action", value: a.name, label: a.label === "Silence" ? t("Silence") : t("Annotate") }))]],
     ["data", simple("prompt", "json", "http")],
-    ["transform", [...simple("union", "filter"), { type: "group", value: "60", label: t("Group") }]],
+    ["transform", [...simple("union", "filter"), { type: "group", value: "60", label: t("Group") },
+      { type: "keyvalue", value: "get", label: t("Key Value") }, { type: "tojson", value: "1", label: t("To JSON") }]],
   ]
 }
 
@@ -120,7 +132,7 @@ export function cableKind(edge, nodes, edges) {
   const [source, target] = [edge.source, edge.target].map(id => nodes.find(n => n.id === id))
   if (!source || !target) return "data"
   const sent = outputKind(source, edges)
-  const accepted = TYPES[target.type].inputs[edge.targetHandle ?? ""]?.[1]
+  const accepted = inputsOf(target)[edge.targetHandle ?? ""]?.[1]
   return sent === "data" || !accepted ? "data" : accepted
 }
 
@@ -188,9 +200,9 @@ function leadsTo(edges, from, to) {
 export function canConnect(cable, nodes, edges) {
   const [source, target] = [cable.source, cable.target].map(id => nodes.find(n => n.id === id))
   if (!source || !target) return false
-  return (cable.targetHandle ?? "") in TYPES[target.type].inputs
+  return (cable.targetHandle ?? "") in inputsOf(target)
     && (cable.sourceHandle ?? "") in outputsOf(source.type)
-    && !edges.some(e => e.id === link(cable).id)
+    && !edges.some(e => e.id === link(cable).id || isSingle(cable.targetHandle) && e.target === cable.target && e.targetHandle === cable.targetHandle)
     && !leadsTo(edges, target.id, source.id)
 }
 
@@ -198,8 +210,8 @@ export function canConnect(cable, nodes, edges) {
 export function cableTo(from, node, item, nodes, edges) {
   if (from.type === "source") {
     const source = nodes.find(n => n.id === from.node)
-    const input = node.type === "union" ? isStatic(source, edges) ? "aggregate" : "trigger" : ""
-    return input in TYPES[node.type].inputs ? link({ source: from.node, sourceHandle: from.handle, target: node.id, targetHandle: input }) : null
+    const input = node.type === "union" ? isStatic(source, edges) ? "aggregate" : "trigger" : node.type === "tojson" ? "value1" : ""
+    return input in inputsOf(node) ? link({ source: from.node, sourceHandle: from.handle, target: node.id, targetHandle: input }) : null
   }
   return link({ source: node.id, sourceHandle: item.output, target: from.node, targetHandle: from.handle })
 }

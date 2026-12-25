@@ -80,6 +80,8 @@
 .node-button:hover { opacity: 1; }
 .node-button:disabled { cursor: default; opacity: 0.4; }
 .socket-row { position: relative; display: flex; align-items: center; gap: 0.25rem; min-height: 1.5rem; padding: 0 0.875rem; font-size: 0.75rem; }
+/* Fields next to a socket are aligned. */
+.socket-row:has(input) .socket-label { width: 2.25rem; flex: none; }
 .socket-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .add-menu, .add-submenu {

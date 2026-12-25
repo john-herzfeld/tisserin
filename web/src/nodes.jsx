@@ -1,9 +1,9 @@
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react"
 import { createContext, useContext, useEffect } from "react"
 import { CronField, DateField, LongText, TextInput } from "./fields.jsx"
-import { ActionSettings, fieldName, FilterField, GroupField, LeadField } from "./gates.jsx"
+import { ActionSettings, AddPair, fieldName, FilterField, GroupField, LeadField, OperationField, OPERATIONS, RemovePair, SocketField, SocketFields } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
-import { appName, appOf, choicesFor, FAMILIES, familyOf, firstOutput, isData, outputsOf, TYPES } from "./graph.js"
+import { appName, appOf, choicesFor, FAMILIES, familyOf, firstOutput, inputsOf, isData, pairsOf, outputsOf, TYPES } from "./graph.js"
 import { KafkaField } from "./kafka.jsx"
 import { Picker } from "./pick.jsx"
 import { parseCron } from "./schedule.js"
@@ -18,11 +18,12 @@ export const STEPS = {
   waiting: [t("Waiting"), "badge-ghost"], queued: [t("Queued"), "badge-ghost"], sent: [t("Running"), "badge-info"],
   done: [t("Done"), "badge-success"], failed: [t("Failed"), "badge-error"], skipped: [t("Stopped"), "badge-ghost"] }
 
-function Socket({ type, name, kind, label, style }) {
+function Socket({ type, name, kind, label, style, children }) {
   return (
     <div className={`socket-row ${type === "source" ? "justify-end" : ""}`} style={style}
       onClick={event => event.target.closest(".react-flow__handle") && event.stopPropagation()}>{/* linking is not selecting */}
       {label && <span className="socket-label" title={label}>{label}</span>}
+      {children}
       <Handle type={type} id={name || undefined} position={type === "source" ? Position.Right : Position.Left} className={`socket-${kind}`} />
     </div>
   )
@@ -43,6 +44,8 @@ function Field({ id, type, data }) {
     case "metric": return <MetricField id={id} value={value} />
     case "filter": return <FilterField id={id} data={data} />
     case "group": return <GroupField id={id} value={value} />
+    case "keyvalue": return <OperationField id={id} value={value} />
+    case "tojson": return null
     case "union": return <label className="label text-xs whitespace-normal nodrag">
       <input type="checkbox" className="checkbox checkbox-xs" checked={data.wait} onChange={event => setData(id, { wait: event.target.checked })} />
       {t("Wait")}
@@ -57,7 +60,7 @@ function Field({ id, type, data }) {
 function nameOf(type, value, editor) {
   const isApp = ["signal", "action"].includes(type) && value !== ""
   const node = isApp ? appName(appOf(value)) : TYPES[type].label
-  const chosen = type === "logs" ? logsName(value) : type === "metric" ? metricName(value) : type === "kafka" || isApp && !value.includes(".") ? value
+  const chosen = type === "logs" ? logsName(value) : type === "metric" ? metricName(value) : type === "keyvalue" ? OPERATIONS.find(([key]) => key === value)?.[1] : type === "kafka" || isApp && !value.includes(".") ? value
     : choicesFor(type, value, editor).find(c => c.value === value)?.title ?? (isApp || ["alert", "agent"].includes(type) ? value : "")
   if (familyOf(type, value) === "sources" && type === "action") return chosen // Silence, Annotate: they are in the menu as they are
   return !chosen || isApp && !value.includes(".") ? node : t("{node}: {name}", { node, name: chosen })
@@ -76,6 +79,8 @@ function summary(type, { value, params }, editor) {
   if (type === "group") return `${value} min`
   if (type === "filter") return params.field ? `${fieldName(params.field)}: ${value}` : ""
   if (type === "kafka") return Object.keys(params).map(fieldName).join(", ")
+  if (type === "keyvalue") return params.key ?? ""
+  if (type === "tojson") return pairsOf(value).map(n => params["key" + n]).filter(Boolean).join(", ")
   if (type === "metric") return metricSummary(value)
   return ["prompt", "json", "http"].includes(type) ? value : ""
 }
@@ -93,6 +98,7 @@ export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
   return (
     <Sheet title={nameOf(type, data.value, editor)} color={FAMILIES[familyOf(type, data.value)].color} close={close}>
       <Field key={id} id={id} type={type} data={data} />
+      {["keyvalue", "tojson"].includes(type) && <SocketFields key={`${id}-sockets`} id={id} type={type} data={data} />}
       {editor.errors.filter(e => e.node === id).map(e => <p key={e.text} className="text-error">{e.text}</p>)}
       <div className="flex flex-wrap gap-2 pt-2">
         {launchable(id, type, data, editor) && <button className="btn flex-1" disabled={editor.busy} onClick={() => editor.launch(id, firstOutput(type))}>{t("Run")}</button>}
@@ -112,7 +118,7 @@ function Card({ id, type, data, selected }) {
   const problems = errors.filter(e => e.node === id)
   const step = steps[id]
   const hasInput = inputs.has(id)
-  const { inputs: entries } = TYPES[type]
+  const entries = inputsOf({ type, data })
   const { collapsed, value, off } = data
   const family = familyOf(type, value)
   const isStatic = isData(type) && !hasInput
@@ -121,7 +127,7 @@ function Card({ id, type, data, selected }) {
   const canLaunch = launchable(id, type, data, editor)
   const sent = isStatic ? "data" : "data-trigger"
   const updateInternals = useUpdateNodeInternals()
-  const shape = `${collapsed} ${outputs.join()}`
+  const shape = `${collapsed} ${outputs.join()} ${Object.keys(entries).map(name => name + inputs.has(`${id}@${name}`)).join()}`
   useEffect(() => updateInternals(id), [id, shape, updateInternals])
 
   const name = nameOf(type, value, editor)
@@ -147,10 +153,13 @@ function Card({ id, type, data, selected }) {
       </div>
       {!collapsed && <div className="py-1.5 space-y-1">
         {outputs.map(output => <Socket key={output} type="source" name={output} kind={sent}
-          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: t("Result"), cron: t("Time"), date: t("Time"), kafka: t("Message"), logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
+          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: t("Result"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
         {touch ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
           : <div className="px-3 space-y-1"><Field id={id} type={type} data={data} /></div>}
-        {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={title} />)}
+        {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={title}>
+          {!touch && <SocketField id={id} name={input} params={data.params} />}
+          {!touch && type === "tojson" && <RemovePair id={id} name={input} data={data} />}</Socket>)}
+        {!touch && type === "tojson" && <div className="px-3"><AddPair id={id} value={value} /></div>}
       </div>}
       {problems.map(e => <p key={e.text} className="px-3 pb-1.5 text-xs text-error">{e.text}</p>)}
     </div>
