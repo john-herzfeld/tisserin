@@ -69,7 +69,7 @@ def described(name: str, event) -> dict:
     clock = [s.replace("T", " ")[:16] for s in shown]
     lines = [title, clock[0] if clock[0] == clock[1] else f"{clock[0]} → {clock[1]}", text["location"], ", ".join(guests)]
     return {"text": "\n".join(filter(None, lines)) + (f"\n\n{text['description']}" if text["description"] else ""),
-            "title": title, "category": [str(c) for c in event.categories], "place": text["location"], "start": shown[0], "end": shown[1],
+            "title": title, "category": [str(c) for c in event.categories if str(c)], "place": text["location"], "start": shown[0], "end": shown[1],
             "calendar": name, "guests": guests, "url": text["url"], "description": text["description"]}
 
 
