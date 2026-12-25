@@ -127,7 +127,7 @@ class Progress:
     def order(self, node: Node, key: str, text: str, brought: dict[str, str] | None = None) -> str:
         """Asks the workers to do a step. What is wrong, or ""."""
         try:
-            queues.order(self.conn, *orders.prepare(f"{self.run['id']}:{key}", self.run["id"], node, text, self.run["context"], brought or {}))
+            queues.order(self.conn, *orders.prepare(f"{self.run['id']}:{key}", self.run["id"], node, text, self.run["context"], brought or {}), share=f"workflow:{self.run['workflow_id']}")
         except ValueError as problem:
             return f"{node.value}: {problem}"
         return ""

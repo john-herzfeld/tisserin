@@ -205,6 +205,8 @@ docker compose up -d --scale worker=5 --scale engine=2
 
 With Kubernetes, make a Deployment for each, from the same image and the same variables: `python -m tisserin web`, `engine`, `worker`. Several `web` need a load balancer in front of them (with Compose, remove the published port). Their probe is `/healthz`; that of the others, `python -m tisserin health`. Give the workers a `terminationGracePeriodSeconds` of 30.
 
+Workflows take turns: a loop that asks for a thousand agents uses all the workers when they are free, and lets the others through.
+
 Any of them can stop at any time:
 
 - Asked to stop, a worker takes nothing more and has 20 seconds to end what it is doing.

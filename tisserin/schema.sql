@@ -115,7 +115,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     first_at timestamptz,
     retry_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS tasks_free ON tasks (light, place) WHERE worker IS NULL;
+-- Each workflow has its turn: a thousand tasks of one do not make the task of another wait.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS share text NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS turn bigint NOT NULL DEFAULT 0;
+DROP INDEX IF EXISTS tasks_free;
+CREATE INDEX IF NOT EXISTS tasks_next ON tasks (light, turn, place) WHERE worker IS NULL;
+CREATE INDEX IF NOT EXISTS tasks_share ON tasks (light, share, turn);
 CREATE INDEX IF NOT EXISTS tasks_run ON tasks (run_id);
 
 -- The engines and the workers that are alive: they say so every few seconds.

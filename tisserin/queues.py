@@ -80,15 +80,19 @@ class Task:
         return f"run:{self.run_id}" if self.run_id else self.id
 
 
-def order(conn, task: Task, light: bool) -> None:
-    conn.execute("INSERT INTO tasks (id, run_id, light, content) VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
-                 (task.id, task.run_id, light, Jsonb({"tool": task.tool, "name": task.name, "text": task.text, "params": task.params, "context": task.context})))
+def order(conn, task: Task, light: bool, share: str = "") -> None:
+    """share: those who share the workers, one task each in turn. A task comes one turn after the last of its share, and a share that had
+    nothing to do joins at the current turn."""
+    conn.execute("""INSERT INTO tasks (id, run_id, light, share, turn, content) VALUES (%(id)s, %(run)s, %(light)s, %(share)s, greatest(
+                        (SELECT max(turn) + 1 FROM tasks WHERE light = %(light)s AND share = %(share)s),
+                        (SELECT min(turn) FROM tasks WHERE light = %(light)s AND worker IS NULL), 0), %(content)s) ON CONFLICT DO NOTHING""",
+                 dict(id=task.id, run=task.run_id, light=light, share=share, content=Jsonb({"tool": task.tool, "name": task.name, "text": task.text, "params": task.params, "context": task.context})))
     conn.execute("SELECT pg_notify(%s, '')", (TASKS,))
 
 
 def take(worker: str, light: bool) -> Task | None:
     found = db.one("""UPDATE tasks SET worker = %s, first_at = coalesce(first_at, now()) WHERE id = (
-                          SELECT id FROM tasks WHERE worker IS NULL AND light = %s AND retry_at <= now() ORDER BY place LIMIT 1 FOR UPDATE SKIP LOCKED)
+                          SELECT id FROM tasks WHERE worker IS NULL AND light = %s AND retry_at <= now() ORDER BY turn, place LIMIT 1 FOR UPDATE SKIP LOCKED)
                       RETURNING id, run_id::text, content""", worker, light)
     return found and Task(found["id"], run_id=found["run_id"], **found["content"])
 

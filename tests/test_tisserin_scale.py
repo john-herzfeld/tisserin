@@ -153,6 +153,18 @@ def test_an_orderly_stop_loses_nothing(tisserin):
     assert tisserin.query("SELECT output FROM steps WHERE node_id = 'z'") == [(items,)]
 
 
+def test_a_long_loop_lets_the_others_through(tisserin):
+    web, work = tisserin.webs[0], lambda n: graph({"p": ("prompt", json.dumps(list(range(n)))), "e": ("foreach", ""), "a": ("agent", "careful")}, "p>e", "e>a")
+    long, short = make(web, work(200)), make(web, work(3))
+    started = web.post(f"/api/workflows/{long}/runs", json={"node": "p"}).json()["id"]
+    waiting = lambda: tisserin.query("SELECT count(*) FROM tasks WHERE run_id = %s AND worker IS NULL", started)[0][0]
+    until(lambda: 0 < waiting() < 188)
+    before, other = waiting(), web.post(f"/api/workflows/{short}/runs", json={"node": "p"}).json()["id"]
+    until(lambda: tisserin.query("SELECT 1 FROM runs WHERE id = %s AND status = 'done'", other))
+    assert before - waiting() < 60 and waiting() > 60  # it went ahead of those that were waiting
+    until(lambda: tisserin.query("SELECT 1 FROM runs WHERE id = %s AND status = 'done'", started))
+
+
 def test_what_brings_engines_down_is_given_up(tisserin):
     w = make(tisserin.webs[0], graph({"p": ("prompt", "x"), "z": ("preview", "")}, "p>z"))
     # As if three engines had died on it: the fourth does not try.
