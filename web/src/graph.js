@@ -129,7 +129,9 @@ export function variables(nodes, signals, rules) {
   return [...new Map(found.map(field => [field.name, field])).values()]
 }
 
-const madeBy = ({ app, name }) => name === "tisserin.email" ? "Tisserin" : app === GRAFANA ? "Grafana" : t("Plug-ins")
+const madeBy = ({ app, name }) => name === "tisserin.email" ? "Tisserin" : app === GRAFANA ? "Grafana" : t("Your apps")
+/** What was declared says which application it is of; a plug-in has its own title. */
+const withApp = item => item.form ? item : { ...item, label: `${appName(item.app)} · ${item.label}` }
 /** What a Trigger, a Source or an Actionable can be: [{ value, type, start, title, detail }]. start: the first value of the node; detail: the group. */
 export function kindsOf(role, { agents, signals, actions }) {
   const kind = (type, title, detail, start = "") => ({ value: type, type, start, title, detail })
@@ -137,10 +139,10 @@ export function kindsOf(role, { agents, signals, actions }) {
   const found = {
     trigger: () => [kind("cron", t("Every day, week…"), t("Time"), "0 9 * * *"), kind("date", t("On a date"), t("Time"), morning({ in: 1 })),
       ...settings.calendars.length ? [kind("event", t("Calendar event"), t("Time"))] : [],
-      ...named("signal", signals.filter(s => s.app !== GRAFANA), s => appName(s.app)),
-      ...settings.alerts ? [kind("alert", t("Alert"), "Grafana")] : [], ...settings.kafka ? [kind("kafka", t("Message of a topic"), "Kafka")] : []],
+      ...settings.alerts ? [kind("alert", t("Alert"), "Grafana")] : [], ...settings.kafka ? [kind("kafka", t("Message of a topic"), "Kafka")] : [],
+      ...named("signal", signals.filter(s => s.app !== GRAFANA).map(withApp), () => t("Sent by your apps"))],
     source: () => [...settings.metrics ? [kind("metric", t("Metric"), "Prometheus")] : [], ...settings.logs ? [kind("logs", "Logs", "Loki")] : []],
-    actionable: () => [...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents") })), ...["Tisserin", "Grafana", t("Plug-ins")].flatMap(group => named("action", actions.filter(a => madeBy(a) === group).map(a => group !== t("Plug-ins") || a.form ? a : { ...a, label: `${appName(a.app)} · ${a.label}` }), () => group))],
+    actionable: () => [...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents") })), ...["Tisserin", "Grafana", t("Your apps")].flatMap(group => named("action", actions.filter(a => madeBy(a) === group).map(a => group === t("Your apps") ? withApp(a) : a), () => group))],
   }[role]()
   const groups = [...new Set(found.map(k => k.detail))]
   return groups.flatMap(group => found.filter(k => k.detail === group))

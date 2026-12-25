@@ -291,11 +291,20 @@ test("app: choose a signal, filter it with a node, replay it", async () => {
   assert.deepEqual(calls.findLast(([method]) => method === "POST")[2], { node: nodes[0].id, output: "" })
 })
 
+test("what the applications send comes after what Tisserin does itself", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("Connect", "Trigger")
+  assert.deepEqual([all(".search-group").at(-1).textContent, results().at(-1)], ["Sent by your apps", "News · Briefing"])
+  await pick("Briefing")
+  assert.equal(button("Choose").textContent, "News · Briefing")
+})
+
 test("what a node is can change: its cables follow when they fit", async () => {
   await mount()
   await click(button("Other"))
   await addNode("Connect", "Actionable")
-  assert.deepEqual([titles(), all(".search-group").map(g => g.textContent)], [["Actionable"], ["Agents", "Grafana", "Plug-ins"]])
+  assert.deepEqual([titles(), all(".search-group").map(g => g.textContent)], [["Actionable"], ["Agents", "Grafana", "Your apps"]])
   await click(button("Save"))
   assert.equal(saves()[0].graph.nodes[0].type, "actionable", "a draft can be saved")
   await pick("Review")
