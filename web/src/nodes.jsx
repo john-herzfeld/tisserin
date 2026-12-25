@@ -8,15 +8,12 @@ import { Icon } from "./icons.jsx"
 import { KafkaField } from "./kafka.jsx"
 import { KindField, Picker } from "./pick.jsx"
 import { PreviewField } from "./preview.jsx"
+import { NodeProgress, STEPS } from "./progress.jsx"
 import { parseCron } from "./schedule.js"
 import { t } from "./settings.js"
 import { Sheet, useTouch } from "./touch.jsx"
 
 export const Editor = createContext(null)
-
-export const STEPS = {
-  waiting: [t("Waiting"), "badge-ghost"], queued: [t("Queued"), "badge-ghost"], sent: [t("Running"), "badge-info"],
-  done: [t("Done"), "badge-success"], failed: [t("Failed"), "badge-error"], skipped: [t("Stopped"), "badge-ghost"] }
 
 function Socket({ type, name, kind, label, style, children }) {
   return (
@@ -144,7 +141,7 @@ function Card({ id, type, data, selected }) {
   const touch = useTouch()
   const { errors, steps, inputs, launch, remove, setData, busy } = editor
   const problems = errors.filter(e => e.node === id)
-  const step = steps[id]
+  const progress = !data.off && steps[id], step = progress?.step
   const hasInput = inputs.has(id)
   const entries = inputsOf({ type, data })
   const { collapsed, value, off } = data
@@ -168,7 +165,7 @@ function Card({ id, type, data, selected }) {
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}
         <Icon name={family} className="size-3.5 shrink-0 node-glyph" />
         <span className="truncate flex-1" title={name}>{role}{chosen && <span className="node-chosen">{chosen}</span>}</span>
-        {step && !off && !step.off && <a className={`badge badge-xs ${STEPS[step.status][1]}`} title={step.error || t("Last run")}
+        {step && !step.off && <a className={`badge badge-xs ${STEPS[step.status][1]}`} title={step.error || t("Last run")}
           href={step.url || undefined} target="_blank" rel="noreferrer">{STEPS[step.status][0]}</a>}
         {canLaunch && !touch && <button className="node-button nodrag" disabled={busy} onClick={() => launch(id, firstOutput(type))} aria-label={t("Run")}
           title={isSignal ? t("Replay the last one") : t("Run")}><Icon name="run" className="size-3.5" /></button>}
@@ -190,6 +187,7 @@ function Card({ id, type, data, selected }) {
           {!touch && type === "tojson" && <RemovePair id={id} name={input} data={data} />}</Socket>)}
         {!touch && type === "tojson" && <div className="px-3"><AddPair id={id} value={value} /></div>}
       </div>}
+      {!collapsed && progress?.total > 1 && !step.off && <NodeProgress of={progress} />}
       {problems.map(e => <p key={e.text} className="px-3 pb-1.5 text-xs text-error">{e.text}</p>)}
     </div>
   )

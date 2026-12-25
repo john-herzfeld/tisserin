@@ -477,6 +477,21 @@ def test_a_slow_reading_delays_nothing(client, monkeypatch):
     assert outputs(client, runs(client, slow, 2, "done")[0])[-1] == "late"
 
 
+def test_what_waits_for_a_worker_is_counted_apart(client, monkeypatch):
+    go = threading.Event()
+    monkeypatch.setattr(monitoring, "metric", lambda query: go.wait(20) and "read")
+    w = save(client, graph({"p": ("prompt", json.dumps(list(range(100)))), "e": ("foreach", ""), "m": ("metric", "up"), "z": ("preview", "")}, "p>e", "e>m", "m>z"), False).json()
+    start(client, w, "p")
+    counts = lambda: {s["status"]: s["count"] for s in runs(client, w)[0]["steps"] if s["node_id"] == "m"}  # noqa: E731
+    try:
+        found = until(lambda: (c := counts()).get("sent") and sum(c.values()) == 100 and c)
+        assert found["queued"] > 20 and set(found) == {"sent", "queued"}
+    finally:
+        go.set()
+    runs(client, w, 1, "done")
+    assert counts() == {"done": 100}
+
+
 def test_a_long_loop_is_quick(client):
     chain = {f"m{i}": ("math", "add") for i in range(8)}
     ids = ["p", "e", *chain, "k", "z"]

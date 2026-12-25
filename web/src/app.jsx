@@ -9,13 +9,16 @@ import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, fromF
 import { canRedo, canUndo, redo, remember, undo } from "./history.js"
 import { Icon } from "./icons.jsx"
 import { AddMenu } from "./menu.jsx"
-import { Editor, NodeSheet, nodeTypes, STEPS } from "./nodes.jsx"
+import { Editor, NodeSheet, nodeTypes } from "./nodes.jsx"
+import { LineProgress, progressOf, STEPS } from "./progress.jsx"
 import { exported, parseExport } from "./transfer.js"
 import { settings, t } from "./settings.js"
 import { Sheet, useTouch } from "./touch.jsx"
 
 const RUNS = { running: [t("Running"), "badge-info"], done: [t("Done"), "badge-success"],
   failed: [t("Failed"), "badge-error"], cancelled: [t("Cancelled"), "badge-warning"] }
+// Done at once, by Tisserin itself: only their failures are worth a line.
+const INSIDE = ["union", "filter", "group", "foreach", "collect", "if", "math", "keyvalue", "tojson", "preview", "split", "strip", "replace", "contains", "length", "count"]
 const STORE = "tisserin"
 const isTyping = target => target instanceof Element && target.closest("input, textarea, select")
 // Not randomUUID, which browsers only offer over https or on localhost.
@@ -109,9 +112,12 @@ function Step({ run, step, name, close }) {
 
 function Runs({ runs, cancel }) {
   const [shown, setShown] = useState(null) // { run, key }
+  const [opened, setOpened] = useState(null) // the node whose steps are listed one by one
   const step = shown && runs.find(r => r.id === shown.run)?.steps.find(s => s.key === shown.key)
   const name = ({ type, value }) => type === "agent" ? agents.find(a => a.slug === value)?.name ?? value
     : type === "action" ? actions.find(a => a.name === value)?.label ?? value : type === "tojson" || TYPES[type].family === "text" ? TYPES[type].label : `${TYPES[type].label} ${value}`
+  const one = (run, step, label) => <span key={step.key} title={step.error}><button className="link" onClick={() => setShown({ run: run.id, key: step.key })}>{label}</button>
+    {" "}<Badge of={step.off ? [t("Off"), "badge-ghost"] : STEPS[step.status]} /></span>
   return (
     <div className="card bg-base-100 shadow-sm"><div className="card-body">
       <h2 className="card-title">{t("Runs")}</h2>
@@ -121,9 +127,13 @@ function Runs({ runs, cancel }) {
           <tbody>{runs.map(run => <tr key={run.id}>
             <td className="whitespace-nowrap">{when(run.created_at)}</td>
             <td><Badge of={RUNS[run.status]} /></td>
-            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group", "foreach", "collect", "if", "math", "keyvalue", "tojson", "preview", "split", "strip", "replace", "contains", "length", "count"].includes(s.type) || s.status === "failed").map(s => <span key={s.key} title={s.error}>
-              <button className="link" onClick={() => setShown({ run: run.id, key: s.key })}>{name(s)}</button>
-              {" "}<Badge of={s.off ? [t("Off"), "badge-ghost"] : STEPS[s.status]} />{s.count > 20 && s === run.steps.findLast(o => o.node_id === s.node_id && o.status === s.status) && ` ${t("{n} in all", { n: s.count })}`}</span>)}</div></td>
+            <td><div className="flex flex-wrap gap-x-4 gap-y-1">{[...Map.groupBy(run.steps, s => s.node_id)].filter(([, steps]) => !INSIDE.includes(steps[0].type) || steps.some(s => s.status === "failed")).map(([node, steps]) => {
+              const progress = progressOf(steps), group = `${run.id} ${node}`, isOpen = opened === group
+              if (progress.total === 1) return one(run, steps[0], name(steps[0]))
+              return <span key={node} className={isOpen ? "w-full" : ""}>
+                <span className="inline-flex items-center gap-2"><button className="link" aria-expanded={isOpen} onClick={() => setOpened(isOpen ? null : group)}>{name(steps[0])}</button><LineProgress of={progress} /></span>
+                {isOpen && <span className="flex flex-wrap gap-x-4 gap-y-1 py-1">{steps.map(s => one(run, s, s.key.split("~").slice(1).join("~") || name(s)))}</span>}</span>
+            })}</div></td>
             <td>{run.status === "running" && <button className="btn btn-xs" onClick={() => cancel(run.id)}>{t("Cancel")}</button>}</td>
           </tr>)}</tbody>
         </table></div>}
@@ -361,7 +371,7 @@ export function App() {
   const editor = useMemo(() => tab && {
     agents, signals, actions, monitoring, busy, launch,
     known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), signals, monitoring.rules), errors: tab.errors,
-    lastFor, steps: Object.fromEntries(tab.nodes.map(n => [n.id, lastFor(n.id)?.steps.findLast(s => s.node_id === n.id)])),
+    lastFor, steps: Object.fromEntries(tab.nodes.map(n => [n.id, progressOf(lastFor(n.id)?.steps.filter(s => s.node_id === n.id) ?? [])])),
     counts: Object.fromEntries(tab.edges.map(e => [e.id, runs.find(r => reached(r.source).cables.has(e.id))?.passed?.[`${e.source}:${e.sourceHandle ?? ""}`] ?? 0])),
     inputs: new Set(tab.edges.flatMap(e => [e.target, `${e.target}@${e.targetHandle ?? ""}`])),
     setValue: (id, value) => patch(tab.id, t => ({

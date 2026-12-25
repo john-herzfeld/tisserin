@@ -637,6 +637,24 @@ test("a cable says how many times it was used in the last run that could reach i
   assert.deepEqual(all(".cable-count").map(c => c.textContent), ["×15", "×14"])
 })
 
+test("a node in a loop says how far it is, and its steps are listed on demand", async () => {
+  server.workflows[0].graph = { nodes: [{ id: "f", type: "foreach", value: "" }, { id: "a", type: "agent", value: "a1" }, { id: "b", type: "agent", value: "a1" }], edges: [{ source: "f", target: "a" }, { source: "f", target: "b" }] }
+  const step = (key, status, count, node_id = "a") => ({ key, node_id, type: "agent", value: "a1", status, count, error: "", url: "" })
+  server.runs = [{ id: "r", source: "f", status: "running", created_at: "2026-12-24T10:00:00Z", passed: {}, steps: [
+    step("a~1", "done", 1338), step("a~2", "failed", 2), step("a~3", "sent", 4), step("a~4", "queued", 656), step("b", "queued", 1, "b")] }]
+  await mount()
+  await click(button(server.workflows[0].name))
+  const shown = id => document.querySelector(`[data-node=${id}]`)
+  assert.equal(shown("a").querySelector(".badge").textContent, "Running")
+  assert.equal(shown("a").querySelector(".node-progress").textContent, "1,340 of 2,0002 failed656 queued")
+  assert.equal(shown("b").querySelector(".badge").textContent, "Queued")
+  assert.ok(!shown("b").querySelector(".node-progress"))
+  assert.equal(document.querySelector(".line-progress").textContent, "1,340 / 2,0002 failed")
+  assert.equal(all("td button.link").length, 2)
+  await click(document.querySelector("td button.link"))
+  assert.deepEqual(all("td button.link").map(b => b.textContent).slice(1, 5), ["1", "2", "3", "4"])
+})
+
 test("collect: a trigger has its own input, which goes with it", async () => {
   await mount()
   await click(button("Other"))
