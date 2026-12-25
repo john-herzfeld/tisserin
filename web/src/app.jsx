@@ -111,7 +111,7 @@ function Runs({ runs, cancel }) {
             <td><Badge of={RUNS[run.status]} /></td>
             <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group"].includes(s.type)).map(s => <span key={s.key} title={s.error}>
               <button className="link" onClick={() => setShown({ run: run.id, key: s.key })}>{name(s)}</button>
-              {" "}<Badge of={STEPS[s.status]} /></span>)}</div></td>
+              {" "}<Badge of={s.off ? [t("Off"), "badge-ghost"] : STEPS[s.status]} /></span>)}</div></td>
             <td>{run.status === "running" && <button className="btn btn-xs" onClick={() => cancel(run.id)}>{t("Cancel")}</button>}</td>
           </tr>)}</tbody>
         </table></div>}
@@ -125,7 +125,7 @@ export function App() {
   const [active, setActive] = useState(null) // null: the list
   const [workflows, setWorkflows] = useState(null)
   const [runs, setRuns] = useState([])
-  const [monitoring, setMonitoring] = useState({ rules: [], sources: [], error: "", logsError: "" })
+  const [monitoring, setMonitoring] = useState({ rules: [], sources: [], events: [], error: "", logsError: "", eventsError: "" })
   const [menu, setMenu] = useState(null) // { x, y, from }: where, and the socket of a cable dropped on nothing
   const [failure, setFailure] = useState("")
   const [busy, setBusy] = useState(false)
@@ -175,12 +175,13 @@ export function App() {
   }, [ready, openIds, active])
   useEffect(() => { if (active === null) refreshList() }, [active, refreshList])
 
-  // Grafana or Loki being down does not keep anyone from editing.
+  // Grafana, Loki or a calendar being down does not keep anyone from editing.
   useEffect(() => {
-    const read = (path, name, error) => settings[name === "rules" ? "alerts" : "logs"] && api(path).then(
-      found => setMonitoring(old => ({ ...old, [name]: found, [error]: "" })), problem => setMonitoring(old => ({ ...old, [error]: problem.message })))
-    read("grafana", "rules", "error")
-    read("logs", "sources", "logsError")
+    const read = (path, name, error, offered) => offered && api(path).then(
+      found => setMonitoring(old => ({ ...old, ...(name === "events" ? { events: found.events, eventsError: Object.values(found.problems).join(" ") } : { [name]: found, [error]: "" }) })), problem => setMonitoring(old => ({ ...old, [error]: problem.message })))
+    read("grafana", "rules", "error", settings.alerts)
+    read("logs", "sources", "logsError", settings.logs)
+    read("events", "events", "eventsError", settings.calendars.length > 0)
   }, [active])
 
   // The runs of the tab shown, every 5 s.
@@ -270,7 +271,7 @@ export function App() {
     const position = last ? { x: last.position.x + 340, y: last.position.y } : flow.current?.screenToFlowPosition({ x, y }) ?? { x: 0, y: 0 }
     if (touch) flow.current?.setCenter(position.x + 144, position.y + 220, { zoom: 0.8, duration: 200 })
     patch(tab.id, t => {
-      const node = { id: newId(), type: item.type, data: { value: item.value, params: {}, wait: true, collapsed: false }, selected: true, position }
+      const node = { id: newId(), type: item.type, data: { value: item.value, params: {}, wait: true, off: false, collapsed: false }, selected: true, position }
       const nodes = [...t.nodes.map(n => ({ ...n, selected: false })), node]
       const cable = from && cableTo(from, node, item, nodes, t.edges)
       return { nodes, edges: cable && canConnect(cable, nodes, t.edges) ? [...t.edges, cable] : t.edges }
@@ -304,9 +305,17 @@ export function App() {
         duplicate(tab.id)
       }
     }
+    const onMute = event => {
+      if (event.key.toLowerCase() !== "m" || !tab || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return
+      patch(tab.id, t => {
+        const off = t.nodes.some(n => n.selected && !n.data.off)
+        return { nodes: t.nodes.map(n => n.selected ? { ...n, data: { ...n.data, off } } : n) }
+      })
+    }
     addEventListener("keydown", onKey)
-    return () => removeEventListener("keydown", onKey)
-  }, [tab, busy, save, duplicate])
+    addEventListener("keydown", onMute)
+    return () => { removeEventListener("keydown", onKey); removeEventListener("keydown", onMute) }
+  }, [tab, busy, save, duplicate, patch])
   useEffect(() => { setMenu(null); setMore(false) }, [active])
 
   const cables = useMemo(() => tab?.edges.map(e => ({

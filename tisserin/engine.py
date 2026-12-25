@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 from psycopg.types.json import Jsonb
 
-from . import config, db, monitoring, tools
+from . import calendars, config, db, monitoring, tools
 from .graph import FIRING, READ, RESOLVED, TIMES, Graph, Node, fill, merge, next_time, timestamp, variables
 from .i18n import t
 from .monitoring import ALERT, ERRORS
@@ -27,13 +27,14 @@ def sync_triggers(conn, workflow_id: int, graph: Graph, enabled: bool) -> None:
     before = {(r["node_id"], r["type"], r["value"]): r["next_at"] for r in conn.execute(
         "DELETE FROM triggers WHERE workflow_id = %s RETURNING *", (workflow_id,))}
     for node, output in graph.sources() if enabled else []:
-        if node.type == "group":
-            continue  # started by what reaches it
+        if node.type == "group" or node.off:
+            continue  # started by what reaches it, or not at all
         kind, value = node.type, output or node.value
-        if (node.id, kind, value) in before:
-            at = before[node.id, kind, value]
-        else:
-            at = next_time(kind, value) if kind in TIMES else None
+        at, now = before.get((node.id, kind, value)), datetime.now(timezone.utc)
+        if kind == "event" and (at is None or at > now):  # the same output may now wait for another event
+            at = calendars.next_at(conn, node, output, now)
+        elif kind in TIMES and (node.id, kind, value) not in before:
+            at = next_time(kind, value)
         conn.execute("INSERT INTO triggers (workflow_id, node_id, type, value, next_at) VALUES (%s, %s, %s, %s, %s)",
                      (workflow_id, node.id, kind, value, at))
     groups = [n.id for n in graph.nodes if n.type == "group"] if enabled else []
@@ -87,7 +88,9 @@ class Progress:
 
     def activate(self, node: Node, parent: str = "", data: str = "") -> None:
         """A cable starts this node, and brings its data."""
-        if node.type in ("prompt", "json"):
+        if node.off:
+            self.add(node, parent, "done", output=data)
+        elif node.type in ("prompt", "json"):
             self.add(node, parent, "done", output=node.value)
         elif node.type in READ:
             self.add(node, parent, "queued")
@@ -102,7 +105,7 @@ class Progress:
             key = next(reversed(self.steps))
             # An address nothing starts is read when the union needs it.
             for source in {e.source for e in self.graph.inputs(node.id) if not e.fires}:
-                if (found := self.graph.node(source)).type in READ and self.graph.static(found):
+                if (found := self.graph.node(source)).type in READ and self.graph.static(found) and not found.off:
                     self.add(found, key, "queued")
         elif len(data.encode()) > MAX_BYTES:
             self.add(node, parent, "failed", input=data, error=t("Text over 900 kB."))
@@ -131,7 +134,7 @@ class Progress:
                     moved = True
                 if step["status"] != "done":
                     continue
-                if self.graph.node(step["node_id"]).type == "group" and step["node_id"] != self.run["source"]:
+                if self.graph.holds(step["node_id"]) and step["node_id"] != self.run["source"]:
                     continue  # the rest leaves with the group
                 started = {s["node_id"] for s in self.steps.values() if s["parent"] == step["key"]}
                 for target in self.graph.fired(step["node_id"], self.output_of(step["node_id"])):
@@ -158,7 +161,7 @@ class Progress:
         parts = {trigger.id: (trigger, step["input"])}
         for edge in self.graph.inputs(node.id):
             source = self.graph.node(edge.source)
-            if edge.fires or source.id in parts:
+            if edge.fires or source.id in parts or source.off and self.graph.static(source):
                 continue
             if self.graph.static(source) and source.type not in READ and source.id != self.run["source"]:
                 parts[source.id] = (source, source.value)
@@ -180,8 +183,8 @@ class Progress:
         return merge(list(parts.values()))
 
     def origin(self, step: dict) -> Node:
-        """Where the data of a step comes from: a filter only lets it through."""
-        while (node := self.graph.node(step["node_id"])).type == "filter":
+        """Where the data of a step comes from: a filter, or a node that is off, only lets it through."""
+        while (node := self.graph.node(step["node_id"])).type == "filter" or node.off and step["parent"]:
             step = self.steps[step["parent"]]
         return node
 
@@ -204,10 +207,17 @@ def fire_due() -> None:
                    WHERE t.next_at <= now() ORDER BY t.next_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED""").fetchone()
             if not due:
                 return
-            at = next_time("cron", due["value"]) if due["type"] == "cron" else None
-            conn.execute("UPDATE triggers SET next_at = %s WHERE workflow_id = %s AND node_id = %s",
-                         (at, due["workflow_id"], due["node_id"]))
-            start_run(conn, due["workflow_id"], due["graph"], due["node_id"])
+            found = [None]
+            if due["type"] == "event":
+                node, now = calendars.node_of(due), datetime.now(timezone.utc)
+                found, at = calendars.due(conn, node, due["value"], due["next_at"], now), calendars.next_at(conn, node, due["value"], now)
+            else:
+                at = next_time("cron", due["value"]) if due["type"] == "cron" else None
+            conn.execute("UPDATE triggers SET next_at = %s WHERE workflow_id = %s AND node_id = %s AND value = %s",
+                         (at, due["workflow_id"], due["node_id"], due["value"]))
+            for event in found:
+                given = event and {"signal": due["value"], "output": event["content"]["text"], "context": variables([event["content"]]), "event": f"{due['value']}:{event['key']}"}
+                start_run(conn, due["workflow_id"], due["graph"], due["node_id"], **given or {})
 
 
 def send_queued() -> None:
@@ -408,20 +418,21 @@ def last_signal(node: Node, output: str) -> dict | None:
 
 
 class Clock(threading.Thread):
-    """Every 5 s, or as soon as there is something to send."""
+    """Every 5 s, or as soon as there is something to send. The calendars have their own: a slow one delays nothing."""
 
-    def __init__(self) -> None:
-        super().__init__(name="clock", daemon=True)
+    def __init__(self, name: str = "clock", seconds: int = 5, tasks: tuple = ()) -> None:
+        super().__init__(name=name, daemon=True)
+        self.seconds, self.tasks = seconds, tasks or (fire_due, fire_held, send_queued, expire)
         self.wake, self.stopping = threading.Event(), False
 
     def run(self) -> None:
         while not self.stopping:
-            for task in (fire_due, fire_held, send_queued, expire):
+            for task in self.tasks:
                 try:
                     task()
                 except Exception:
                     log.exception(task.__name__)
-            self.wake.wait(5)
+            self.wake.wait(self.seconds)
             self.wake.clear()
 
 

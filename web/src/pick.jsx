@@ -8,7 +8,7 @@ import { copyAddress } from "./transfer.js"
 const plain = text => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase()
 const Count = ({ count }) => count > 0 && <span className="badge badge-xs badge-error" title={t("Firing")}>{count}</span>
 
-/** A search, and what it finds. choices: [{ value, title, detail, hint, count }]. */
+/** A search, and what it finds. choices: [{ value, title, detail, hint, note, count }]. */
 export function Search({ label, choices, pick, cancel, empty }) {
   const [query, setQuery] = useState("")
   const [at, setAt] = useState(0)
@@ -28,13 +28,13 @@ export function Search({ label, choices, pick, cancel, empty }) {
       {found.map((choice, i) => <li key={choice.value} role="option" aria-selected={i === at} title={choice.hint}
         ref={element => { if (i === at && at) element?.scrollIntoView?.({ block: "nearest" }) }}
         onMouseEnter={() => setAt(i)} onClick={() => pick(choice.value)}>
-        <span className="flex-1">{choice.title}</span><Count count={choice.count} /></li>)}
+        <span className="flex-1">{choice.title}</span>{choice.note && <span className="opacity-70 whitespace-nowrap">{choice.note}</span>}<Count count={choice.count} /></li>)}
       {!found.length && <li className="opacity-70">{choices.length ? t("No result") : empty}</li>}
     </ul>
   </>
 }
 
-const LABELS = { agent: t("Search for an agent"), signal: t("Search for a signal"), action: t("Search for an action"), alert: t("Search for an alert") }
+const LABELS = { agent: t("Search for an agent"), signal: t("Search for a signal"), action: t("Search for an action"), alert: t("Search for an alert"), event: t("Search for an event") }
 
 /** A node that becomes what is chosen in it: its name goes to the title, and a single line is left here. */
 export function Picker({ id, type, value }) {
@@ -44,13 +44,14 @@ export function Picker({ id, type, value }) {
   const chosen = choicesFor(type, value, editor).find(c => c.value === value)
   const isDraft = !value || ["signal", "action"].includes(type) && !value.includes(".")
   if (isDraft || searching) return <Search label={LABELS[type]} choices={choicesFor(type, value, editor)} cancel={() => setSearching(false)}
-    empty={type === "alert" ? editor.monitoring.error || t("Loading…") : t("None configured")}
+    empty={type === "alert" ? editor.monitoring.error || t("Loading…") : type === "event" ? editor.monitoring.eventsError || t("No event") : t("None configured")}
     pick={next => { editor.setValue(id, next); setSearching(false) }} />
-  const isUnread = type === "alert" && !editor.monitoring.rules.length
+  const { rules, error, eventsError } = editor.monitoring
+  const problem = type === "alert" ? !rules.length && (error || t("Loading…")) : type === "event" && !chosen && eventsError
   return <div className="flex items-center gap-2 text-sm" title={chosen?.hint}>
     {type === "alert" && <span className={`status ${chosen?.count ? "status-error" : "status-success"}`} />}
-    <span className="flex-1 opacity-70">{isUnread ? editor.monitoring.error || t("Loading…") : !chosen ? t("Removed")
-      : type === "alert" ? chosen.count ? t("{count} firing", { count: chosen.count }) : "OK" : chosen.detail ?? t("Agent")}</span>
+    <span className="flex-1 opacity-70">{problem ? problem : !chosen ? t("Removed")
+      : type === "alert" ? chosen.count ? t("{count} firing", { count: chosen.count }) : "OK" : type === "event" ? chosen.note ? t("Next: {time}", { time: chosen.note }) : t("Past") : chosen.detail ?? t("Agent")}</span>
     {type === "signal" && chosen && <button className="btn btn-xs btn-ghost nodrag" onBlur={() => setCopied(false)}
       onClick={async () => setCopied(await copyAddress(`${settings.address}/api/signals/${value}`))}>{copied ? t("Copied") : t("Address")}</button>}
     <button className="btn btn-xs btn-ghost nodrag" onClick={() => setSearching(true)}>{t("Change")}</button>

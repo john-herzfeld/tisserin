@@ -94,3 +94,18 @@ CREATE TABLE IF NOT EXISTS signals (
     PRIMARY KEY (name, id)
 );
 CREATE INDEX IF NOT EXISTS signals_received ON signals (name, received_at DESC);
+
+-- The events of the calendars, each repetition apart: what is known of them when a calendar does not answer.
+CREATE TABLE IF NOT EXISTS occurrences (
+    calendar text NOT NULL,
+    uid text NOT NULL,
+    start_at timestamptz NOT NULL,
+    end_at timestamptz NOT NULL,
+    -- {text, title, category, place, start, end, calendar, guests, url, description}
+    content jsonb NOT NULL,
+    PRIMARY KEY (calendar, uid, start_at)
+);
+CREATE TABLE IF NOT EXISTS calendars (
+    name text PRIMARY KEY,
+    read_at timestamptz NOT NULL
+);

@@ -25,7 +25,7 @@ def test_names_and_targets():
 @pytest.mark.parametrize("name, value, said", [
     ("TISSERIN_AGENT_A", "kafka:topic", "KAFKA_BOOTSTRAP"), ("TISSERIN_ANSWER_A", "kafka:x", "KAFKA_BOOTSTRAP"), ("TISSERIN_SIGNAL_GRAFANA_ALERT", "status", "folder"), ("TISSERIN_AGENT_A", "cat 'x", "quotation"),
     ("TISSERIN_AGENT_A", "https://x | nope", "Header"), ("TISSERIN_ACTION_POST", "cat", "two parts"),
-    ("TISSERIN_SIGNAL_A_B", "at=x", "'at'"), ("TISSERIN_WORKERS", "0", "whole number"), ("TISSERIN_TIMEZONE", "Mars/Base", "TISSERIN_TIMEZONE")])
+    ("TISSERIN_CALENDAR_A", "cat", "https"), ("TISSERIN_SIGNAL_A_B", "at=x", "'at'"), ("TISSERIN_WORKERS", "0", "whole number"), ("TISSERIN_TIMEZONE", "Mars/Base", "TISSERIN_TIMEZONE")])
 def test_a_wrong_value_names_its_variable(name, value, said):
     refused = load("1", **{name: value})
     assert refused.returncode and name in refused.stderr and said in refused.stderr and "Traceback" not in refused.stderr

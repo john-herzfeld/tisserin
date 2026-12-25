@@ -22,6 +22,18 @@ export function FilterField({ id, data }) {
   </>
 }
 
+const LEADS = [["", t("At the start")], ...[["15", "15 min"], ["60", "1 h"], ["1440", t("{n} d", { n: 1 })]].map(([key, time]) => [key, t("{time} before", { time })])]
+export function LeadField({ id, params }) {
+  const { setData } = useContext(Editor)
+  const { before = "" } = params
+  return (
+    <select className="select select-sm w-full nodrag" aria-label={t("When")} value={before} onChange={event => setData(id, { params: event.target.value ? { before: event.target.value } : {} })}>
+      {!LEADS.some(([key]) => key === before) && <option value={before}>{t("{time} before", { time: `${before} min` })}</option>}
+      {LEADS.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+    </select>
+  )
+}
+
 const DELAYS = [["15", "15 min"], ["60", "1 h"], ["360", "6 h"], ["1440", "24 h"]]
 export function GroupField({ id, value }) {
   const { setValue } = useContext(Editor)

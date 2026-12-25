@@ -1,5 +1,6 @@
 // Between what is saved (graph, which the engine runs, and layout, for the editor) and React Flow. The server checks everything again (graph.py): these rules only avoid mistakes.
 
+import { when } from "./api.js"
 import { morning } from "./schedule.js"
 import { settings, t } from "./settings.js"
 
@@ -26,6 +27,7 @@ export const TYPES = {
   signal: { label: t("Signal"), family: "app", inputs: {} },
   cron: { label: "Cron", family: "time", inputs: {} },
   date: { label: t("Date"), family: "time", inputs: {} },
+  event: { label: t("Event"), family: "time", inputs: {} },
   agent: { label: t("Agent"), family: "actionable", inputs: ACTIVATED },
   action: { label: t("Action"), family: "actionable", inputs: ACTIVATED },
   alert: { label: t("Alert"), family: "sources", inputs: {} },
@@ -41,16 +43,33 @@ export const TYPES = {
 
 const GRAFANA = "grafana" // an app like another for the engine, a family here
 export const FOLDER = "folder:"
-export const outputsOf = type => type === "alert" ? { firing: t("Start"), resolved: t("End") } : { "": null }
+export const outputsOf = type => ({ alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") } })[type] ?? { "": null }
+export const firstOutput = type => Object.keys(outputsOf(type))[0]
 export const isData = type => ["prompt", "json", "http", "logs", "metric"].includes(type)
 export const appOf = name => name.split(".")[0]
 export const appName = app => [...settings.signals, ...settings.actions].find(item => item.app === app)?.appLabel ?? app.charAt(0).toUpperCase() + app.slice(1)
 export const familyOf = (type, value) => type === "action" && appOf(value) === GRAFANA ? "sources" : TYPES[type].family
 const appsOf = list => [...new Set(list.map(item => item.app))].filter(app => app !== GRAFANA)
 
-/** What can be chosen in a node: [{ value, title, detail, hint, count }]. */
-export function choicesFor(type, value, { agents, signals, actions, monitoring: { rules } }) {
+const CATEGORY = "category:"
+const EVENT_FIELDS = ["title", "category", "place", "start", "end", "calendar", "guests", "url", "description"]
+/** The next time among events; "" when all are past. */
+const nextOf = events => { const at = events.map(e => e.at).filter(at => new Date(at) > Date.now()).sort((a, b) => new Date(a) - new Date(b))[0]; return at ? when(at) : "" }
+function eventsOf(events) {
+  const calendars = settings.calendars.filter(c => events.some(e => e.calendar === c.slug))
+  return [...events.map(e => ({ value: e.value, title: e.title, detail: calendars.find(c => c.slug === e.calendar)?.name, note: nextOf([e]) })),
+    ...calendars.flatMap(({ slug, name }) => {
+      const mine = events.filter(e => e.calendar === slug)
+      return [...[...new Set(mine.flatMap(e => e.categories))].sort().map(category => ({ value: `${slug}/${CATEGORY}${category}`,
+        title: t("All: {folder}", { folder: category }), detail: name, note: nextOf(mine.filter(e => e.categories.includes(category))) })),
+      { value: slug, title: t("All: {folder}", { folder: name }), detail: name, note: nextOf(mine) }]
+    })]
+}
+
+/** What can be chosen in a node: [{ value, title, detail, hint, note, count }]. */
+export function choicesFor(type, value, { agents, signals, actions, monitoring: { rules, events } }) {
   if (type === "agent") return agents.map(a => ({ value: a.slug, title: a.name }))
+  if (type === "event") return eventsOf(events)
   if (type === "alert") {
     const folders = [...new Set(rules.map(r => r.folder))]
     return [...rules.map(r => ({ value: r.name, title: r.title, detail: r.folder, hint: [r.help, ...r.firing].filter(Boolean).join("\n"), count: r.count }))
@@ -67,6 +86,7 @@ export function choicesFor(type, value, { agents, signals, actions, monitoring: 
 export function variables(nodes, signals, rules) {
   const found = nodes.flatMap(({ type, value }) => {
     if (type === "signal") return (signals.find(s => s.name === value)?.fields ?? []).map(name => ({ name }))
+    if (type === "event") return EVENT_FIELDS.map(name => ({ name }))
     if (type !== "alert") return []
     const labels = rules.filter(r => r.name === value || FOLDER + r.folder === value).flatMap(r => r.labels)
     return [...labels, "severity", "title", "folder"].map(name => ({ name, alert: true }))
@@ -80,7 +100,8 @@ export function catalog({ signals, actions }) {
   const apps = (type, list) => appsOf(list).map(app => ({ type, value: app, label: appName(app) }))
   return [
     ["app", apps("signal", signals)],
-    ["time", [{ type: "cron", value: "0 9 * * *", label: "Cron" }, { type: "date", value: morning({ in: 1 }), label: t("Date") }]],
+    ["time", [{ type: "cron", value: "0 9 * * *", label: "Cron" }, { type: "date", value: morning({ in: 1 }), label: t("Date") },
+      ...settings.calendars.length ? [{ type: "event", value: "", label: t("Event"), output: "start" }] : []]],
     ["actionable", [...simple("agent"), ...apps("action", actions)]],
     ["sources", [...settings.alerts ? [{ type: "alert", value: "", label: t("Alert"), output: "firing" }] : [],
       ...simple(...settings.logs ? ["logs"] : [], ...settings.metrics ? ["metric"] : []),
@@ -105,7 +126,7 @@ export const link = ({ source, target, sourceHandle, targetHandle }) => ({
   id: `${source}:${sourceHandle ?? ""}>${target}@${targetHandle ?? ""}`, source, target,
   sourceHandle: sourceHandle || null, targetHandle: targetHandle || null })
 
-const clean = ({ value = "", params, wait = true }) => ({ value, params: params ?? {}, wait })
+const clean = ({ value = "", params, wait = true, off = false }) => ({ value, params: params ?? {}, wait, off })
 
 /** A place for each node without one (workflow made outside the editor): a column for each rank, from left to right. */
 function arrange(graph) {

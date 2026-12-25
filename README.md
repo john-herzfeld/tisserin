@@ -93,6 +93,19 @@ TISSERIN_ANSWER_SESSIONS=kafka:sessions.finished | id={{origin}}, url=https://se
 
 Alerts can come this way too: declare `TISSERIN_SIGNAL_GRAFANA_ALERT` with at least `status` (firing or resolved), `rule` (its uid), `title` and `folder`.
 
+### Calendars
+
+```sh
+TISSERIN_CALENDAR_TEAM=https://cloud.example.com/remote.php/dav/calendars/bot/team/ | Authorization: Basic …
+TISSERIN_CALENDAR_HOLIDAYS=https://calendar.example.com/holidays.ics
+```
+
+Any CalDAV calendar (Nextcloud, Radicale, Fastmail…), or any address that gives an iCalendar file. An **Event** node starts at each occurrence of an event, of a category, or of a whole calendar: at its start, some time before, or at its end. Move an event, and the run moves; delete an occurrence, and it is skipped. The next node gets a text with everything the event says, and `{{title}}`, `{{category}}`, `{{place}}`, `{{start}}`, `{{end}}`, `{{calendar}}`, `{{guests}}`, `{{url}}` and `{{description}}` are known.
+
+Calendars are only read, every minute. When one does not answer, the events already known still start. To write in a calendar, declare an action.
+
+**Whoever can write in a calendar can start the workflows that wait for it, with any text.**
+
 ### Names
 
 An application of several words ends with two underscores: `TISSERIN_SIGNAL_ISSUE_BOARD__ISSUE_CHANGED` is `issue-board.issue-changed`. `TISSERIN_NAMES=issue-board=GitHub, qa=QA Expert` sets what the editor shows.
@@ -120,13 +133,15 @@ A node does one thing. Richer behaviour comes from connecting several.
 | Family | Nodes |
 | --- | --- |
 | Apps | the signals you declared |
-| Time | **Cron**, **Date** |
+| Time | **Cron**, **Date**, **Event** |
 | Actionable | **Agent**, and the actions you declared |
 | Sources | **Alert**, **Logs**, **Metric**, **Silence**, **Annotate** |
 | Data | **Prompt**, **JSON**, **HTTP** (reads an address) |
 | Transform | **Union** (several texts into one), **Filter**, **Group** (holds what arrives, then sends it together; urgent alerts do not wait) |
 
 Three kinds of cable: *data trigger* starts a node and brings it data, *trigger* only starts it, *data* only brings data. A node starts once for each cable that reaches it; use a **Union** to wait for several.
+
+A node can be turned off (⏻, or `M`): it does nothing, and lets through what it gets. An agent that is off passes its input on, a filter lets everything through, and a start starts nothing.
 
 `Shift+A` or a right click adds a node, `Shift+D` duplicates, `X` deletes, `Ctrl+S` saves. On a phone, touch a node to set it.
 

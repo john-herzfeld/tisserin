@@ -31,7 +31,7 @@ globalThis.matchMedia = () => touch
 const { act } = await import("react")
 const { createRoot } = await import("react-dom/client")
 const { settings } = await import("./settings.js")
-Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.example", alerts: true, logs: true, metrics: true, agents: [{ name: "Review <b>", slug: "a1" }],
+Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.example", alerts: true, logs: true, metrics: true, calendars: [{ slug: "team", name: "Our team" }], agents: [{ name: "Review <b>", slug: "a1" }],
   signals: [{ name: "news.briefing", app: "news", label: "Briefing", fields: ["reader", "hour"] }],
   actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours"] },
     { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] }] })
@@ -59,6 +59,7 @@ globalThis.fetch = async (url, { method, body }) => {
     return json(201, server.workflows.at(-1))
   }
   if (path === "grafana") return server.grafana
+  if (path === "events") return json(200, server.events)
   if (path === "logs") return json(200, ["web"])
   if (path === "metrics") return json(200, [{ name: "tasks_finished_total", help: "Tasks that ended", counter: true }, { name: "node_load1", help: "", counter: false }])
   if (path.startsWith("metrics/")) return json(200, path.endsWith("node_load1") ? { host: ["mars", "venus"] } : {})
@@ -115,7 +116,7 @@ beforeEach(async () => {
   localStorage.clear()
   calls = []
   const rule = (name, folder, count) => ({ name, title: `Rule ${name}`, folder, count, help: "", firing: [], labels: ["host"] })
-  server = { runs: [], grafana: json(200, [rule("ram", "machines", 2), rule("cpu", "machines", 0), rule("échec", "jobs", 0)]), workflows: [
+  server = { runs: [], events: { problems: {}, events: [] }, grafana: json(200, [rule("ram", "machines", 2), rule("cpu", "machines", 0), rule("échec", "jobs", 0)]), workflows: [
     { id: 1, name: "News", version: 3, enabled: false, triggers: [], graph: GRAPH },
     { id: 2, name: "Other", version: 1, enabled: true, triggers: [], graph: { nodes: [], edges: [] } }] }
 })
@@ -147,7 +148,7 @@ test("the graph, there and back", () => {
   assert.deepEqual(flow.nodes.map(n => n.position), [{ x: 0, y: 0 }, { x: 5, y: 6 }, { x: 0, y: 280 }]) // the others are arranged
   const saved = fromFlow(flow.nodes, flow.edges)
   assert.deepEqual(saved.layout.p, { x: 5, y: 6, collapsed: true })
-  assert.deepEqual(Object.keys(saved.graph.nodes[1]), ["id", "type", "value", "params", "wait"])
+  assert.deepEqual(Object.keys(saved.graph.nodes[1]), ["id", "type", "value", "params", "wait", "off"])
   assert.equal(signature("x", toFlow(saved)), signature("x", flow))
 })
 
@@ -443,6 +444,41 @@ test("alert: the node becomes the one that is found", async () => {
   assert.deepEqual(saves()[0].graph.nodes.map(n => [n.type, n.value, n.params]),
     [["alert", "folder:machines", {}], ["group", "360", {}], ["action", "grafana.silence", { hours: "48" }]])
   assert.equal(calls.findLast(([method]) => method === "POST")[2].output, "firing")
+})
+
+test("event: one, a category or a whole calendar, some time before", async () => {
+  const at = new Date(Date.now() + 3 * 86_400_000).toISOString()
+  server.events.events = [{ value: "team/u/1", title: "Report", calendar: "team", categories: ["Sales"], at }, { value: "team/2", title: "Old one", calendar: "team", categories: [], at: "2020-01-01T09:00:00Z" }]
+  await mount()
+  await click(button("Other"))
+  await addNode("time", "Event")
+  assert.deepEqual(all(".react-flow__handle.source").map(h => h.dataset.handleid), ["start", "end"])
+  assert.deepEqual(all("[role=option] > :first-child").map(o => o.textContent), ["Report", "Old one", "All: Sales", "All: Our team"])
+  await click(all("[role=option]")[0])
+  assert.deepEqual(titles(), ["Report"])
+  assert.match(document.querySelector("[data-node]").textContent, /Next: /)
+  await choose(document.querySelector("[aria-label=When]"), "60")
+  await addNode("transform", "Filter")
+  assert.ok(all("[aria-label=Field] option").some(o => o.value === "category"))
+  await click(button("Run"))
+  const [node] = saves()[0].graph.nodes
+  assert.deepEqual([node.type, node.value, node.params], ["event", "team/u/1", { before: "60" }])
+  assert.equal(calls.findLast(([method]) => method === "POST")[2].output, "start")
+})
+
+test("a node is turned off by its button, or with M", async () => {
+  await mount()
+  await click(button("News"))
+  await click(document.querySelector("[data-node=a] [aria-label='Turn off']"))
+  assert.ok(document.querySelector("[data-node=a]").classList.contains("is-off"))
+  await click(document.querySelector("[data-node=c] [aria-label='Turn off']"))
+  assert.ok(!button("Run"), "nothing to run from a start that is off")
+  await click(button("Save"))
+  assert.deepEqual(saves()[0].graph.nodes.map(n => n.off), [true, false, true])
+  await click(document.querySelector("[data-node=a] .node-header"))
+  await press("m")
+  await click(button("Save"))
+  assert.deepEqual(saves()[1].graph.nodes.map(n => n.off), [true, false, false])
 })
 
 test("logs: a source, a text, a period", async () => {

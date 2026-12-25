@@ -1,9 +1,9 @@
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react"
 import { createContext, useContext, useEffect } from "react"
 import { CronField, DateField, LongText, TextInput } from "./fields.jsx"
-import { ActionSettings, fieldName, FilterField, GroupField } from "./gates.jsx"
+import { ActionSettings, fieldName, FilterField, GroupField, LeadField } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
-import { appName, choicesFor, FAMILIES, familyOf, isData, outputsOf, TYPES } from "./graph.js"
+import { appName, choicesFor, FAMILIES, familyOf, firstOutput, isData, outputsOf, TYPES } from "./graph.js"
 import { Picker } from "./pick.jsx"
 import { parseCron } from "./schedule.js"
 import { t } from "./settings.js"
@@ -12,6 +12,7 @@ import { Sheet, useTouch } from "./touch.jsx"
 export const Editor = createContext(null)
 
 const PLAY = "▶\uFE0E" // as text, not as an emoji
+const Power = () => <svg className="size-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M8 1.5v6M4.2 4a5.5 5.5 0 1 0 7.6 0" /></svg>
 export const STEPS = {
   waiting: [t("Waiting"), "badge-ghost"], queued: [t("Queued"), "badge-ghost"], sent: [t("Running"), "badge-info"],
   done: [t("Done"), "badge-success"], failed: [t("Failed"), "badge-error"], skipped: [t("Stopped"), "badge-ghost"] }
@@ -44,6 +45,7 @@ function Field({ id, type, data }) {
       <input type="checkbox" className="checkbox checkbox-xs" checked={data.wait} onChange={event => setData(id, { wait: event.target.checked })} />
       {t("Wait")}
     </label>
+    case "event": return <><Picker id={id} type={type} value={value} />{value && <LeadField id={id} params={data.params} />}</>
     case "action": return <><Picker id={id} type={type} value={value} /><ActionSettings id={id} name={value} params={data.params} /></>
     default: return <Picker id={id} type={type} value={value} />
   }
@@ -61,12 +63,13 @@ function nameOf(type, value, editor) {
 
 const two = number => String(number).padStart(2, "0")
 /** The setting of a node in a line, when its fields are in the sheet. */
-function summary(type, { value, params }) {
+function summary(type, { value, params }, editor) {
   if (type === "cron") {
     const { mode, step, hour, minute } = parseCron(value)
     return mode === "custom" ? value : mode === "minutes" ? `${step} min` : mode === "hours" ? `${step} h`
       : `${{ days: step === 1 ? t("Every day") : t("{n} d", { n: step }), week: t("Week"), month: t("Month") }[mode]}, ${two(hour)}:${two(minute)}`
   }
+  if (type === "event") return choicesFor(type, value, editor).find(c => c.value === value)?.note ?? ""
   if (type === "date") return value.replace("T", " ")
   if (type === "group") return `${value} min`
   if (type === "filter") return params.field ? `${fieldName(params.field)}: ${value}` : ""
@@ -74,9 +77,10 @@ function summary(type, { value, params }) {
   return ["prompt", "json", "http"].includes(type) ? value : ""
 }
 
-function launchable(id, type, value, editor) {
-  return familyOf(type, value) === "time" || isData(type) && !editor.inputs.has(id)
-    || ["signal", "alert"].includes(type) && choicesFor(type, value, editor).some(c => c.value === value)
+function launchable(id, type, { value, off }, editor) {
+  if (off) return false
+  return ["cron", "date"].includes(type) || isData(type) && !editor.inputs.has(id)
+    || ["signal", "alert", "event"].includes(type) && choicesFor(type, value, editor).some(c => c.value === value)
 }
 
 /** With a finger: all that can be done with the selected node. */
@@ -88,8 +92,9 @@ export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
       <Field key={id} id={id} type={type} data={data} />
       {editor.errors.filter(e => e.node === id).map(e => <p key={e.text} className="text-error">{e.text}</p>)}
       <div className="flex flex-wrap gap-2 pt-2">
-        {launchable(id, type, data.value, editor) && <button className="btn flex-1" disabled={editor.busy} onClick={() => editor.launch(id, type === "alert" ? "firing" : "")}>{t("Run")}</button>}
+        {launchable(id, type, data, editor) && <button className="btn flex-1" disabled={editor.busy} onClick={() => editor.launch(id, firstOutput(type))}>{t("Run")}</button>}
         {step?.url && <a className="btn flex-1" href={step.url} target="_blank" rel="noreferrer">{t("Open")}</a>}
+        <button className="btn flex-1" onClick={() => editor.setData(id, { off: !data.off })}>{data.off ? t("Turn on") : t("Turn off")}</button>
         <button className="btn flex-1" onClick={duplicate}>{t("Duplicate")}</button>
         <button className="btn btn-error btn-outline flex-1" onClick={() => editor.remove(id)}>{t("Delete")}</button>
       </div>
@@ -105,12 +110,12 @@ function Card({ id, type, data, selected }) {
   const step = steps[id]
   const hasInput = inputs.has(id)
   const { inputs: entries } = TYPES[type]
-  const { collapsed, value } = data
+  const { collapsed, value, off } = data
   const family = familyOf(type, value)
   const isStatic = isData(type) && !hasInput
   const outputs = Object.keys(outputsOf(type))
   const isSignal = type === "signal" || type === "alert"
-  const canLaunch = launchable(id, type, value, editor)
+  const canLaunch = launchable(id, type, data, editor)
   const sent = isStatic ? "data" : "data-trigger"
   const updateInternals = useUpdateNodeInternals()
   const shape = `${collapsed} ${outputs.join()}`
@@ -120,15 +125,16 @@ function Card({ id, type, data, selected }) {
   const place = (index, count) => ({ position: "absolute", insetInline: 0, top: `${(index + 1) * 100 / (count + 1)}%`, height: 0, padding: 0, minHeight: 0 })
   return (
     <div data-node={id} style={{ "--family": FAMILIES[family].color }}
-      className={`planner-node ${["prompt", "json"].includes(type) ? "is-wide" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""}`}>
+      className={`planner-node ${["prompt", "json"].includes(type) ? "is-wide" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
       <div className={`node-header ${collapsed ? "rounded-b-md" : ""}`} onDoubleClick={() => touch || setData(id, { collapsed: !collapsed })}>
         {!touch && <button className="node-button nodrag" aria-label={collapsed ? t("Expand this node") : t("Collapse this node")} aria-expanded={!collapsed}
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}
         <span className="truncate flex-1" title={name}>{name}</span>
-        {step && <a className={`badge badge-xs ${STEPS[step.status][1]}`} title={step.error || t("Last run")}
+        {step && !off && !step.off && <a className={`badge badge-xs ${STEPS[step.status][1]}`} title={step.error || t("Last run")}
           href={step.url || undefined} target="_blank" rel="noreferrer">{STEPS[step.status][0]}</a>}
-        {canLaunch && !touch && <button className="node-button nodrag" disabled={busy} onClick={() => launch(id, type === "alert" ? "firing" : "")} aria-label={t("Run")}
+        {canLaunch && !touch && <button className="node-button nodrag" disabled={busy} onClick={() => launch(id, firstOutput(type))} aria-label={t("Run")}
           title={isSignal ? t("Replay the last one") : t("Run")}>{PLAY}</button>}
+        {!touch && <button className="node-button nodrag" aria-label={off ? t("Turn on") : t("Turn off")} title={off ? t("Turn on") : t("Turn off")} onClick={() => setData(id, { off: !off })}><Power /></button>}
         {!touch && <button className="node-button nodrag" aria-label={t("Delete this node")} onClick={() => remove(id)}>✕</button>}
         {collapsed && <>
           {outputs.map((output, i) => <Socket key={output} type="source" name={output} kind={sent} style={place(i, outputs.length)} />)}
@@ -139,7 +145,7 @@ function Card({ id, type, data, selected }) {
       {!collapsed && <div className="py-1.5 space-y-1">
         {outputs.map(output => <Socket key={output} type="source" name={output} kind={sent}
           label={outputsOf(type)[output] ?? { agent: t("Answer"), action: t("Result"), cron: t("Time"), date: t("Time"), logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
-        {touch ? <p className="px-3.5 truncate opacity-70">{summary(type, data)}</p>
+        {touch ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
           : <div className="px-3 space-y-1"><Field id={id} type={type} data={data} /></div>}
         {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={title} />)}
       </div>}

@@ -11,6 +11,7 @@ os.environ.update({
     "TISSERIN_SIGNAL_GITHUB_ISSUE": "number=issue.number, title=issue.title, author=issue.user.login, labels_list=issue.labels.name, text=issue.body",
     "TISSERIN_SIGNAL_SHOP_ORDER": "",
     "TISSERIN_WEBHOOK_TOKEN": "hook",
+    "TISSERIN_NAMES": "team=Our team",
     "GRAFANA_URL": "http://127.0.0.1:1/grafana",
     "LOKI_URL": "http://127.0.0.1:1",
     "PROMETHEUS_URL": "http://127.0.0.1:1",

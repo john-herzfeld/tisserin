@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-from tisserin import app as web, config, db, engine, monitoring, sso
+from tisserin import app as web, calendars, config, db, engine, monitoring, sso
 from tisserin.__main__ import main
 from tisserin.config import ZONE, Target
 from tisserin.graph import Graph, Node, activation_errors, next_time, structure_errors, value_error
@@ -31,7 +31,7 @@ def serve(handle):
             self.send_response(status)
             self.end_headers()
             self.wfile.write(text.encode())
-        do_POST = do_GET
+        do_POST = do_REPORT = do_GET
 
         def log_message(self, *_):
             pass
@@ -705,6 +705,164 @@ def test_cron_uses_the_time_zone(client):
     assert datetime.fromisoformat(client.get("/api/cron", params={"expression": "*/5 * * * *"}).json())
     for bad in ("", "hello", "* * * * * *", "0 0 31 2 *"):
         assert client.get("/api/cron", params={"expression": bad}).status_code == 400, bad
+
+
+def vevent(uid, start, *lines, length=1800):
+    end = start + timedelta(seconds=length)
+    return "\r\n".join(["BEGIN:VEVENT", f"UID:{uid}", "DTSTAMP:20260101T000000Z", f"DTSTART:{start:%Y%m%dT%H%M%SZ}", f"DTEND:{end:%Y%m%dT%H%M%SZ}", *lines, "END:VEVENT"])
+
+
+@pytest.fixture
+def team(monkeypatch):
+    """A CalDAV calendar: its events, to change at will. down: it does not answer."""
+    held = type("Team", (), {"events": [], "down": False, "asked": []})()
+
+    def handle(handler, body):
+        held.asked.append((handler.command, handler.headers.get("authorization"), body.decode()))
+        if held.down:
+            return 503, ""
+        whole = [f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n{e}\r\nEND:VCALENDAR\r\n" for e in held.events]
+        if handler.path.endswith(".ics"):
+            return 200, "".join(whole)
+        return 207, '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">' + "".join(
+            f"<d:response><d:propstat><d:prop><c:calendar-data>{e.replace('&', '&amp;').replace('<', '&lt;')}</c:calendar-data></d:prop></d:propstat></d:response>" for e in whole) + "</d:multistatus>"
+    server, held.address = serve(handle)
+    monkeypatch.setattr(config, "CALENDARS", {"team": Target("http", url=f"{held.address}/team/", headers={"Authorization": "Basic x"})})
+    calendars.seen.clear(), calendars.problems.clear()
+    db.query("DELETE FROM occurrences"), db.query("DELETE FROM calendars")
+    yield held
+    server.shutdown()
+
+
+def waiting(client, value, *links, name="W", **params):
+    """A workflow with an event and an agent."""
+    found = agent()
+    w = save(client, with_params(graph({"e": ("event", value), "a": ("agent", found)}, *links or ["e:start>a"]), "e", **params), name=name)
+    assert w.status_code == 200, w.text
+    return found, w.json()
+
+
+def test_an_event_starts_a_workflow(client, team):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    team.events = [vevent("talk/1", now + timedelta(seconds=2), "SUMMARY:Talk with Ana", "DESCRIPTION:Bring the numbers\\, all of them", "LOCATION:Lyon",
+                          "CATEGORIES:Sales,Visit", "ATTENDEE;CN=Ana:mailto:ana@x.test", length=2)]
+    calendars.refresh()
+    assert team.asked[0][:2] == ("REPORT", "Basic x") and "time-range" in team.asked[0][2]
+    [event] = client.get("/api/events").json()["events"]
+    assert (event["value"], event["title"], event["categories"]) == ("team/talk/1", "Talk with Ana", ["Sales", "Visit"])
+    one, w = waiting(client, "team/talk/1", "e:start>a", "e:end>a")
+    category, _ = waiting(client, "team/category:Sales")
+    whole, _ = waiting(client, "team")
+    other, _ = waiting(client, "team/category:Holidays")
+    assert datetime.fromisoformat(min(x["next_at"] for x in w["triggers"])) == now + timedelta(seconds=2)
+    texts = [text for text, _ in received(one, 2)]
+    start = (now + timedelta(seconds=2)).astimezone(ZONE)
+    assert texts[0].startswith(f"Talk with Ana\n{start:%Y-%m-%d %H:%M}") and texts[0].endswith("Lyon\nAna\n\nBring the numbers, all of them")
+    assert received(category) and received(whole) and other not in REQUESTS
+    assert {r["output"] for r in db.query("SELECT output FROM runs WHERE workflow_id = %s", w["id"])} == {"start", "end"}
+    known = db.one("SELECT context FROM runs WHERE workflow_id = %s LIMIT 1", w["id"])["context"]
+    assert (known["title"], known["category"], known["place"], known["guests"], known["calendar"]) == ("Talk with Ana", "Sales, Visit", "Lyon", "Ana", "team")
+    calendars.seen.clear()
+    calendars.refresh()  # read again just after: nothing starts twice
+    time.sleep(1)
+    engine.fire_due()
+    assert len(REQUESTS[one]) == 2 and len(REQUESTS[whole]) == 1
+
+
+def test_a_run_follows_its_event(client, team):
+    day = (datetime.now(ZONE) + timedelta(days=3)).replace(hour=9, minute=0, second=0, microsecond=0)
+    utc = day.astimezone(timezone.utc)
+    team.events = [vevent("daily", utc, "SUMMARY:Report", "RRULE:FREQ=DAILY;COUNT=3")]
+    calendars.refresh()
+    _, w = waiting(client, "team/daily", before="30")
+    at = lambda: (found := client.get(f"/api/workflows/{w['id']}").json()["triggers"][0]["next_at"]) and datetime.fromisoformat(found)  # noqa: E731
+    assert at() == day - timedelta(minutes=30)
+    team.events = [vevent("daily", utc, "SUMMARY:Report", "RRULE:FREQ=DAILY;COUNT=3", f"EXDATE:{utc:%Y%m%dT%H%M%SZ}")]
+    calendars.refresh()
+    assert at() == day + timedelta(days=1, minutes=-30)
+    team.down = True
+    calendars.refresh()
+    assert at() and "503" in client.get("/api/events").json()["problems"]["team"]
+    team.down, team.events = False, []
+    calendars.refresh()
+    assert at() is None and client.get("/api/events").json() == {"problems": {}, "events": []}
+    # As a file, with a whole day and a time without a zone.
+    config.CALENDARS["team"] = Target("http", url=f"{team.address}/team.ics")
+    team.events = ["BEGIN:VEVENT\r\nUID:daily\r\nDTSTAMP:20260101T000000Z\r\n" + f"DTSTART;VALUE=DATE:{day:%Y%m%d}\r\nEND:VEVENT", "BEGIN:VEVENT\r\nUID:broken\r\nEND:VEVENT"]
+    calendars.refresh()
+    assert team.asked[-1][0] == "GET" and at() == day.replace(hour=0) - timedelta(minutes=30)
+    content = db.one("SELECT content FROM occurrences WHERE uid = 'daily'")["content"]
+    assert content["start"] == content["end"] == f"{day:%Y-%m-%d}" and content["title"] == "Untitled"
+
+
+def test_events_missed_during_an_outage(client, team):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    team.events = [vevent("hourly", now - timedelta(hours=5, minutes=30), "SUMMARY:Often", "RRULE:FREQ=HOURLY;COUNT=20"), vevent("once", now - timedelta(hours=2), "SUMMARY:Once")]
+    calendars.refresh()
+    found, w = waiting(client, "team")
+    db.query("UPDATE triggers SET next_at = %s WHERE workflow_id = %s", now - timedelta(hours=4, minutes=30), w["id"])
+    received(found, 2)
+    time.sleep(0.3)
+    assert sorted(text.split("\n")[0] for text in (r["text"] for r in REQUESTS[found])) == ["Often", "Once"]  # the series: once
+    [trigger] = client.get(f"/api/workflows/{w['id']}").json()["triggers"]
+    assert datetime.fromisoformat(trigger["next_at"]) == now + timedelta(minutes=30)
+    # An event added just after its time still starts; one from long ago does not.
+    late, _ = waiting(client, "team/category:Late")
+    team.events += [vevent("late", now - timedelta(seconds=1), "SUMMARY:Late", "CATEGORIES:Late"), vevent("old", now - timedelta(hours=1), "SUMMARY:Old", "CATEGORIES:Late")]
+    db.query("UPDATE calendars SET read_at = %s", now - timedelta(seconds=30))
+    calendars.refresh()
+    assert received(late)[0][0].startswith("Late")
+    time.sleep(0.3)
+    assert len(REQUESTS[late]) == 1
+
+
+def test_run_an_event_by_hand(client, team):
+    now = datetime.now(timezone.utc)
+    found, w = waiting(client, "team/x")
+    run = lambda output="start": client.post(f"/api/workflows/{w['id']}/runs", json={"node": "e", "output": output})  # noqa: E731
+    assert "calendar" in run().text and run().status_code == 422 and run("").status_code == 400
+    team.events = [vevent("x", now + timedelta(days=9), "SUMMARY:Coming"), vevent("y", now + timedelta(days=1), "SUMMARY:Other")]
+    calendars.refresh()
+    assert run().status_code == 201 and received(found)[0][0].startswith("Coming")
+    assert [(e["text"]) for e in activation_errors(Graph.model_validate(graph({"e": ("event", "gone/x"), "a": ("agent", found)}, "e:start>a")))] == ["Choose an event."]
+
+
+def off(g, *nodes):
+    for node in g["nodes"]:
+        node["off"] = node["id"] in nodes
+    return g
+
+
+def test_a_node_that_is_off_lets_everything_through(client):
+    first, last = agent(), agent()
+    g = graph({"c": ("cron", "0 9 * * *"), "p": ("prompt", "Hello"), "a": ("agent", first), "k": ("filter", "never"), "g": ("group", "60"), "b": ("agent", last)},
+              "c>p", "p>a", "a>k", "k>g", "g>b")
+    with_params(g, "k", field="text")
+    w = save(client, off(g, "a", "k", "g")).json()
+    start(client, w, "c")
+    assert received(last)[0][0] == "Hello" and first not in REQUESTS
+    [run] = runs(client, w)
+    assert [(s["value"], s["off"]) for s in run["steps"]][:1] == [(first, True)] and not run["steps"][-1]["off"]
+    # A start that is off starts nothing, and its settings do not matter; back on, it waits for its next time.
+    w = client.put(f"/api/workflows/{w['id']}", json={"name": "W", "version": w["version"], "enabled": True, "graph": off(g, "c")}).json()
+    assert w["enabled"] and w["triggers"] == []
+    assert "off" in client.post(f"/api/workflows/{w['id']}/runs", json={"node": "c"}).text
+    w = client.put(f"/api/workflows/{w['id']}", json={"name": "W", "version": w["version"], "enabled": True, "graph": off(g)}).json()
+    assert w["triggers"][0]["next_at"]
+    assert activation_errors(Graph.model_validate(off(graph({"c": ("cron", "0 9 * * *"), "a": ("agent", "gone"), "b": ("agent", last)}, "c>a", "a>b"), "a"))) == []
+
+
+def test_off_around_a_union(client):
+    first, last = agent(), agent()
+    g = graph({"c": ("cron", "0 9 * * *"), "q": ("prompt", "Read"), "a": ("agent", first), "p": ("prompt", "Sum up"), "h": ("http", "http://127.0.0.1:1/"), "u": ("union", ""), "b": ("agent", last)},
+              "c>q", "q>a", "a>u@trigger", "p>u@aggregate", "h>u@aggregate", "u>b")
+    w = save(client, off(g, "a", "h")).json()
+    start(client, w, "c")
+    assert received(last)[0][0] == "Read\n\nSum up"  # what the agent would have received, without the address
+    w = save(client, off(graph({"c": ("cron", "0 9 * * *"), "q": ("prompt", "Read"), "p": ("prompt", "Sum up"), "u": ("union", ""), "b": ("agent", last)},
+                               "c>q", "q>u@trigger", "p>u@aggregate", "u>b"), "p")).json()
+    start(client, w, "c")
+    assert received(last, 2)[1][0] == "Read"
 
 
 def test_layout_stays_out_of_the_definition(client):

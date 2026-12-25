@@ -18,9 +18,9 @@ from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import __version__, config, db, engine, kafka, monitoring, sso, tools
+from . import __version__, calendars, config, db, engine, kafka, monitoring, sso, tools
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
-from .graph import MAX_STEPS, TIMES, Graph, activation_errors, next_time, structure_errors, value_error, variables
+from .graph import MAX_STEPS, OUTPUTS, TIMES, Graph, activation_errors, next_time, structure_errors, value_error, variables
 from .i18n import LANG, MESSAGES, t
 from .web import MAX_BYTES
 
@@ -38,6 +38,9 @@ async def lifespan(_: FastAPI):
     engine.runner, engine.clock = tools.Runner(engine.on_answer), engine.Clock()
     engine.fail_interrupted()
     engine.clock.start()
+    reader = engine.Clock("calendars", config.CALENDAR_SECONDS, (calendars.refresh,)) if config.CALENDARS else None
+    if reader:
+        reader.start()
     listener = kafka.Listener(engine.on_message, engine.on_finished) if config.KAFKA else None
     if listener:
         listener.start()
@@ -45,9 +48,10 @@ async def lifespan(_: FastAPI):
     if listener:
         listener.stopping.set()
         listener.join(10)
-    engine.clock.stopping = True
-    engine.clock.wake.set()
-    engine.clock.join(25)
+    for clock in filter(None, (engine.clock, reader)):
+        clock.stopping = True
+        clock.wake.set()
+        clock.join(25)
     engine.runner.close()
     db.pool.close()
 
@@ -279,7 +283,7 @@ def read_config():
     return {"timezone": config.ZONE.key, "address": config.PUBLIC_URL, "agents": [{"slug": slug, "name": config.title(slug)} for slug in config.AGENTS],
             "signals": [described(name, [f for f in signal.fields if f not in ("id", "text")]) for name, signal in config.SIGNALS.items()],
             "actions": [described(name, list(config.settings(name))) | {"defaults": config.settings(name)} for name in sorted(config.ACTIONS)],
-            "alerts": bool(config.GRAFANA), "logs": bool(config.LOKI), "metrics": bool(config.PROMETHEUS), "logLabel": config.LOKI_LABEL}
+            "calendars": [{"slug": slug, "name": config.title(slug)} for slug in config.CALENDARS], "alerts": bool(config.GRAFANA), "logs": bool(config.LOKI), "metrics": bool(config.PROMETHEUS), "logLabel": config.LOKI_LABEL}
 
 
 @private.get("/workflows")
@@ -355,20 +359,22 @@ def start(workflow_id: int, body: Start):
         workflow = find(conn, workflow_id)
         graph = Graph.model_validate(workflow["graph"])
         node = next((n for n in graph.nodes if n.id == body.node), None)
-        if not node or (node.type == "alert") != bool(body.output) or not (
-                node.type in ("signal", "alert", *TIMES) or graph.static(node)):
+        if not node or body.output not in OUTPUTS.get(node.type, ("",)) or not (
+                node.type in ("signal", *OUTPUTS, *TIMES) or graph.static(node)):
             raise refuse(400, t("Only a signal, a time, or data nothing starts can be run."))
         path = graph.reachable(node.id, body.output)
         needed = path | {e.source for e in graph.edges if e.target in path and graph.static(graph.node(e.source))}
-        errors = [{"node": n.id, "text": text} for n in graph.nodes if n.id in needed and (text := value_error(n))]
+        errors = [{"node": n.id, "text": text} for n in graph.nodes if n.id in needed and not n.off and (text := value_error(n))]
         if not any(graph.node(i).type in ("agent", "action") for i in path):
             errors.append({"node": node.id, "text": t("Leads to no agent and no action.")})
         if graph.activations(node.id, body.output) > MAX_STEPS:
             errors.append({"node": node.id, "text": t("Over {count} steps.", count=MAX_STEPS)})
-        replayed = node.type in ("signal", "alert")
-        signal = engine.last_signal(node, body.output) if replayed else None
+        if node.off:
+            errors.append({"node": node.id, "text": t("This node is off.")})
+        replayed = node.type in ("signal", *OUTPUTS)
+        signal = None if not replayed or errors else calendars.sample(conn, node) if node.type == "event" else engine.last_signal(node, body.output)
         if replayed and not signal and not errors:
-            errors.append({"node": node.id, "text": t("Nothing received in 30 days: nothing to replay.")})
+            errors.append({"node": node.id, "text": t("No such event in the calendar.") if node.type == "event" else t("Nothing received in 30 days: nothing to replay.")})
         if errors:
             raise refuse(422, t("Cannot run from this node."), errors)
         run_id = engine.start_run(conn, workflow_id, workflow["graph"], node.id, signal=body.output,
@@ -384,7 +390,7 @@ def list_runs(workflow_id: int):
     runs = db.query("""SELECT id::text, source, status, created_at, finished_at FROM runs
                        WHERE workflow_id = %s ORDER BY created_at DESC LIMIT 20""", workflow_id)
     steps = db.query("""SELECT s.run_id::text, s.key, s.node_id, s.status, s.error, s.url, n.node->>'type' AS type,
-                               coalesce(n.node->>'value', '') AS value
+                               coalesce(n.node->>'value', '') AS value, coalesce((n.node->>'off')::boolean, false) AS off
                         FROM steps s JOIN runs r ON r.id = s.run_id
                         JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id
                         WHERE s.run_id = ANY(%s::uuid[]) AND n.node->>'type' IN ('agent', 'action', 'http', 'logs', 'metric', 'union', 'filter', 'group')
@@ -420,6 +426,11 @@ def ask(service: str, call, *args):
 @private.get("/grafana")
 def browse_alerts():
     return ask("Grafana", monitoring.rules)
+
+
+@private.get("/events")
+def browse_events():
+    return calendars.browse()
 
 
 @private.get("/logs")

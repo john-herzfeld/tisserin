@@ -18,8 +18,10 @@ READ = ("http", "logs", "metric")  # read elsewhere, when the run needs it
 DATA = ("prompt", "json", *READ)
 GATES = ("filter", "group")  # let the data through, or hold it, without changing it
 FIRING, RESOLVED, FOLDER = "firing", "resolved", "folder:"
+START, END, CATEGORY = "start", "end", "category:"
+OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END)}  # the others have a single one, without a name
 # A cable starts the node it reaches, except on "aggregate", which only brings data.
-INPUTS = {**{kind: () for kind in (*TIMES, "signal", "alert")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, *GATES)}, "union": ("trigger", "aggregate")}
+INPUTS = {**{kind: () for kind in (*TIMES, "event", "signal", "alert")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, *GATES)}, "union": ("trigger", "aggregate")}
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
 MAX_STEPS = 200
 
@@ -27,14 +29,28 @@ MAX_STEPS = 200
 class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
-    type: Literal["signal", "alert", "cron", "date", "agent", "action", "prompt", "json", "http", "logs", "metric", "union", "filter", "group"]
+    type: Literal["signal", "alert", "cron", "date", "event", "agent", "action", "prompt", "json", "http", "logs", "metric", "union", "filter", "group"]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; cron: the expression; date: YYYY-MM-DDTHH:MM;
+    # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
     # prompt, json: the text; http: the address; logs: LogQL; metric: PromQL; filter: the expected value; group: minutes.
     value: str = Field("", max_length=100_000)
-    # filter: "field"; logs: "minutes"; action: its settings. {{name}} is a field of what started the run.
+    # filter: "field"; logs: "minutes"; event: "before", in minutes; action: its settings. {{name}} is a field of what started the run.
     params: dict[str, str] = Field(default_factory=dict, max_length=20)
     # union only: wait for the aggregates still running in the same run.
     wait: bool = True
+    # Any node: it does nothing and lets through what it gets. A start gets nothing, so it starts nothing.
+    off: bool = False
+
+    @property
+    def calendar(self) -> str:
+        return self.value.partition("/")[0]
+
+    def before(self) -> int:
+        """How long before an event it starts."""
+        value = int(self.params.get("before", "").strip() or 0)
+        if not 0 <= value <= 43_200:
+            raise ValueError("30 days at most")
+        return value
 
     def minutes(self) -> int:
         """The delay of a group, or the period of logs. ValueError when it does not fit."""
@@ -83,7 +99,7 @@ def fill(text: str, known: dict[str, str], quoted: bool = False) -> str:
 class Edge(BaseModel):
     source: str
     target: str
-    output: str = ""  # "firing" or "resolved", for an alert
+    output: str = ""  # "firing" or "resolved", for an alert; "start" or "end", for an event
     input: str = ""  # "trigger" or "aggregate", for a union
 
     @property
@@ -113,6 +129,11 @@ class Graph(BaseModel):
     def fired(self, node_id: str, output: str = "") -> list[str]:
         return [e.target for e in self.edges if e.source == node_id and e.output == output and e.fires]
 
+    def holds(self, node_id: str) -> bool:
+        """A group that is on ends a run, and starts another."""
+        node = self.node(node_id)
+        return node.type == "group" and not node.off
+
     def reachable(self, start: str, output: str = "") -> set[str]:
         """The start and everything it leads to. A group ends a run, and starts another."""
         seen, todo = {start}, self.fired(start, output)
@@ -120,7 +141,7 @@ class Graph(BaseModel):
             current = todo.pop()
             if current not in seen:
                 seen.add(current)
-                todo += [] if self.node(current).type == "group" else self.fired(current)
+                todo += [] if self.holds(current) else self.fired(current)
         return seen
 
     def activations(self, start: str, output: str = "") -> int:
@@ -129,23 +150,23 @@ class Graph(BaseModel):
 
         def count(node_id: str) -> int:
             if node_id not in known:
-                known[node_id] = 1 + (0 if self.node(node_id).type == "group" else sum(map(count, self.fired(node_id))))
+                known[node_id] = 1 + (0 if self.holds(node_id) else sum(map(count, self.fired(node_id))))
             return known[node_id]
         return 1 + sum(map(count, self.fired(start, output)))
 
     def sources(self) -> list[tuple[Node, str]]:
-        """What starts a run, with the output concerned: signals, times, groups, and agents nothing comes before."""
+        """What starts a run, with the output concerned: signals, times, groups, and agents nothing comes before. Off or not."""
         found = []
         for node in self.nodes:
-            if node.type == "alert":
+            if node.type in OUTPUTS:
                 found += [(node, name) for name in sorted({e.output for e in self.edges if e.source == node.id})]
             elif node.type in ("signal", "group", *TIMES) or node.type == "agent" and not self.inputs(node.id):
                 found.append((node, ""))
         return found
 
 
-ORDER = {"prompt": 0, "union": 1, "json": 2, "http": 2, "signal": 3, "alert": 3, "group": 3, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5}
-TITLES = {"json": "JSON", "http": "Answer of {name}", "signal": "Signal {name}", "alert": "Grafana alert", "logs": "Logs {name}",
+ORDER = {"prompt": 0, "union": 1, "json": 2, "http": 2, "signal": 3, "alert": 3, "event": 3, "group": 3, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5}
+TITLES = {"json": "JSON", "http": "Answer of {name}", "signal": "Signal {name}", "alert": "Grafana alert", "event": "Event", "logs": "Logs {name}",
           "metric": "Metric {name}", "action": "Result of {name}", "agent": "Output of {name}", "cron": "Date and time", "date": "Date and time"}
 
 
@@ -187,7 +208,7 @@ def structure_errors(graph: Graph) -> list[str]:
         if edge.source not in nodes or edge.target not in nodes:
             return [t("A cable leads to a missing node.")]
         source, target = nodes[edge.source], nodes[edge.target]
-        if edge.input not in INPUTS[target.type] or edge.output not in ((FIRING, RESOLVED) if source.type == "alert" else ("",)):
+        if edge.input not in INPUTS[target.type] or edge.output not in OUTPUTS.get(source.type, ("",)):
             return [t("A cable cannot go from {source} to {target}.", source=source.type, target=target.type)]
     # Aggregates count too: a union cannot wait for what it starts.
     left = set(nodes)
@@ -203,11 +224,18 @@ def value_error(node: Node) -> str | None:
         return t("Choose a signal.")
     if node.type == "alert" and not value.removeprefix(FOLDER):
         return t("Choose an alert.")
+    if node.type == "event":
+        if node.calendar not in config.CALENDARS:
+            return t("Choose an event.")
+        try:
+            node.before()
+        except ValueError:
+            return t("Invalid duration.")
     if node.type == "agent" and not (SLUG.fullmatch(node.value) and node.value in config.AGENTS):
         return t("Choose an agent.")
     if node.type == "action" and node.value not in config.ACTIONS:
         return t("Choose an action.")
-    allowed = config.settings(node.value) if node.type == "action" else {"filter": ["field"], "logs": ["minutes"]}.get(node.type, [])
+    allowed = config.settings(node.value) if node.type == "action" else {"filter": ["field"], "logs": ["minutes"], "event": ["before"]}.get(node.type, [])
     if unknown := set(node.params) - set(allowed):
         return t("Unknown setting: {names}", names=", ".join(sorted(unknown)))
     if node.type == "filter" and not (node.params.get("field") and value):
@@ -238,7 +266,7 @@ def value_error(node: Node) -> str | None:
 
 
 def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -> list[dict]:
-    """What keeps a workflow from running, node by node. known: dates (node, value) accepted earlier, which may be past now."""
+    """What keeps a workflow from running, node by node. A node that is off is checked as if it were on, its settings aside. known: dates (node, value) accepted earlier, which may be past now."""
     errors = []
 
     def add(node: Node | None, text: str) -> None:
@@ -251,7 +279,9 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
         reached = reached.union(*(path for (node, _), path in zip(sources, paths) if node.type == "group" and node.id in reached))
     for node in graph.nodes:
         inputs, outgoing = graph.inputs(node.id), [e for e in graph.edges if e.source == node.id]
-        if error := value_error(node):
+        if node.off:
+            pass
+        elif error := value_error(node):
             add(node, error)
         elif node.type in TIMES:
             try:
