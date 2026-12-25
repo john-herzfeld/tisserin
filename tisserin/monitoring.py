@@ -9,7 +9,7 @@ import httpx
 
 from . import config
 from .config import ALERT, GRAFANA, LOKI, PROMETHEUS, ZONE
-from .i18n import t
+from .i18n import said, t
 from .web import fetch
 
 FIRING, RESOLVED, FOLDER = "firing", "resolved", "folder:"
@@ -51,7 +51,7 @@ def logs(query: str, minutes: int, lines: int = 200) -> str:
     # The same line can come back in several streams when the query extracts labels.
     found = sorted((int(ns), s["stream"].get(config.LOKI_LABEL, ""), line) for s in data["result"] for ns, line in s["values"])
     if not found:
-        return t("No line in {minutes} min for {query}", minutes=minutes, query=query)
+        return said("No line in {minutes} min for {query}", minutes=minutes, query=query)
     return "\n".join(f"{datetime.fromtimestamp(ns / 1e9, ZONE):%Y-%m-%d %H:%M:%S} {source} | {line}" for ns, source, line in found)
 
 
@@ -64,8 +64,8 @@ def metric(query: str) -> str:
         raise ValueError("this query returns a range; wrap it in a function such as avg_over_time")
     rows = [f"{shown(s['metric'])}: {s['value'][1]}" for s in data["result"][:MAX_SERIES]]
     if (more := len(data["result"]) - MAX_SERIES) > 0:
-        rows.append(t("… and {count} more series", count=more))
-    return "\n".join(rows) or t("No data for {query}", query=query)
+        rows.append(said("… and {count} more series", count=more))
+    return "\n".join(rows) or said("No data for {query}", query=query)
 
 
 def metrics() -> list[dict]:
@@ -125,8 +125,8 @@ def received(payload: dict) -> list[dict]:
         uid = re.search(r"/alerting/grafana/([^/?]+)/", alert.get("generatorURL") or "")
         key = alert.get("fingerprint") or hashlib.sha256(json.dumps(labels, sort_keys=True).encode()).hexdigest()[:16]
         kept = {k: v for k, v in labels.items() if k not in HIDDEN and not k.startswith("__")}
-        lines = [f"{t('Alert resolved') if status == RESOLVED else t('Alert')}: {name}", notes.get("summary", ""), notes.get("description", ""),
-                 f"{t('Since')}: {alert.get('startsAt', '')}", f"{t('Labels')}: {shown(kept)}" if kept else ""]
+        lines = [f"{said('Alert resolved') if status == RESOLVED else said('Alert')}: {name}", notes.get("summary", ""), notes.get("description", ""),
+                 f"{said('Since')}: {alert.get('startsAt', '')}", f"{said('Labels')}: {shown(kept)}" if kept else ""]
         signals.append({"id": f"{key}:{status}:{alert.get('startsAt', '')}", "at": datetime.now(timezone.utc).isoformat(),
                         "text": "\n".join(filter(None, lines)), "status": status, "rule": uid[1] if uid else name, "title": name,
                         "folder": labels.get(config.GRAFANA_GROUP_BY) or labels.get("grafana_folder", ""), "severity": labels.get("severity", ""), "labels": kept})
@@ -156,14 +156,14 @@ def silence(context: dict[str, str], params: dict[str, str], text: str) -> str:
     post("/api/alertmanager/grafana/api/v2/silences", {
         "matchers": [{"name": k, "value": v, "isRegex": False, "isEqual": True} for k, v in {"__alert_rule_uid__": rule, **wanted}.items()],
         "startsAt": now.isoformat(), "endsAt": (now + timedelta(hours=hours)).isoformat(), "createdBy": "Tisserin", "comment": text.strip()[:500] or "Tisserin"})
-    return t("{alert} silenced for {hours} h", alert=context.get("title", rule), hours=f"{hours:g}")
+    return said("{alert} silenced for {hours} h", alert=context.get("title", rule), hours=f"{hours:g}")
 
 
 def annotate(context: dict[str, str], params: dict[str, str], text: str) -> str:
     if not text.strip():
         raise ValueError(t("Nothing to write: connect some data."))
     post("/api/annotations", {"time": int(time.time() * 1000), "text": text[:2000], "tags": ["tisserin"]})
-    return t("Annotation added")
+    return said("Annotation added")
 
 
 BUILT_IN = {"grafana.silence": silence, "grafana.annotate": annotate}

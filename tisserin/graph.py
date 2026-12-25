@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from . import config
 from .config import SLUG, VARIABLE, ZONE
-from .i18n import t
+from .i18n import said, t
 
 TIMES, ACTIONABLE = ("cron", "date"), ("agent", "action")
 READ = ("http", "logs", "metric")  # read elsewhere, when the run needs it
@@ -176,7 +176,7 @@ def merge(parts: list[tuple[Node, str]]) -> str:
     parts = sorted((p for p in parts if p[1].strip()), key=lambda p: ORDER[p[0].type])
     if len(parts) == 1:
         return parts[0][1]
-    return "\n\n".join(f"{t(TITLES[n.type], name=n.value)}:\n\n{text}" if n.type in TITLES else text for n, text in parts)
+    return "\n\n".join(f"{said(TITLES[n.type], name=n.value)}:\n\n{text}" if n.type in TITLES else text for n, text in parts)
 
 
 def timestamp() -> str:

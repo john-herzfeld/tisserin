@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 
 from . import calendars, config, db, kafka, monitoring, tools
 from .graph import FIRING, READ, RESOLVED, TIMES, Graph, Node, fill, merge, next_time, timestamp, variables
-from .i18n import t
+from .i18n import said, t
 from .monitoring import ALERT, ERRORS
 from .tools import Answer, Job
 from .web import MAX_BYTES, fetch
@@ -357,13 +357,13 @@ def fire_held() -> None:
             found = [r["content"] for r in sorted(rows, key=lambda r: r["id"])]
             if not found or not any(n["id"] == due["node_id"] for n in due["graph"]["nodes"]):
                 continue
-            texts = [c["text"] + (f"\n{t('Resolved since {at}', at=c['ended'])}" if c.get("ended") else "") for c in found]
+            texts = [c["text"] + (f"\n{said('Resolved since {at}', at=c['ended'])}" if c.get("ended") else "") for c in found]
             known: dict[str, dict[str, None]] = {}
             for content in found:
                 for name, value in content["context"].items():
                     known.setdefault(name, {})[value] = None
             start_run(conn, due["workflow_id"], due["graph"], due["node_id"],
-                      output=texts[0] if len(texts) == 1 else f"{t('{count} grouped', count=len(texts))}:\n\n" + "\n\n".join(texts),
+                      output=texts[0] if len(texts) == 1 else f"{said('{count} grouped', count=len(texts))}:\n\n" + "\n\n".join(texts),
                       context={name: "|".join(v) for name, v in known.items()},
                       ancestors=sorted({a for c in found for a in c["ancestors"]}))
 

@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 from . import config, db
 from .config import ZONE, Target
 from .graph import CATEGORY, END, START, Node
-from .i18n import t
+from .i18n import said
 from .web import MAX_BYTES, SECONDS
 
 log = logging.getLogger("tisserin.calendars")
@@ -65,7 +65,7 @@ def described(name: str, event) -> dict:
     guests = event.get("ATTENDEE", [])
     guests = [str(g.params.get("CN") or re.sub("^mailto:", "", str(g), flags=re.I)) for g in (guests if isinstance(guests, list) else [guests])]
     text = {key: str(event.get(key.upper(), "")).strip() for key in ("summary", "location", "description", "url")}
-    title = text["summary"] or t("Untitled")
+    title = text["summary"] or said("Untitled")
     clock = [s.replace("T", " ")[:16] for s in shown]
     lines = [title, clock[0] if clock[0] == clock[1] else f"{clock[0]} → {clock[1]}", text["location"], ", ".join(guests)]
     return {"text": "\n".join(filter(None, lines)) + (f"\n\n{text['description']}" if text["description"] else ""),

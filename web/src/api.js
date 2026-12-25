@@ -22,6 +22,6 @@ export async function api(path, method = "GET", body) {
   return data
 }
 
-const format = new Intl.DateTimeFormat(settings.lang, {
+const format = new Intl.DateTimeFormat(settings.lang === "en" ? "en-GB" : settings.lang, { // day first, 24 h
   timeZone: settings.timezone, weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
 export const when = date => date ? format.format(new Date(date)) : "—"

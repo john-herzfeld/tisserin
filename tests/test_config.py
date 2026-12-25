@@ -33,9 +33,10 @@ def test_a_wrong_value_names_its_variable(name, value, said):
 
 def test_languages():
     assert t("Over {count} steps.", count=3) == "Over 3 steps."
-    said = subprocess.run([sys.executable, "-c", "from tisserin.i18n import t; print(t('Empty prompt.'))"],
-                          env={"PATH": os.environ["PATH"], "TISSERIN_LANG": "fr", "PYTHONIOENCODING": "utf-8"}, capture_output=True, text=True)
-    assert said.stdout.strip() == "Prompt vide."
+    code = "from tisserin.i18n import said, t; print(t('Alert'), said('Alert'), said('Unknown'))"
+    found = subprocess.run([sys.executable, "-c", code], env={"PATH": os.environ["PATH"], "TISSERIN_DATA_LANG": "fr", "PYTHONIOENCODING": "utf-8"},
+                           capture_output=True, text=True)
+    assert found.stdout.split() == ["Alert", "Alerte", "Unknown"]
 
 
 def test_a_command_is_not_a_shell():
