@@ -1,7 +1,7 @@
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react"
 import { createContext, useContext, useEffect } from "react"
 import { CronField, DateField, LongText, TextInput } from "./fields.jsx"
-import { ActionSettings, AddPair, CollectField, CONDITIONS, DELAYS, EachField, fieldName, formatOf, IfField, LeadField, OperationField, OPERATIONS, RemovePair, shownIn, SocketField, SocketFields, TextField } from "./gates.jsx"
+import { ActionSettings, AddPair, CollectField, CONDITIONS, DELAYS, EachField, fieldName, formatOf, IfField, LeadField, limitOf, OperationField, OPERATIONS, RemovePair, shownIn, SocketField, SocketFields, TextField } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
 import { actionOf, appName, appOf, choicesFor, FAMILIES, familyOf, firstOutput, GRAFANA, inputsOf, isData, isRole, pairsOf, outputsOf, TYPES } from "./graph.js"
 import { Icon } from "./icons.jsx"
@@ -100,7 +100,7 @@ function summary(type, { value, params }, editor) {
   if (type === "action") return (actionOf(value)?.form ?? []).map(f => shownIn(f, params[f.name])).filter(Boolean).join(" · ")
   if (type === "event") return choicesFor(type, editor.monitoring).find(c => c.value === value)?.note ?? ""
   if (type === "date") return value.replace("T", " ")
-  if (type === "foreach") return t("{n} items at most", { n: value })
+  if (type === "foreach") return limitOf(value)
   if (type === "collect") return DELAYS.find(([key]) => key === value)?.[1] ?? `${value} min`
   if (type === "if") return [params.field && fieldName(params.field), CONDITIONS.find(([key]) => key === value)?.[1], params.value].filter(Boolean).join(" ")
   if (type === "math") return params.value ?? ""

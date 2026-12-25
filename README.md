@@ -172,7 +172,7 @@ A node does one thing. Richer behaviour comes from connecting several.
 
 Three kinds of cable: *data trigger* starts a node and brings it data, *trigger* only starts it, *data* only brings data. A node starts once for each cable that reaches it; use a **Union** to wait for several. A cable used several times in the last run says so: ×15.
 
-`Split → For Each → If → Collect` keeps the items of a list that meet a condition: those the If stops are left out. When no item is left, nothing after the Collect starts. An agent after a For Each runs once per item: the node sets how many items it accepts, 20 at first, and fails beyond.
+`Split → For Each → If → Collect` keeps the items of a list that meet a condition: those the If stops are left out. When no item is left, nothing after the Collect starts. An agent after a For Each runs once per item: there is no limit unless you choose one on the node, which then fails beyond.
 
 A **Collect** that waits for a trigger has a second input, *Collect now*: alerts on one side, a schedule at 18:00 on the other, and the agent gets the alerts of the day in one text. When nothing has arrived, nothing starts.
 

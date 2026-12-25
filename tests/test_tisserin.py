@@ -466,13 +466,15 @@ def test_a_slow_reading_delays_nothing(client, monkeypatch):
 def test_a_long_loop_is_quick(client):
     chain = {f"m{i}": ("math", "add") for i in range(8)}
     ids = ["p", "e", *chain, "k", "z"]
-    g = graph({"p": ("prompt", json.dumps(list(range(100)))), "e": ("foreach", "100"), **chain, "k": ("collect", "items"), "z": ("preview", "")}, *map(">".join, zip(ids, ids[1:])))
+    g = graph({"p": ("prompt", json.dumps(list(range(1000)))), "e": ("foreach", ""), **chain, "k": ("collect", "items"), "z": ("preview", "")}, *map(">".join, zip(ids, ids[1:])))
     for name in chain:
         with_params(g, name, value="1")
     w, began = save(client, g, False).json(), time.monotonic()
     start(client, w, "p")
-    assert time.monotonic() - began < 5
-    assert outputs(client, runs(client, w, 1, "done")[0])[-1] == json.dumps([n + 8 for n in range(100)])
+    assert time.monotonic() - began < 15
+    assert outputs(client, runs(client, w, 1, "done")[0])[-1] == json.dumps([n + 8 for n in range(1000)])
+    shown = [s for s in runs(client, w)[0]["steps"] if s["node_id"] == "m7"]
+    assert len(shown) == 20 and shown[0]["count"] == 1000 and shown[-1]["key"] == "m7~1000"
 
 
 def test_old_runs_are_forgotten(client):
@@ -875,21 +877,13 @@ def test_activation_errors(client):
     assert refused.status_code == 422 and refused.json()["detail"]["errors"][0]["node"] == "p"
 
 
-def test_too_many_steps():
-    nodes, links = {"c": ("cron", "0 9 * * *"), "p0": ("prompt", "x")}, ["c>p0"]
-    for i in range(9):
-        nodes |= {f"l{i}": ("prompt", "x"), f"r{i}": ("prompt", "x"), f"p{i + 1}": ("prompt", "x")}
-        links += [f"p{i}>l{i}", f"p{i}>r{i}", f"l{i}>p{i + 1}", f"r{i}>p{i + 1}"]
-    assert errors({**nodes, "a": ("agent", "echo")}, *links, "p9>a") == {"Over 1000 steps."}
-
-
 def test_values():
     def check(kind, chosen="", **params):
         return value_error(Node(id="x", type=kind, value=chosen, params=params))
     assert check("alert", "memory") is None and check("alert") == check("alert", "folder:") == "Choose an alert."
     assert check("if", "is", field="host", value="mars") is None and check("if", "like") == "Choose a condition." and "number" in check("if", "less", value="x")
     assert check("math", "add", value="{{n}}") is None and "number" in check("math", "add", value="x") and check("math", "power") == "Choose an operation."
-    assert check("foreach", "20") is None and "from 1 to 100" in check("foreach", "101") and check("collect", "items", format="xml") == "Choose a format."
+    assert check("foreach", "20") is check("foreach") is None and check("foreach", "0") == check("foreach", "many") == "Invalid limit." and check("collect", "items", format="xml") == "Choose a format."
     assert check("collect", "60") is None and check("collect", "soon") == check("collect", "0") == check("logs", "{}", minutes="99999") == "Invalid duration."
     assert check("logs") == "Empty query." and check("signal", "github") == "Choose a signal."
     assert check("action", "tickets.create", project="x") is None and "nope" in check("action", "tickets.create", nope="x")

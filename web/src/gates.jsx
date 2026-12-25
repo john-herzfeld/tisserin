@@ -42,11 +42,12 @@ export function LeadField({ id, params }) {
   )
 }
 
-const LIMITS = ["10", "20", "50", "100"]
-/** An agent runs once per item: beyond the limit, nothing starts. */
+const LIMITS = ["", "10", "20", "50", "100", "500", "1000"]
+export const limitOf = n => n ? t("{n} items at most", { n }) : t("No limit")
+/** An agent runs once per item: beyond the limit, if there is one, nothing starts. */
 export function EachField({ id, value }) {
   const { setValue } = useContext(Editor)
-  return <Choice label={t("Limit")} options={[...new Set([value, ...LIMITS])].sort((a, b) => a - b).map(n => [n, t("{n} items at most", { n })])} value={value} onChange={next => setValue(id, next)} />
+  return <Choice label={t("Limit")} options={[...new Set([value, ...LIMITS])].sort((a, b) => a - b).map(n => [n, limitOf(n)])} value={value} onChange={next => setValue(id, next)} />
 }
 
 export const DELAYS = [["items", t("Wait for every item")], ["trigger", t("Wait for a trigger")], ...[["15", "15 min"], ["60", "1 h"], ["360", "6 h"], ["1440", "24 h"]].map(([key, time]) => [key, t("Wait {time}", { time })])]

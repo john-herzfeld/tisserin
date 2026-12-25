@@ -22,7 +22,7 @@ DATA = ("prompt", "json", *READ)
 DRAFTS = ("trigger", "source", "actionable")  # just added in the editor: become another type once chosen
 CONDITIONS = ("is", "is-not", "contains", "contains-not", "greater", "less", "empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")
 ALONE = ("empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")  # these compare with nothing
-ITEMS, MAX_ITEMS = "items", 100
+ITEMS = "items"
 ON_TRIGGER, NOW, MAX_HELD = "trigger", "now", 1000  # a "collect" that waits for a cable on its input "now"
 MATH = {"add": operator.add, "subtract": operator.sub, "multiply": operator.mul, "divide": operator.truediv, "min": min, "max": max, "round": None}
 FIRING, RESOLVED, FOLDER = "firing", "resolved", "folder:"
@@ -39,7 +39,6 @@ INPUTS = {**{kind: () for kind in (*TIMES, "event", "signal", "alert", "kafka")}
 ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with|set\..+")
 SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\..+")  # sockets that take one cable
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
-MAX_STEPS = 1000
 
 
 class Node(BaseModel):
@@ -49,7 +48,7 @@ class Node(BaseModel):
                   "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable"]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
-    # prompt, json: the text; logs: LogQL; metric: PromQL; foreach: how many items at most; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
+    # prompt, json: the text; logs: LogQL; metric: PromQL; foreach: how many items at most, empty for no limit; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
     # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2"; split, strip…: see TEXT, "case" being case sensitive.
     value: str = Field("", max_length=100_000)
     # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes"; event: "before", in minutes; kafka: {field: path in the message};
@@ -221,26 +220,6 @@ class Graph(BaseModel):
                 todo += [] if self.holds(current) else self.fired(current)
         return seen
 
-    def activations(self, start: str, output: str | None = None) -> int:
-        """How many steps a start can produce. The graph must not loop."""
-        known: dict[str, int] = {}
-        collects: list[str] = []
-
-        def count(node_id: str) -> int:
-            node = self.node(node_id)
-            if node.collects_items:  # once, whatever reaches it
-                if node_id not in collects:
-                    collects.append(node_id)
-                return 0
-            if node_id not in known:
-                after = 0 if self.holds(node_id) else sum(map(count, self.fired(node_id)))
-                known[node_id] = int(node.value) * (1 + after) if node.type == "foreach" and not node.off and node.value.isdigit() else 1 + after
-            return known[node_id]
-        total = 1 + sum(map(count, self.fired(start, output)))
-        for node_id in collects:  # grows on the way
-            total += 1 + sum(map(count, self.fired(node_id)))
-        return total
-
     def sources(self) -> list[tuple[Node, str]]:
         """What starts a run, with the output concerned: signals, times, delays, and agents nothing comes before. Off or not."""
         found = []
@@ -267,7 +246,7 @@ def merge(parts: list[tuple[Node, str]]) -> str:
     return "\n\n".join(f"{said(TITLES[n.type], name=n.value)}:\n\n{text}" if n.type in TITLES else text for n, text in parts)
 
 
-def items(text: str, limit: int) -> list[str]:
+def items(text: str, limit: int | None = None) -> list[str]:
     """The items of a JSON list, as texts. ValueError when it is not one, or is too long."""
     try:
         found = parsed(text)
@@ -275,7 +254,7 @@ def items(text: str, limit: int) -> list[str]:
         found = None
     if not isinstance(found, list):
         raise ValueError(t("This data is not a JSON list."))
-    if len(found) > limit:
+    if limit and len(found) > limit:
         raise ValueError(t("{count} items: {limit} at most.", count=len(found), limit=limit))
     return [item if isinstance(item, str) else json.dumps(item, ensure_ascii=False) for item in found]
 
@@ -540,8 +519,8 @@ def value_error(node: Node) -> str | None:
             position(typed)
         except ValueError as error:
             return str(error)
-    if node.type == "foreach" and not (re.fullmatch(r"\d{1,3}", node.value) and 1 <= int(node.value) <= MAX_ITEMS):
-        return t("Items: from 1 to {limit}.", limit=MAX_ITEMS)
+    if node.type == "foreach" and node.value and not re.fullmatch(r"[1-9]\d{0,8}", node.value):
+        return t("Invalid limit.")
     if node.type == "collect" and node.params.get("format", "json") not in ("json", "text"):
         return t("Choose a format.")
     if node.type == "logs" or node.type == "collect" and node.value not in (ITEMS, ON_TRIGGER):
@@ -626,9 +605,6 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
                         for (start, output), path in zip(sources, paths)):
                     add(node, t("Trigger and data never come from the same start."))
                     break
-    for source, output in sources:
-        if graph.activations(source.id, output) > MAX_STEPS:
-            add(source, t("Over {count} steps.", count=MAX_STEPS))
     if not any(n.type in ENDS and graph.inputs(n.id) for n in graph.nodes):
         add(None, t("This workflow leads to no agent, action or preview."))
     return errors

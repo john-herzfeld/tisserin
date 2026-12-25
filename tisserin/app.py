@@ -20,12 +20,13 @@ from pydantic import BaseModel, Field
 
 from . import __version__, calendars, config, db, engine, kafka, monitoring, sso, tools
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
-from .graph import ENDS, MAX_STEPS, NOW, OUTPUTS, TIMES, Graph, activation_errors, next_time, structure_errors, value_error, variables
+from .graph import ENDS, NOW, OUTPUTS, TIMES, Graph, activation_errors, next_time, structure_errors, value_error, variables
 from .i18n import LANG, MESSAGES, t
 from .web import MAX_BYTES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per address, with its parameters: they may be secret
+STEPS_SHOWN = 20
 COOKIE, SIGNING_IN = "tisserin", "tisserin-login"
 log = logging.getLogger("tisserin")
 SESSION = hmac.new(TOKEN.encode(), b"session", hashlib.sha256).hexdigest() if TOKEN else ""
@@ -384,8 +385,6 @@ def start(workflow_id: int, body: Start):
         errors = [{"node": n.id, "text": text} for n in graph.nodes if n.id in needed and not n.off and (text := value_error(n))]
         if not any(graph.node(i).type in ENDS or graph.holds(i) for i in path):
             errors.append({"node": node.id, "text": t("Leads to no agent, action or preview.")})
-        if graph.activations(node.id, body.output) > MAX_STEPS:
-            errors.append({"node": node.id, "text": t("Over {count} steps.", count=MAX_STEPS)})
         if node.off:
             errors.append({"node": node.id, "text": t("This node is off.")})
         replayed = node.type in ("signal", "kafka", *OUTPUTS)
@@ -406,12 +405,15 @@ def start(workflow_id: int, body: Start):
 def list_runs(workflow_id: int):
     runs = db.query("""SELECT id::text, source, status, created_at, finished_at FROM runs
                        WHERE workflow_id = %s ORDER BY created_at DESC LIMIT %s""", workflow_id, engine.SHOWN)
-    steps = db.query("""SELECT s.run_id::text, s.key, s.node_id, s.status, s.error, s.url, n.node->>'type' AS type,
+    # A long loop has thousands of steps: the last ones of each node, by status, and how many there are.
+    steps = db.query("""SELECT s.run_id::text, s.key, s.node_id, s.status, s.error, s.url, s.count, n.node->>'type' AS type,
                                coalesce(n.node->>'value', '') AS value, coalesce((n.node->>'off')::boolean, false) AS off
-                        FROM steps s JOIN runs r ON r.id = s.run_id
+                        FROM (SELECT *, count(*) OVER same AS count, row_number() OVER (same ORDER BY created_at DESC, key DESC) AS place
+                              FROM steps WHERE run_id = ANY(%s::uuid[]) WINDOW same AS (PARTITION BY run_id, node_id, status)) s
+                        JOIN runs r ON r.id = s.run_id
                         JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id
-                        WHERE s.run_id = ANY(%s::uuid[]) AND n.node->>'type' IN ('agent', 'action', 'logs', 'metric', 'union', 'group', 'foreach', 'collect', 'if', 'math', 'keyvalue', 'tojson', 'preview', 'split', 'strip', 'replace', 'contains', 'length', 'count')
-                        ORDER BY s.created_at, s.key""", [r["id"] for r in runs])
+                        WHERE s.place <= %s AND n.node->>'type' IN ('agent', 'action', 'logs', 'metric', 'union', 'group', 'foreach', 'collect', 'if', 'math', 'keyvalue', 'tojson', 'preview', 'split', 'strip', 'replace', 'contains', 'length', 'count')
+                        ORDER BY s.created_at, s.key""", [r["id"] for r in runs], STEPS_SHOWN)
     # How many times each output was taken, for the counts on the cables.
     passed = db.query("""SELECT s.run_id::text, s.node_id, CASE WHEN s.node_id = r.source THEN r.output ELSE s.branch END AS output, count(*) AS n
                          FROM steps s JOIN runs r ON r.id = s.run_id

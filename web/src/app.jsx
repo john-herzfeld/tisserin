@@ -121,7 +121,7 @@ function Runs({ runs, cancel }) {
             <td><Badge of={RUNS[run.status]} /></td>
             <td><div className="flex flex-wrap gap-x-4 gap-y-1">{run.steps.filter(s => !["union", "filter", "group", "foreach", "collect", "if", "math", "keyvalue", "tojson", "preview", "split", "strip", "replace", "contains", "length", "count"].includes(s.type) || s.status === "failed").map(s => <span key={s.key} title={s.error}>
               <button className="link" onClick={() => setShown({ run: run.id, key: s.key })}>{name(s)}</button>
-              {" "}<Badge of={s.off ? [t("Off"), "badge-ghost"] : STEPS[s.status]} /></span>)}</div></td>
+              {" "}<Badge of={s.off ? [t("Off"), "badge-ghost"] : STEPS[s.status]} />{s.count > 20 && s === run.steps.findLast(o => o.node_id === s.node_id && o.status === s.status) && ` ${t("{n} in all", { n: s.count })}`}</span>)}</div></td>
             <td>{run.status === "running" && <button className="btn btn-xs" onClick={() => cancel(run.id)}>{t("Cancel")}</button>}</td>
           </tr>)}</tbody>
         </table></div>}

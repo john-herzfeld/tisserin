@@ -155,7 +155,7 @@ export function catalog(tools) {
   return [
     [t("Connect"), [...role("trigger", t("when…")), ...role("source", t("read…")), ...role("actionable", t("do…"))]],
     [t("Write"), simple("prompt", "json")],
-    [t("Flow"), [set("if", "is"), set("foreach", "20"), set("collect", "items"), ...simple("union", "preview")]],
+    [t("Flow"), [set("if", "is"), set("foreach", ""), set("collect", "items"), ...simple("union", "preview")]],
     [t("Values"), [set("math", "add"), set("keyvalue", "get"), set("tojson", "1")]],
     [t("Text"), [set("split", "first"), set("strip", "both"), set("replace", ""), set("contains", ""), set("length", "characters"), set("count", "")]],
   ]

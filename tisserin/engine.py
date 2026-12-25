@@ -7,11 +7,12 @@ import uuid
 from collections import deque
 from datetime import datetime, timezone
 from functools import cache
+from itertools import chain
 
 from psycopg.types.json import Jsonb
 
 from . import calendars, config, db, kafka, tools
-from .graph import FIRING, ITEMS, MAX_HELD, MAX_STEPS, NOW, ON_TRIGGER, READ, RESOLVED, SET, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, fill, items, key_value, meets, merge, next_time, pick, rework, timestamp, together, variables
+from .graph import FIRING, ITEMS, MAX_HELD, NOW, ON_TRIGGER, READ, RESOLVED, SET, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, fill, items, key_value, meets, merge, next_time, pick, rework, timestamp, together, variables
 from .i18n import said, t
 from .monitoring import ALERT, ERRORS
 from .tools import Answer, Job
@@ -98,19 +99,40 @@ class Progress:
         self.of: dict[str, list[dict]] = {}  # the steps of each node
         self.after: dict[str, set[tuple[str, bool]]] = {}  # what each step started: a node, and whether by its input "now"
         self.arrived: deque[dict] = deque()  # done, and their cables are still to follow
-        for step in conn.execute(
-            """SELECT key, node_id, parent, status, input, output, branch FROM steps WHERE run_id = %s
-               ORDER BY finished_at NULLS LAST, created_at, key""", (run["id"],)).fetchall():
-            self.keep(step)
-        self.path = self.reach(run["source"], run["output"])
+        self.waiting: dict[str, dict] = {}  # for their cables, without the unions
+        self.unions: dict[str, dict] = {}
+        self.sent: dict[str, dict] = {}  # queued or sent: an answer will come
         self.trails: dict[str, tuple[str, ...]] = {}
+        self.at: dict[tuple[str, ...], list[dict]] = {}  # the steps of an item, by trail
+        self.under: dict[tuple[str, ...], list[dict]] = {}  # the same, with those of the items inside it
+        self.path = self.reach(run["source"], run["output"])
+        found = conn.execute(
+            """SELECT key, node_id, parent, status, input, output, branch FROM steps WHERE run_id = %s
+               ORDER BY finished_at NULLS LAST, created_at, key""", (run["id"],)).fetchall()
+        self.steps = {s["key"]: s for s in found}
+        for step in found:
+            self.keep(step)
 
     def keep(self, step: dict) -> None:
         self.steps[step["key"]] = step
         self.of.setdefault(step["node_id"], []).append(step)
         self.after.setdefault(step["parent"], set()).add((step["node_id"], step["branch"] == NOW))
-        if step["status"] == "done":
+        trail, step["place"] = self.trail(step), len(self.under.get((), ()))
+        self.at.setdefault(trail, []).append(step)
+        for depth in range(len(trail) + 1):
+            self.under.setdefault(trail[:depth], []).append(step)
+        self.sort(step)
+
+    def sort(self, step: dict) -> None:
+        """By what is left to do with it."""
+        key, status = step["key"], step["status"]
+        self.waiting.pop(key, None), self.unions.pop(key, None)
+        if status == "done":
             self.arrived.append(step)
+        elif status == "waiting":
+            (self.unions if self.node(step["node_id"]).type == "union" else self.waiting)[key] = step
+        elif status in ("queued", "sent"):
+            self.sent[key] = step
 
     def add(self, node: Node, parent: str, status: str, *, input: str = "", output: str = "", error: str = "",
             url: str = "", branch: str = "") -> None:
@@ -134,9 +156,7 @@ class Progress:
             self.add(node, parent, "queued")
         elif node.type == "foreach":  # a step for each item
             try:
-                found = items(data, int(node.value))
-                if len(self.steps) + len(found) > MAX_STEPS:
-                    raise ValueError(t("Over {count} steps.", count=MAX_STEPS))
+                found = items(data, int(node.value) if node.value else None)
             except ValueError as error:
                 return self.add(node, parent, "failed", input=data[:MAX_BYTES], error=str(error))
             for item in found:
@@ -183,8 +203,7 @@ class Progress:
                 while self.arrived:
                     self.follow(self.arrived.popleft())
                 # Everything that can arrive now has. One at a time, a union last: what it starts comes before the others.
-                waiting = [s for s in self.steps.values() if s["status"] == "waiting"]
-                moved = any(self.complete(s) for s in sorted(waiting, key=lambda s: self.node(s["node_id"]).type == "union"))
+                moved = any(self.complete(s) for s in chain(self.waiting.values(), self.unions.values()))
             self.close()
 
     def follow(self, step: dict) -> None:
@@ -223,12 +242,12 @@ class Progress:
         if node.type == "action" and answer.status == "done":
             self.conn.execute("UPDATE steps SET status = 'queued', output = %s WHERE run_id = %s AND key = %s", (answer.result, self.run["id"], step["key"]))
             step |= {"status": "queued", "output": answer.result}
+            self.sort(step)
             return True
         self.conn.execute("""UPDATE steps SET status = %s, output = %s, error = %s, branch = %s, finished_at = clock_timestamp()
                              WHERE run_id = %s AND key = %s""", (answer.status, answer.result, answer.error, branch, self.run["id"], step["key"]))
         step |= {"status": answer.status, "output": answer.result, "branch": branch}
-        if answer.status == "done":
-            self.arrived.append(step)
+        self.sort(step)
         return True
 
     def joined(self, node_id: str, by: dict) -> bool:
@@ -238,7 +257,7 @@ class Progress:
             trail = trail[:-1]
         elif node.type != "tojson" or node.off:
             return False
-        return any(self.trail(s) == trail for s in self.of.get(node_id, ()))
+        return any(s["node_id"] == node_id for s in self.at.get(trail, ()))
 
     def trail(self, step: dict) -> tuple[str, ...]:
         """The items a step works on: one for each "for each" it is in. A "collect" comes out of the last."""
@@ -256,8 +275,10 @@ class Progress:
 
     def around(self, step: dict, node_id: str | None = None) -> list[dict]:
         """The steps it can depend on, of one node or of all: not those of the other items."""
-        mine = self.trail(step)
-        return [s for s in (self.steps.values() if node_id is None else self.of.get(node_id, ())) if all(a == b for a, b in zip(self.trail(s), mine))]
+        if not (mine := self.trail(step)):
+            return self.under[()] if node_id is None else self.of.get(node_id, [])
+        found = [*chain.from_iterable(self.at.get(mine[:depth], ()) for depth in range(len(mine))), *self.under[mine]]
+        return sorted((s for s in found if node_id in (None, s["node_id"])), key=lambda s: s["place"])
 
     def output_of(self, step: dict) -> str:
         """The output by which it leaves."""
@@ -286,9 +307,12 @@ class Progress:
 
     def collect(self, step: dict, node: Node) -> Answer:
         """What reached it, in the order of the items. What was stopped on the way is left out; what failed is waited for."""
+        inputs = self.graph.inputs(node.id)
+        if any(self.expected(e.source, step) for e in inputs):  # first: it is asked again after each item
+            raise Later
         around, trail, found = self.around(step), self.trail(step), []
-        for index, edge in enumerate(self.graph.inputs(node.id)):
-            if self.expected(edge.source, step) or any(s["status"] == "failed" and edge.source in self.reach(s["node_id"]) for s in around):
+        for index, edge in enumerate(inputs):
+            if any(s["status"] == "failed" and edge.source in self.reach(s["node_id"]) for s in around):
                 raise Later
             found += [([int(key.partition("~")[2] or 1) for key in self.trail(s)], index, s["output"]) for s in around
                       if s["node_id"] == edge.source and s["status"] == "done" and self.output_of(s) == edge.output and self.trail(s)[:-1] == trail]
@@ -381,8 +405,9 @@ class Progress:
 
     def expected(self, node_id: str, waiting: dict) -> bool:
         """Does a step in progress still lead to this node?"""
-        return any(s["status"] in ("waiting", "queued", "sent") and s["key"] != waiting["key"]
-                   and node_id in self.reach(s["node_id"], self.run["output"] if s["node_id"] == self.run["source"] else None) for s in self.around(waiting))
+        around = self.around(waiting) if self.trail(waiting) else chain(self.sent.values(), self.waiting.values(), self.unions.values())
+        return any(s["status"] in ("waiting", "queued", "sent") and s is not waiting
+                   and node_id in self.reach(s["node_id"], self.run["output"] if s["node_id"] == self.run["source"] else None) for s in around)
 
 
 def fire_due() -> None:
