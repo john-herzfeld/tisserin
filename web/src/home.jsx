@@ -1,0 +1,104 @@
+import { when } from "./api.js"
+import { weekday } from "./fields.jsx"
+import { FOLDER } from "./graph.js"
+import { Icon } from "./icons.jsx"
+import { local, parseCron } from "./schedule.js"
+import { settings, t } from "./settings.js"
+
+const STATUS = { running: t("Running"), done: t("Done"), failed: t("Failed"), cancelled: t("Cancelled") }
+const BARS = 14, STARTS = 2 // shown for each workflow
+
+const two = number => String(number).padStart(2, "0")
+const capital = text => text.charAt(0).toUpperCase() + text.slice(1)
+/** 0 9 * * 1 -> Monday at 09:00 */
+function rhythm(value) {
+  const { mode, step, minute, hour, days, day } = parseCron(value), time = `${two(hour)}:${two(minute)}`
+  if (mode === "custom") return `Cron ${value}`
+  if (mode === "minutes") return t("Every {time}", { time: `${step} min` })
+  if (mode === "hours") return step === 1 ? t("Every hour") : t("Every {time}", { time: `${step} h` })
+  if (mode === "month") return t("Day {day} of the month at {time}", { day, time })
+  if (mode === "days") return t("{days} at {time}", { days: step === 1 ? t("Every day") : t("Every {time}", { time: t("{n} d", { n: step }) }), time })
+  const names = days.join() === "1,2,3,4,5" ? t("Monday to Friday") : days.length === 1 ? weekday(days[0], "long") : [...days].sort((a, b) => (a || 7) - (b || 7)).map(d => weekday(d, "short")).join(", ")
+  return t("{days} at {time}", { days: capital(names), time })
+}
+/** What starts a workflow, in a few words. */
+function startOf({ type, value }) {
+  if (type === "cron") return rhythm(value)
+  if (type === "date") return value.replace("T", " ")
+  if (type === "signal") return `${t("Signal")} · ${value}`
+  if (type === "kafka") return `${t("Topic")} · ${value}`
+  if (type === "alert") return `${t("Grafana alert")} · ${value.startsWith(FOLDER) ? value.slice(FOLDER.length) : value}`
+  if (type === "event") return `${t("Calendar")} · ${settings.calendars.find(c => c.slug === value.split("/")[0])?.name ?? value.split("/")[0]}`
+  return t("By hand")
+}
+function startsOf(starts) {
+  const byItself = starts.filter(s => s.type !== "button"), found = [...new Set((byItself.length ? byItself : [{ type: "button" }]).map(startOf))]
+  return [found.slice(0, STARTS).join(", "), found.length > STARTS && `+${found.length - STARTS}`].filter(Boolean).join(" ")
+}
+
+/** The moment in the configured time zone: { day: "2026-12-26", time: "09:00", ahead: days from today }. */
+function moment(date) {
+  const [day, time] = local(new Date(date) - Date.now()).split("T")
+  return { day, time, ahead: Math.round((new Date(day) - new Date(local().slice(0, 10))) / 86_400_000) }
+}
+const dayOf = ({ day, ahead }, style) => ahead === 0 ? t("Today") : ahead === 1 ? t("Tomorrow") : ahead === -1 ? t("Yesterday")
+  : ahead > 1 && ahead < 7 ? capital(weekday(new Date(day).getUTCDay(), style)) : `${day.slice(8)}/${day.slice(5, 7)}`
+function soon(date) {
+  const minutes = Math.round((new Date(date) - Date.now()) / 60_000), at = moment(date)
+  return minutes < 1 ? t("Now") : minutes < 60 ? t("in {n} min", { n: minutes }) : at.ahead === 0 ? at.time : `${dayOf(at, "short")} ${at.time}`
+}
+const past = date => { const at = moment(date); return at.ahead === 0 ? at.time : `${dayOf(at)} ${at.time}` }
+
+function Health({ health: { database, engines, workers, places, busy, waiting, inbox } }) {
+  const known = database !== null, left = n => n > 0 && t("{n} waiting", { n })
+  const lines = [[t("Engine"), known && engines > 0, engines === 1 ? t("Running") : engines ? t("{n} running", { n: engines }) : t("Stopped"), !engines && left(inbox)],
+    [t("Workers"), known && workers > 0, workers || t("None"), workers ? t("{n} of {all} busy", { n: busy, all: places }) : null, left(waiting)],
+    [t("Database"), known, known ? `${database} ms` : t("Does not answer")]]
+  return <ul className="home-box home-health" aria-label={t("Health")}>{lines.map(([label, fine, ...notes], i) => <li key={label}>
+    <i className={`config-dot ${fine ? "is-fine" : known || i === 2 ? "is-wrong" : ""}`} /><span className="flex-1">{label}</span>
+    <span className="home-note">{known || i === 2 ? notes.filter(Boolean).join(" · ") : "?"}</span></li>)}</ul>
+}
+
+const Bars = ({ runs }) => <span className="home-bars" role="img" aria-label={`${t("Last runs")}: ${runs.map(s => STATUS[s]).join(", ") || t("None")}`}>
+  {[...Array(BARS - runs.length).fill("none"), ...runs].map((status, i) => <i key={i} className={`is-${status}`} title={STATUS[status]} />)}</span>
+
+/** The first page: what is wrong, the health, the workflows, what comes and what ran. */
+export function Home({ found, problem, busy, open, create, load, turn, retry }) {
+  const { health, workflows = [], failed = [], coming = [], last = [] } = found ?? {}
+  const days = Map.groupBy(coming.map(c => ({ ...c, at: moment(c.next_at) })), c => c.at.day)
+  const Name = ({ of, className = "" }) => <button className={`home-open truncate ${className}`} title={of.name} onClick={() => open(of.workflow_id ?? of.id)}>{of.name}</button>
+  return <div className="home">
+    <div className="flex items-center gap-2">
+      <h1 className="text-xl font-semibold flex-1">Workflows</h1>
+      <label className="btn btn-sm btn-ghost">{t("Import")}
+        <input type="file" accept=".json,application/json" className="sr-only" aria-label={t("Import")} onChange={event => {
+          const [file] = event.target.files
+          event.target.value = "" // the same file can be chosen again
+          if (file) load(file)
+        }} /></label>
+      <button className="btn btn-primary btn-sm" onClick={create}>{t("New workflow")}</button>
+    </div>
+    {problem && <div role="alert" className="alert alert-error">{problem}</div>}
+    {settings.pluginProblems.map(({ file, text }) => <div key={file} role="alert" className="alert alert-warning">{t("Plug-in {file}: {text}", { file, text })}</div>)}
+    {failed.map(run => <div key={run.id} role="alert" className="home-box home-failed"><Icon name="warning" className="size-4 shrink-0" />
+      <p title={run.error}><b>{run.name}</b> {t("failed")} <span className="home-note">· {past(run.created_at)}{run.error && ` · ${run.error}`}</span></p>
+      <button className="btn btn-sm" onClick={() => open(run.workflow_id)}>{t("Open")}</button>
+      {run.nodes.length > 0 && <button className="btn btn-sm" title={t("Only what failed, with the same input")} disabled={busy} onClick={() => retry(run)}>{t("Retry")}</button>}</div>)}
+    {health && <Health health={health} />}
+    {!found ? !problem && <p>{t("Loading…")}</p> : health.database !== null && <div className="home-parts">
+      <div className="home-box">{!workflows.length ? <p className="p-4">{t("No workflow")}</p> : workflows.map(w => <div key={w.id} className={`home-line ${w.enabled ? "" : "is-off"}`}>
+        <span className="home-icon"><Icon name="workflow" /></span>
+        <span className="home-name"><Name of={w} className="font-semibold" /><small className="truncate" title={startsOf(w.starts)}>{startsOf(w.starts)}</small></span>
+        <Bars runs={w.runs} />
+        <span className="home-next" title={w.next_at ? when(w.next_at) : undefined}>{w.next_at ? soon(w.next_at) : "—"}</span>
+        <input type="checkbox" className="toggle toggle-success toggle-sm" aria-label={t("{name}: on", { name: w.name })} checked={w.enabled} disabled={busy} onChange={() => turn(w)} />
+      </div>)}</div>
+      <div className="home-side">
+        <section className="home-box"><h2>{t("Coming up")}</h2>{!coming.length ? <p className="home-note">{t("Nothing planned")}</p>
+          : [...days].map(([day, items]) => <div key={day}><h3>{dayOf(items[0].at, "long")}</h3><ul>{items.map((c, i) => <li key={i}><time>{c.at.time}</time><Name of={c} /></li>)}</ul></div>)}</section>
+        <section className="home-box"><h2>{t("Last runs")}</h2>{!last.length ? <p className="home-note">{t("None")}</p>
+          : <ul>{last.map(run => <li key={run.id}><i className={`config-dot is-${run.status}`} title={STATUS[run.status]} /><time title={when(run.created_at)}>{moment(run.created_at).ahead ? dayOf(moment(run.created_at)) : moment(run.created_at).time}</time><Name of={run} /></li>)}</ul>}</section>
+      </div>
+    </div>}
+  </div>
+}

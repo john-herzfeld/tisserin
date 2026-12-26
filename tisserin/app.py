@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Query, Req
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
@@ -325,6 +326,42 @@ def list_workflows():
                (SELECT min(next_at) FROM triggers t WHERE t.workflow_id = w.id) AS next_at,
                (SELECT status FROM runs r WHERE r.workflow_id = w.id ORDER BY created_at DESC LIMIT 1) AS last_status
         FROM workflows w WHERE w.deleted_at IS NULL ORDER BY lower(w.name), w.id""")
+
+
+@private.get("/home")
+def read_home():
+    """The first page. Without a database, only that it does not answer."""
+    try:
+        with db.pool.connection(timeout=4) as conn:
+            began = time.monotonic()
+            conn.execute("SELECT 1")
+            spent = max(1, round((time.monotonic() - began) * 1000))
+            return {"health": {"database": spent, **queues.health(conn)}, **overview(conn)}
+    except OperationalError as error:
+        log.warning("database: %s", error)
+        return {"health": {"database": None, "engines": 0, "workers": 0, "places": 0, "busy": 0, "waiting": 0, "inbox": 0}}
+
+
+def overview(conn) -> dict:
+    kept = "JOIN workflows w ON w.id = r.workflow_id AND w.deleted_at IS NULL"
+    workflows = conn.execute("""
+        SELECT w.id, w.name, w.enabled, (SELECT min(next_at) FROM triggers t WHERE t.workflow_id = w.id AND next_at > now()) AS next_at,
+               (SELECT coalesce(jsonb_agg(jsonb_build_object('type', n->>'type', 'value', coalesce(n->>'value', ''))), '[]') FROM jsonb_array_elements(w.graph->'nodes') n
+                WHERE n->>'type' = ANY(%s) AND NOT coalesce((n->>'off')::boolean, false)) AS starts,
+               ARRAY(SELECT status FROM (SELECT status, created_at FROM runs r WHERE r.workflow_id = w.id ORDER BY created_at DESC LIMIT 14) x ORDER BY created_at) AS runs
+        FROM workflows w WHERE w.deleted_at IS NULL ORDER BY lower(w.name), w.id""", (["signal", "alert", "kafka", "event", "button", *TIMES],)).fetchall()
+    coming = conn.execute("""SELECT DISTINCT t.workflow_id, w.name, t.next_at FROM triggers t JOIN workflows w ON w.id = t.workflow_id
+                             WHERE w.deleted_at IS NULL AND w.enabled AND t.next_at > now() ORDER BY t.next_at, w.name LIMIT 5""").fetchall()
+    last = conn.execute(f"SELECT r.id, r.workflow_id, w.name, r.status, r.created_at FROM runs r {kept} ORDER BY r.created_at DESC LIMIT 5").fetchall()
+    # A workflow whose last run failed: gone as soon as it works again, or after a week.
+    failed = conn.execute(f"""
+        SELECT r.id, r.workflow_id, w.name, r.created_at,
+               coalesce((SELECT left(error, 300) FROM steps s WHERE s.run_id = r.id AND status = 'failed' ORDER BY finished_at LIMIT 1), '') AS error,
+               ARRAY(SELECT DISTINCT s.node_id FROM steps s JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n ON n->>'id' = s.node_id
+                     WHERE s.run_id = r.id AND s.status = 'failed' AND n->>'type' = ANY(%s)) AS nodes
+        FROM (SELECT DISTINCT ON (workflow_id) * FROM runs WHERE created_at > now() - interval '7 days' ORDER BY workflow_id, created_at DESC) r {kept}
+        WHERE r.status = 'failed' ORDER BY r.created_at DESC LIMIT 5""", (["agent", "action", *READ],)).fetchall()
+    return {"workflows": workflows, "coming": coming, "last": last, "failed": failed}
 
 
 @private.post("/workflows", status_code=201)

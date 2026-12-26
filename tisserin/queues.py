@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from psycopg.types.json import Jsonb
 
-from . import db
+from . import config, db
 from .i18n import t
 from .texts import clean
 
@@ -122,6 +122,15 @@ def cancel(conn, run_ids: list[str]) -> None:
 
 def beat(process: str, role: str, host: str) -> None:
     db.query("INSERT INTO processes (id, role, host) VALUES (%s, %s, %s) ON CONFLICT (id) DO UPDATE SET beat_at = now()", process, role, host)
+
+
+def health(conn) -> dict[str, int]:
+    """Who is alive, and what they have to do. Short tasks have places of their own: they are not counted."""
+    found = conn.execute(f"""SELECT (SELECT count(*) FROM processes WHERE role = 'engine' AND beat_at > now() - interval '{ALIVE}') AS engines,
+                                    (SELECT count(*) FROM processes WHERE role = 'worker' AND beat_at > now() - interval '{ALIVE}') AS workers,
+                                    (SELECT count(*) FROM tasks WHERE worker IS NOT NULL AND NOT light) AS busy,
+                                    (SELECT count(*) FROM tasks WHERE worker IS NULL) AS waiting, (SELECT count(*) FROM inbox) AS inbox""").fetchone()
+    return {**found, "places": found["workers"] * config.WORKERS}
 
 
 def leave(process: str) -> None:

@@ -14,6 +14,7 @@ import { LineProgress, progressOf, STEPS } from "./progress.jsx"
 import { exported, parseExport } from "./transfer.js"
 import { settings, t } from "./settings.js"
 import { Configure } from "./configure.jsx"
+import { Home } from "./home.jsx"
 import { Sheet, useTouch } from "./touch.jsx"
 
 const RUNS = { running: [t("Running"), "badge-info"], done: [t("Done"), "badge-success"],
@@ -67,36 +68,6 @@ function remembered() {
   } catch {
     return { open: [], active: null }
   }
-}
-
-function List({ workflows, open, create, load }) {
-  return (
-    <div className="card bg-base-100 shadow-sm"><div className="card-body">
-      <div className="flex items-center justify-between">
-        <h1 className="card-title">Workflows</h1>
-        <span className="flex gap-2">
-          <label className="btn btn-sm">{t("Import")}
-            <input type="file" accept=".json,application/json" className="sr-only" aria-label={t("Import")} onChange={event => {
-              const [file] = event.target.files
-              event.target.value = "" // the same file can be chosen again
-              if (file) load(file)
-            }} /></label>
-          <button className="btn btn-primary btn-sm" onClick={create}>{t("New workflow")}</button>
-        </span>
-      </div>
-      {settings.pluginProblems.map(({ file, text }) => <div key={file} role="alert" className="alert alert-warning">{t("Plug-in {file}: {text}", { file, text })}</div>)}
-      {!workflows ? <p>{t("Loading…")}</p> : !workflows.length ? <p>{t("No workflow")}</p> :
-        <div className="overflow-x-auto"><table className="table">
-          <thead><tr><th>{t("Name")}</th><th>{t("Status")}</th><th className="max-sm:hidden">{t("Next")}</th><th>{t("Last")}</th></tr></thead>
-          <tbody>{workflows.map(w => <tr key={w.id}>
-            <td><button className="link font-medium" onClick={() => open(w.id)}>{w.name}</button></td>
-            <td><Badge of={w.enabled ? [t("On"), "badge-success"] : [t("Off"), "badge-ghost"]} /></td>
-            <td className="max-sm:hidden">{when(w.next_at)}</td>
-            <td>{w.last_status ? <Badge of={RUNS[w.last_status]} /> : "—"}</td>
-          </tr>)}</tbody>
-        </table></div>}
-    </div></div>
-  )
 }
 
 /** What a step answered. */
@@ -163,7 +134,8 @@ export function App() {
   const [tabs, setTabs] = useState([])
   const [active, setActive] = useState(null) // null: the list; SETTINGS: the settings
   const [offer, setOffer] = useState(0) // goes up when the settings change what the editor offers
-  const [workflows, setWorkflows] = useState(null)
+  const [home, setHome] = useState(null)
+  const [lost, setLost] = useState("") // why the first page could not be read again
   const [runs, setRuns] = useState([])
   const [monitoring, setMonitoring] = useState({ rules: [], sources: [], events: [], error: "", logsError: "", eventsError: "" })
   const [schemas, setSchemas] = useState([]) // those that workflows share
@@ -192,7 +164,7 @@ export function App() {
     }
   }, [])
 
-  const refreshList = useCallback(() => attempt(async () => setWorkflows(await api("workflows"))), [attempt])
+  const loadHome = useCallback(() => api("home").then(found => { setHome(found); setLost("") }, error => setLost(error.message)), [])
   const open = useCallback(id => attempt(async () => {
     if (!tabs.some(t => t.id === id)) {
       const workflow = await api(`workflows/${id}`)
@@ -216,7 +188,12 @@ export function App() {
   useEffect(() => {
     if (ready) localStorage.setItem(STORE, JSON.stringify({ open: tabs.map(t => t.id), active }))
   }, [ready, openIds, active])
-  useEffect(() => { if (active === null) refreshList() }, [active, refreshList])
+  useEffect(() => {
+    if (active !== null) return
+    loadHome()
+    const timer = setInterval(() => document.hidden || loadHome(), 5000)
+    return () => clearInterval(timer)
+  }, [active, loadHome])
 
   // Grafana, Loki or a calendar being down does not keep anyone from editing.
   useEffect(() => {
@@ -316,6 +293,23 @@ export function App() {
     await api(`runs/${id}/retry`, "POST", { node })
     await loadRuns(tab.id)
   })
+  const act = async action => {
+    setBusy(true)
+    await attempt(action)
+    setBusy(false)
+    await loadHome()
+  }
+  /** On or off, from the first page. What is being edited in its tab stays there. */
+  const turn = ({ id }) => act(async () => {
+    const { name, version, enabled, graph, layout } = await api(`workflows/${id}`)
+    try {
+      const saved = await api(`workflows/${id}`, "PUT", { name, version, enabled: !enabled, graph, layout })
+      setTabs(all => all.map(one => one.id !== id ? one : { ...one, enabled: saved.enabled, triggers: saved.triggers, ...one.version === version && { version: saved.version } }))
+    } catch (error) {
+      throw new Error([`${name}: ${error.message}`, ...error.errors.map(e => e.text ?? e)].join(" "))
+    }
+  })
+  const retryAll = run => act(() => Promise.all(run.nodes.map(node => api(`runs/${run.id}/retry`, "POST", { node }))))
   const cancel = id => attempt(async () => {
     await api(`runs/${id}/cancel`, "POST")
     await loadRuns(active)
@@ -460,7 +454,7 @@ export function App() {
         <button role="tab" className={`tab gap-2 ml-auto ${active === SETTINGS ? "tab-active" : ""}`} aria-selected={active === SETTINGS} onClick={() => setActive(SETTINGS)}><Icon name="settings" />{t("Settings")}</button>
       </div>}
       {failure && <div role="alert" className="alert alert-error">{failure}</div>}
-      {active === SETTINGS ? <Configure schemas={schemas} saveSchema={saveSchema} loadSchemas={loadSchemas} changed={reconfigure} /> : !tab ? <List workflows={workflows} open={open} create={create} load={load} /> : <>
+      {active === SETTINGS ? <Configure schemas={schemas} saveSchema={saveSchema} loadSchemas={loadSchemas} changed={reconfigure} /> : !tab ? <Home found={home} problem={lost} busy={busy} open={open} create={create} load={load} turn={turn} retry={retryAll} /> : <>
         <div className={touch ? "flex items-center gap-1.5" : "flex flex-wrap items-center gap-2"}>
           {touch && <button className="btn btn-ghost btn-square" aria-label={t("Back")} onClick={() => setActive(null)}>‹</button>}
           <input className={touch ? "input flex-1 min-w-0" : "input input-sm w-64"} aria-label={t("Name of the workflow")} maxLength="80" value={tab.name}

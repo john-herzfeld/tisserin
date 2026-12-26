@@ -74,7 +74,7 @@ function Time({ hour, minute, onChange }) {
 
 const MODES = [["days", t("Days")], ["week", t("Week")], ["month", t("Month")],
   ["hours", t("Hours")], ["minutes", t("Minutes")], ["custom", "Cron"]]
-const weekday = (day, style) => new Intl.DateTimeFormat(settings.lang, { weekday: style, timeZone: "UTC" }).format(Date.UTC(2023, 0, 1 + day)) // a Sunday
+export const weekday = (day, style) => new Intl.DateTimeFormat(settings.lang, { weekday: style, timeZone: "UTC" }).format(Date.UTC(2023, 0, 1 + day)) // a Sunday
 const WEEK = [1, 2, 3, 4, 5, 6, 0].map(day => [day, weekday(day, "narrow"), weekday(day, "long")])
 const DEFAULT_STEP = { minutes: 15, hours: 1, days: 1 }
 

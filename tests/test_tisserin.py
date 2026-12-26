@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
@@ -1759,3 +1760,17 @@ def test_a_connection_is_tried_before_it_is_saved(client, configured):
     before = config.LOKI
     assert client.post("/api/settings/services/loki/test", json={"LOKI_URL": "http://127.0.0.1:9"}).status_code == 502
     assert config.LOKI == before
+
+
+def test_the_first_page(client, monkeypatch):
+    w = save(client, graph({"c": ("cron", "0 9 * * *"), "p": ("prompt", "Go"), "a": ("agent", "failing")}, "c>p", "p>a")).json()
+    start(client, w, "c")
+    mine = lambda key: [x for x in client.get("/api/home").json()[key] if x.get("workflow_id", x.get("id")) == w["id"]]  # noqa: E731
+    until(lambda: mine("failed"))
+    [failed], [shown] = mine("failed"), mine("workflows")
+    assert "nope" in failed["error"] and failed["nodes"] == ["a"] and mine("last")[0]["status"] == "failed"
+    assert shown["runs"] == ["failed"] and shown["starts"] == [{"type": "cron", "value": "0 9 * * *"}] and shown["next_at"] == min(c["next_at"] for c in mine("coming"))
+    health = client.get("/api/home").json()["health"]
+    assert health["engines"] >= 1 and health["workers"] >= 1 and health["places"] == health["workers"] * config.WORKERS and health["database"] >= 1
+    monkeypatch.setattr(db.pool, "connection", lambda **_: (_ for _ in ()).throw(psycopg.OperationalError("down")))
+    assert client.get("/api/home").json()["health"]["database"] is None

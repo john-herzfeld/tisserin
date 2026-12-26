@@ -60,8 +60,8 @@ globalThis.fetch = async (url, { method, body }) => {
   const data = body && JSON.parse(body)
   calls.push([method, path, data])
   if (server.refuse?.[method]) return server.refuse[method]
-  if (path === "workflows" && method === "GET")
-    return json(200, server.workflows.map(w => ({ ...w, next_at: null, last_status: null })))
+  if (path === "home") return json(200, { health: { database: 3, engines: 1, workers: 2, places: 8, busy: 3, waiting: 0, inbox: 0 }, coming: [], last: [], failed: [],
+    workflows: server.workflows.map(({ id, name, enabled, graph }) => ({ id, name, enabled, next_at: null, runs: [], starts: graph.nodes.filter(n => n.type === "cron") })), ...server.home })
   if (path === "workflows") {
     server.workflows.push({ id: 9, name: data.name, version: 1, enabled: false, triggers: [], graph: data.graph, layout: data.layout })
     return json(201, server.workflows.at(-1))
@@ -1130,6 +1130,26 @@ test("a new workflow is only saved once it holds something", async () => {
   assert.deepEqual(calls.filter(([method]) => method !== "GET").map(c => c.slice(0, 2)), [["POST", "workflows"]])
   assert.deepEqual(JSON.parse(localStorage.getItem("tisserin")), { open: [9], active: 9 })
   assert.ok(button("Save").disabled && document.querySelector("[data-node]"))
+})
+
+test("home: health, what failed, on and off", async () => {
+  const id = "11111111-1111-1111-1111-111111111111"
+  server.home = { failed: [{ id, workflow_id: 1, name: "News", created_at: "2026-12-24T10:00:00Z", error: "Reviewer: no answer", nodes: ["a"] }],
+    last: [{ id, workflow_id: 1, name: "News", status: "failed", created_at: "2026-12-24T10:00:00Z" }], coming: [{ workflow_id: 2, name: "Other", next_at: new Date(Date.now() + 86_400_000).toISOString() }] }
+  await mount()
+  assert.match(document.querySelector(".home-health").textContent, /EngineRunningWorkers2 · 3 of 8 busyDatabase3 ms/)
+  assert.match(document.querySelector(".home-line").textContent, /NewsEvery day at 09:00/)
+  assert.match(document.querySelector(".home-side").textContent, /Tomorrow/)
+  await click(button("Retry"))
+  assert.deepEqual(calls.findLast(([m]) => m === "POST"), ["POST", `runs/${id}/retry`, { node: "a" }])
+  await click(document.querySelector("[aria-label='News: on']"))
+  const [, path, body] = calls.findLast(([m]) => m === "PUT")
+  assert.deepEqual([path, body.enabled, body.version], ["workflows/1", true, 3])
+  server.home = { health: { database: null, engines: 0, workers: 0, places: 0, busy: 0, waiting: 0, inbox: 0 }, workflows: undefined }
+  await click(button("Settings"))
+  await click(button("All"))
+  assert.match(document.querySelector(".home").textContent, /DatabaseDoes not answer/)
+  assert.ok(!document.querySelector(".home-line"))
 })
 
 test("nodes that cannot work here are not offered", async () => {
