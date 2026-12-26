@@ -36,7 +36,11 @@ function savedState(workflow) {
   return { version: workflow.version, enabled: workflow.enabled, triggers: workflow.triggers,
     saved: signature(workflow.name, toFlow(workflow)) }
 }
-const isDirty = tab => signature(tab.name, tab) !== tab.saved
+// A new workflow only exists on the screen until it is saved, and an empty one is not saved.
+const newTab = () => openTab({ id: `new-${newId()}`, name: t("New workflow"), version: 0, enabled: false, triggers: [], graph: { nodes: [], edges: [] }, layout: {} })
+const isNew = tab => typeof tab.id !== "number"
+const isDirty = tab => signature(tab.name, tab) !== tab.saved && !(isNew(tab) && !tab.nodes.length)
+const canSave = tab => tab.nodes.length > 0 && !!tab.name.trim()
 
 /** A tab once a shared schema was saved: the server changed the workflow in the same way. */
 function follow(tab, name, content, effect) {
@@ -257,18 +261,26 @@ export function App() {
     return () => removeEventListener("beforeunload", warn)
   }, [anyDirty])
 
-  /** Saves what is on the screen; true when it is done. Editing can go on meanwhile. */
+  /** Saves what is on the screen, and gives its number; undefined when it is refused. Editing can go on meanwhile. */
   const save = useCallback(async (target, enabled = target.enabled) => {
     setBusy(true)
+    let { id, version } = target
+    const content = { name: target.name.trim(), ...fromFlow(target.nodes, target.edges) }
     try {
-      const workflow = await api(`workflows/${target.id}`, "PUT", {
-        name: target.name.trim(), version: target.version, enabled, ...fromFlow(target.nodes, target.edges) })
-      patch(target.id, current => ({ ...savedState(workflow), errors: [], notice: null,
+      let workflow
+      if (isNew(target)) {
+        workflow = await api("workflows", "POST", content)
+        ;({ id, version } = workflow)
+        views.current[id] = views.current[target.id]
+        setTabs(all => all.map(one => one.id === target.id ? { ...one, id, version } : one))
+        setActive(current => current === target.id ? id : current)
+      }
+      if (!isNew(target) || enabled) workflow = await api(`workflows/${id}`, "PUT", { ...content, version, enabled })
+      patch(id, current => ({ ...savedState(workflow), errors: [], notice: null,
         ...(current.name === target.name && { name: workflow.name }) }))
-      return true
+      return id
     } catch (error) {
-      patch(target.id, { errors: error.errors, notice: { text: error.message, conflict: error.status === 409 } })
-      return false
+      patch(id, { errors: error.errors, notice: { text: error.message, conflict: error.status === 409 } })
     } finally {
       setBusy(false)
     }
@@ -279,7 +291,11 @@ export function App() {
     setTabs(all => [...all, openTab(workflow)])
     setActive(workflow.id)
   })
-  const create = () => insert(() => ({ name: t("New workflow") }))
+  const create = () => {
+    const tab = newTab()
+    setTabs(all => [...all, tab])
+    setActive(tab.id)
+  }
   const load = file => insert(async () => parseExport(await file.text()))
   const close = target => {
     if (isDirty(target) && !confirm(t("Close “{name}” without saving?", { name: target.name }))) return
@@ -288,7 +304,7 @@ export function App() {
     if (active === target.id) setActive(null)
   }
   const destroy = target => confirm(t("Delete “{name}”?", { name: target.name })) && attempt(async () => {
-    await api(`workflows/${target.id}`, "DELETE")
+    if (!isNew(target)) await api(`workflows/${target.id}`, "DELETE")
     setTabs(all => all.filter(t => t.id !== target.id))
     setActive(null)
   })
@@ -305,13 +321,14 @@ export function App() {
     await loadRuns(active)
   })
   const launch = async (node, output = "") => {
-    if (isDirty(tab) && !await save(tab)) return
+    const id = isDirty(tab) ? await save(tab) : tab.id
+    if (!id) return
     try {
-      await api(`workflows/${tab.id}/runs`, "POST", { node, output })
-      patch(tab.id, { errors: [], notice: null })
-      await loadRuns(tab.id)
+      await api(`workflows/${id}/runs`, "POST", { node, output })
+      patch(id, { errors: [], notice: null })
+      await loadRuns(id)
     } catch (error) {
-      patch(tab.id, { errors: error.errors, notice: { text: error.message } })
+      patch(id, { errors: error.errors, notice: { text: error.message } })
     }
   }
   const openMenu = (x, y, from = null) => setMenu({ x, y, from })
@@ -361,7 +378,7 @@ export function App() {
       }
       if ((event.ctrlKey || event.metaKey) && key === "s") {
         event.preventDefault()
-        if (tab && !busy && tab.name.trim() && isDirty(tab)) save(tab)
+        if (tab && !busy && canSave(tab) && isDirty(tab)) save(tab)
       }
       if (!tab || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return
       if (key === "a") {
@@ -454,9 +471,9 @@ export function App() {
               <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Undo")} title={t("Undo (Ctrl+Z)")} disabled={!canUndo(tab)} onClick={() => step(tab.id, undo)}><Icon name="undo" /></button>
               <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Redo")} title={t("Redo (Ctrl+Shift+Z)")} disabled={!canRedo(tab)} onClick={() => step(tab.id, redo)}><Icon name="redo" /></button><span className="flex-1" /></>}
           <label className="label">
-            <input type="checkbox" className="toggle toggle-success toggle-sm" checked={tab.enabled} disabled={busy || !tab.name.trim()}
+            <input type="checkbox" className="toggle toggle-success toggle-sm" checked={tab.enabled} disabled={busy || !canSave(tab)}
               aria-label={t("On")} onChange={() => save(tab, !tab.enabled)} />{!touch && t("On")}</label>
-          <button className={`btn btn-primary ${touch ? "btn-square" : "btn-sm"}`} aria-label={t("Save")} disabled={busy || !tab.name.trim() || !isDirty(tab)} onClick={() => save(tab)}>{touch ? "✓" : t("Save")}</button>
+          <button className={`btn btn-primary ${touch ? "btn-square" : "btn-sm"}`} aria-label={t("Save")} title={tab.nodes.length ? undefined : t("An empty workflow is not saved")} disabled={busy || !canSave(tab) || !isDirty(tab)} onClick={() => save(tab)}>{touch ? "✓" : t("Save")}</button>
           {touch ? <button className="btn btn-ghost btn-square" aria-label={t("More")} onClick={() => { unselect(); setMore(true) }}>⋮</button>
             : <><button className="btn btn-sm btn-ghost" onClick={() => exported(tab)}>{t("Export")}</button>
               <button className="btn btn-sm btn-ghost" onClick={() => destroy(tab)}>{t("Delete")}</button></>}

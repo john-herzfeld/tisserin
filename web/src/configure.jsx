@@ -3,6 +3,7 @@ import { api, when } from "./api.js"
 import { Icon } from "./icons.jsx"
 import { settings, t } from "./settings.js"
 import { SharedSchema } from "./shared.jsx"
+import { chooseTheme, theme } from "./theme.js"
 import { isTouch, Sheet, useTouch } from "./touch.jsx"
 
 const TOOLS = { // title, button to add one, what it is
@@ -164,9 +165,13 @@ function Connections({ found, reload }) {
 function General({ found, reload }) {
   const [form, setForm] = useState(found.general)
   const [saved, setSaved] = useState(false)
+  const [look, setLook] = useState(theme)
   const set = (key, value) => { setForm({ ...form, [key]: value }); setSaved(false) }
   return <>
     <Head title={t("General")} />
+    <div className="config-box"><div className="config-fields"><Field label={t("Theme")}>
+      <select className="select select-sm w-full" aria-label={t("Theme")} title={t("For this browser")} value={look} onChange={event => { chooseTheme(event.target.value); setLook(event.target.value) }}>
+        <option value="">{t("Same as the system")}</option><option value="light">{t("Light")}</option><option value="dark">{t("Dark")}</option></select></Field></div></div>
     <Box locked={!found.editable} save={async () => {
       await api("settings", "PUT", Object.fromEntries(Object.entries(form).filter(([key, value]) => value !== found.general[key])))
       await reload()
@@ -243,20 +248,20 @@ function Deployment({ found: { deployment: d } }) {
 export function Configure({ schemas, saveSchema, loadSchemas, changed }) {
   const touch = useTouch()
   const [chosen, setPart] = useState(null)
-  const part = chosen ?? (touch ? null : "agents") // with a finger: the list first, then one part
+  const part = chosen ?? (touch ? null : "general") // with a finger: the list first, then one part
   const [found, setFound] = useState(null)
   const [failure, setFailure] = useState("")
   const load = useCallback(() => api("settings").then(setFound, error => setFailure(error.message)), [])
   useEffect(() => { load() }, [load])
   const reload = useCallback(async () => { await Promise.all([load(), changed()]) }, [load, changed])
   if (!found) return failure ? <div role="alert" className="alert alert-error">{failure}</div> : <p>{t("Loading…")}</p>
-  const groups = [[t("Tools"), [...Object.entries(TOOLS).map(([kind, [title]]) => [kind, title, found[kind].length]), ["schemas", t("Schemas"), schemas.length]]],
+  const groups = [["", [["general", t("General")]]], [t("Tools"), [...Object.entries(TOOLS).map(([kind, [title]]) => [kind, title, found[kind].length]), ["schemas", t("Schemas"), schemas.length]]],
     [t("Services"), [["connections", t("Connections"), Object.values(found.services).filter(s => Object.values(s.values)[0]).length]]],
-    ["Tisserin", [["general", t("General")], ["history", t("History")], ["deployment", t("Deployment")]]]]
+    ["Tisserin", [["history", t("History")], ["deployment", t("Deployment")]]]]
   const own = { schemas: Schemas, connections: Connections, general: General, history: History, deployment: Deployment }
   const Part = own[part] ?? Tools
   return <div className="config">
-    {(!touch || !part) && <nav className="config-nav" aria-label={t("Settings")}>{groups.map(([title, items]) => <div key={title}><h2>{title}</h2>
+    {(!touch || !part) && <nav className="config-nav" aria-label={t("Settings")}>{groups.map(([title, items]) => <div key={title}>{title && <h2>{title}</h2>}
       {items.map(([key, label, count]) => <button key={key} aria-current={part === key ? "page" : undefined} onClick={() => setPart(key)}>{label}<span>{count}{touch && <Icon name="next" />}</span></button>)}</div>)}</nav>}
     {touch && part && <button className="btn btn-ghost btn-sm justify-self-start -mx-2" onClick={() => setPart(null)}><Icon name="back" />{t("Settings")}</button>}
     {part && <div className="card bg-base-100 shadow-sm min-w-0"><div className="card-body">

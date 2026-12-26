@@ -16,6 +16,7 @@ export function parseExport(text) {
   try { found = JSON.parse(text) } catch { /* said below */ }
   if (found?.tisserin !== 1) throw new Error(t("This file is not a Tisserin workflow."))
   const { name, graph, layout } = found
+  if (!graph?.nodes?.length) throw new Error(t("This workflow is empty."))
   return { name, graph, layout }
 }
 

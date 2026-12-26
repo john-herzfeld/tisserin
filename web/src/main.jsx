@@ -1,6 +1,9 @@
 import { useState } from "react"
 import { createRoot } from "react-dom/client"
 import { settings, t } from "./settings.js"
+import { applyTheme } from "./theme.js"
+
+applyTheme()
 
 const root = createRoot(document.getElementById("planner"))
 

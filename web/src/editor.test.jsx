@@ -63,7 +63,7 @@ globalThis.fetch = async (url, { method, body }) => {
   if (path === "workflows" && method === "GET")
     return json(200, server.workflows.map(w => ({ ...w, next_at: null, last_status: null })))
   if (path === "workflows") {
-    server.workflows.push({ id: 9, name: data.name, version: 1, enabled: false, triggers: [], graph: { nodes: [], edges: [] } })
+    server.workflows.push({ id: 9, name: data.name, version: 1, enabled: false, triggers: [], graph: data.graph, layout: data.layout })
     return json(201, server.workflows.at(-1))
   }
   if (path === "grafana") return server.grafana
@@ -261,8 +261,9 @@ test("create, run, follow, delete", async () => {
   server.runs = [{ id: "r", source: id, status: "running", created_at: "2026-12-24T10:00:00Z", steps: [
     { key: id, node_id: id, type: "agent", status: "sent", value: "a1", error: "", url: "https://tool/1" }] }]
   await click(button("Run"))
-  const [put, post] = calls.filter(([method, path]) => method === "PUT" || method === "POST" && path.endsWith("/runs"))
-  assert.equal(put[2].graph.nodes[0].value, "Go") // saved before it leaves
+  const [created, post] = calls.filter(([method]) => method === "PUT" || method === "POST")
+  assert.deepEqual(created.slice(0, 2), ["POST", "workflows"])
+  assert.equal(created[2].graph.nodes[0].value, "Go") // saved before it leaves
   assert.deepEqual(post, ["POST", "workflows/9/runs", { node: id, output: "" }])
   assert.ok(document.querySelector("a[href='https://tool/1']"))
   await click(all("button.link").find(b => b.textContent === "Review <b>"))
@@ -1088,6 +1089,11 @@ test("settings: an agent is changed, its secret stays hidden, and the editor fol
   const last = method => calls.findLast(([m]) => m === method)
   await mount()
   await click(button("Settings"))
+  await choose(document.querySelector("[aria-label=Theme]"), "dark") // General comes first
+  assert.equal(document.documentElement.dataset.theme, "plan-dark")
+  await choose(document.querySelector("[aria-label=Theme]"), "")
+  assert.ok(!document.documentElement.dataset.theme)
+  await click(all(".config-nav button").find(b => b.textContent.startsWith("Agents")))
   assert.ok(!button("Edit Local")) // a command is set at deployment
   await click(button("Edit Guard"))
   assert.ok(button("Remove").disabled && document.querySelector("[aria-label=Value]").disabled)
@@ -1108,6 +1114,22 @@ test("settings: an agent is changed, its secret stays hidden, and the editor fol
   await click(button("Restore"))
   assert.equal(last("POST")[1], "changes/3/restore")
   settings.agents = before
+})
+
+test("a new workflow is only saved once it holds something", async () => {
+  await mount()
+  await click(button("New workflow"))
+  await type(document.querySelector("[aria-label='Name of the workflow']"), "Draft")
+  assert.ok(button("Save").disabled)
+  await press("s", { ctrlKey: true })
+  await click(button("Close Draft"))
+  assert.ok(!calls.some(([method]) => method !== "GET"))
+  await click(button("New workflow"))
+  await addNode("Write", "Prompt")
+  await click(button("Save"))
+  assert.deepEqual(calls.filter(([method]) => method !== "GET").map(c => c.slice(0, 2)), [["POST", "workflows"]])
+  assert.deepEqual(JSON.parse(localStorage.getItem("tisserin")), { open: [9], active: 9 })
+  assert.ok(button("Save").disabled && document.querySelector("[data-node]"))
 })
 
 test("nodes that cannot work here are not offered", async () => {
