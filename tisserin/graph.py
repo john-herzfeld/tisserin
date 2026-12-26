@@ -18,7 +18,7 @@ from .texts import MAX_BYTES
 TIMES, ACTIONABLE = ("cron", "date"), ("agent", "action")
 ENDS = (*ACTIONABLE, "preview")  # what a workflow may lead to
 READ = ("logs", "metric")  # read elsewhere, when the run needs it
-DATA = ("prompt", "json", "schema", *READ)
+DATA = ("prompt", "text", "integer", "json", "schema", *READ)
 DRAFTS = ("trigger", "source", "actionable")  # just added in the editor: become another type once chosen
 CONDITIONS = ("is", "is-not", "contains", "contains-not", "greater", "less", "empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")
 ALONE = ("empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")  # these compare with nothing
@@ -36,7 +36,7 @@ EVENT_FIELDS = ("title", "category", "place", "start", "end", "calendar", "guest
 SET = "set."  # the socket of a field of an action: "set.subject"
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
 # A cable starts the node it reaches, except on "aggregate", "key", "value", "find"…, which only bring data.
-INPUTS = {**{kind: () for kind in (*TIMES, "event", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
+INPUTS = {**{kind: () for kind in (*TIMES, "button", "event", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
 ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with|set\..+")
 SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\..+")  # sockets that take one cable
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
@@ -45,11 +45,11 @@ SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\.
 class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
-    type: Literal["signal", "alert", "kafka", "cron", "date", "event", "agent", "action", "prompt", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview",
+    type: Literal["signal", "alert", "kafka", "cron", "date", "button", "event", "agent", "action", "prompt", "text", "integer", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview",
                   "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable"]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
-    # prompt, json: the text; schema: a JSON Schema; logs: LogQL; metric: PromQL; foreach: how many items at most, empty for no limit; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
+    # prompt, text, json: the text; integer: the number; button: nothing; schema: a JSON Schema; logs: LogQL; metric: PromQL; foreach: how many items at most, empty for no limit; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
     # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2"; split, strip…: see TEXT, "case" being case sensitive.
     value: str = Field("", max_length=100_000)
     # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes"; event: "before", in minutes; kafka: {field: path in the message};
@@ -208,24 +208,18 @@ class Graph(BaseModel):
         for node in self.nodes:
             if node.type in OUTPUTS:
                 found += [(node, name) for name in sorted({e.output for e in self.edges if e.source == node.id})]
-            elif node.type in ("signal", "kafka", *TIMES) or node.type == "collect" and node.value != ITEMS or node.type == "agent" and not self.inputs(node.id):
+            elif node.type in ("signal", "kafka", "button", *TIMES) or node.type == "collect" and node.value != ITEMS or node.type == "agent" and not self.inputs(node.id):
                 found.append((node, ""))
         return found
 
 
-ORDER = {"prompt": 0, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "bool": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
-TITLES = {"json": "JSON", "schema": "Schema", "foreach": "Item", "tojson": "JSON", "keyvalue": "Data", "math": "Result", "bool": "Result", "signal": "Signal {name}", "alert": "Grafana alert", "kafka": "Message of {name}", "event": "Event", "logs": "Logs {name}",
-          "metric": "Metric {name}", "action": "Result of {name}", "agent": "Output of {name}", "cron": "Date and time", "date": "Date and time",
-          "split": "Text", "strip": "Text", "replace": "Text", "contains": "Result", "length": "Number", "count": "Number"}
+ORDER = {"prompt": 0, "text": 2, "integer": 2, "button": 5, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "bool": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
 
 
 def merge(parts: list[tuple[Node, str]]) -> str:
-    """The text of a union. A single text goes through as it is; otherwise the prompts come first, then the rest, each with
-    a title, in the order of the cables."""
-    parts = sorted((p for p in parts if p[1].strip()), key=lambda p: ORDER[p[0].type])
-    if len(parts) == 1:
-        return parts[0][1]
-    return "\n\n".join(f"{said(TITLES[n.type], name=n.value)}:\n\n{text}" if n.type in TITLES else text for n, text in parts)
+    """The text of a union: what arrived, one after the other, and nothing else. The prompts come first, then the rest in the
+    order of the cables."""
+    return "\n".join(text for _, text in sorted((p for p in parts if p[1].strip()), key=lambda p: ORDER[p[0].type]))
 
 
 def items(text: str, limit: int | None = None) -> list[str]:
@@ -536,6 +530,8 @@ def value_error(node: Node) -> str | None:
         return t("Empty query.")
     if node.type == "prompt" and not value:
         return t("Empty prompt.")
+    if node.type == "integer" and not re.fullmatch(r"[+-]?\d{1,15}", value, re.ASCII):
+        return t("Type a whole number.")
     if node.type == "json":
         try:
             json.loads(value)

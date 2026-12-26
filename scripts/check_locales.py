@@ -9,21 +9,15 @@ SAID = re.compile(r"""\bsaid\(\s*["'](.+?)["'][,)]""")
 CALL = re.compile(r"""\b(?:t|said)\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')""")
 
 
-def titles() -> set[str]:
-    """The parts of a union, looked up by type of node."""
-    found = re.search(r"^TITLES = \{(.*?)\}$", (ROOT / "tisserin/graph.py").read_text("utf-8"), re.M | re.S)[1]
-    return set(re.findall(r': "([^"]+)"', found))
-
-
 def used() -> set[str]:
     found = {"Error {status}."}
     for file in [*ROOT.glob("tisserin/*.py"), *(f for f in ROOT.glob("web/src/*.js*") if ".test." not in f.name)]:
         found |= {a or b for a, b in CALL.findall(file.read_text("utf-8"))}
-    return found | titles()
+    return found
 
 
 def written() -> set[str]:
-    return titles() | {text for file in ROOT.glob("tisserin/*.py") for text in SAID.findall(file.read_text("utf-8"))}
+    return {text for file in ROOT.glob("tisserin/*.py") for text in SAID.findall(file.read_text("utf-8"))}
 
 
 def main() -> int:

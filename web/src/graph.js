@@ -34,6 +34,7 @@ export const TYPES = {
   signal: { label: t("Signal"), family: "trigger", inputs: {} },
   cron: { label: "Cron", family: "trigger", inputs: {} },
   date: { label: t("Date"), family: "trigger", inputs: {} },
+  button: { label: t("Button"), family: "trigger", inputs: {} },
   event: { label: t("Event"), family: "trigger", inputs: {} },
   agent: { label: t("Agent"), family: "actionable", inputs: ACTIVATED },
   action: { label: t("Action"), family: "actionable", inputs: ACTIVATED },
@@ -42,6 +43,8 @@ export const TYPES = {
   logs: { label: "Logs", family: "source", inputs: TRIGGERED },
   metric: { label: t("Metric"), family: "source", inputs: TRIGGERED },
   prompt: { label: "Prompt", family: "write", inputs: TRIGGERED },
+  text: { label: t("Text"), family: "write", inputs: TRIGGERED },
+  integer: { label: t("Integer"), family: "values", inputs: TRIGGERED },
   json: { label: "JSON", family: "write", inputs: TRIGGERED },
   schema: { label: t("Schema"), family: "write", inputs: TRIGGERED },
   union: { label: t("Union"), family: "flow", inputs: { trigger: [t("Trigger"), "data-trigger"], aggregate: [t("Data"), "data"] } },
@@ -92,7 +95,7 @@ export const GRAFANA = "grafana"
 export const FOLDER = "folder:"
 export const outputsOf = type => ({ alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
 export const firstOutput = type => Object.keys(outputsOf(type))[0]
-export const isData = type => ["prompt", "json", "schema", "logs", "metric"].includes(type)
+export const isData = type => ["prompt", "text", "integer", "json", "schema", "logs", "metric"].includes(type)
 export const appOf = name => name.split(".")[0]
 export const appName = app => settings.actions.find(item => item.app === app)?.appLabel ?? app.charAt(0).toUpperCase() + app.slice(1)
 export const familyOf = type => TYPES[type].family
@@ -146,7 +149,7 @@ export function kindsOf(role, { agents, signals, actions }) {
   const kind = (type, title, detail, start = "") => ({ value: type, type, start, title, detail })
   const named = (type, list, group) => list.map(item => ({ value: `${type}:${item.name ?? item.slug}`, type, start: item.name ?? item.slug, title: item.label ?? item.name, detail: group(item), hint: item.topic }))
   const found = {
-    trigger: () => [kind("cron", t("Every day, week…"), t("Time"), "0 9 * * *"), kind("date", t("On a date"), t("Time"), morning({ in: 1 })),
+    trigger: () => [kind("cron", t("Every day, week…"), t("Time"), "0 9 * * *"), kind("date", t("On a date"), t("Time"), morning({ in: 1 })), kind("button", t("Button"), t("By hand")),
       ...settings.calendars.length ? [kind("event", t("Calendar event"), t("Time"))] : [],
       ...settings.alerts ? [kind("alert", t("Alert"), "Grafana")] : [], ...settings.kafka ? [kind("kafka", t("Message of a topic"), "Kafka")] : [],
       ...named("signal", signals.filter(s => s.app !== GRAFANA), () => t("Sent by your apps"))],
@@ -165,9 +168,9 @@ export function catalog(tools) {
   const role = (type, hint) => kindsOf(type, tools).length ? [{ ...set(type, ""), hint }] : []
   return [
     [t("Connect"), [...role("trigger", t("when…")), ...role("source", t("read…")), ...role("actionable", t("do…"))]],
-    [t("Write"), simple("prompt", "json", "schema")],
+    [t("Write"), simple("prompt", "text", "json", "schema")],
     [t("Flow"), [set("if", "is"), set("foreach", ""), set("collect", "items"), ...simple("union", "preview")]],
-    [t("Values"), [set("math", "add"), set("bool", ""), set("keyvalue", "get"), set("tojson", "1")]],
+    [t("Values"), [set("integer", "0"), set("math", "add"), set("bool", ""), set("keyvalue", "get"), set("tojson", "1")]],
     [t("Text"), [set("split", "first"), set("strip", "both"), set("replace", ""), set("contains", ""), set("length", "characters"), set("count", "")]],
   ]
 }

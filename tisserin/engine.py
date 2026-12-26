@@ -54,6 +54,8 @@ def begin(conn, run: dict, graph: Graph, output: str | None, url: str = "") -> "
     progress = Progress(conn, run, graph)
     if source.type in TIMES:
         output = timestamp()
+    elif source.type == "button":
+        output = ""  # it only starts
     if output is None:
         progress.activate(source)
     else:
@@ -136,7 +138,7 @@ class Progress:
         """A cable starts this node, and brings its data."""
         if node.off:
             self.add(node, parent, "done", output=data, branch="true" if node.type == "if" else "")
-        elif node.type in ("prompt", "json", "schema"):
+        elif node.type in ("prompt", "text", "integer", "json", "schema"):
             self.add(node, parent, "done", output=node.value)
         elif node.type == "preview":
             self.add(node, parent, "done", output=data)

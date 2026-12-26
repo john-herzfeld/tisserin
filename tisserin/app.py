@@ -377,7 +377,7 @@ def start(workflow_id: int, body: Start):
         graph = Graph.model_validate(workflow["graph"])
         node = next((n for n in graph.nodes if n.id == body.node), None)
         if not node or body.output not in OUTPUTS.get(node.type, ("",)) or not (
-                node.type in ("signal", "kafka", *OUTPUTS, *TIMES) or graph.static(node)):
+                node.type in ("signal", "kafka", "button", *OUTPUTS, *TIMES) or graph.static(node)):
             raise refuse(400, t("Only a signal, a time, or data nothing starts can be run."))
         path = graph.reachable(node.id, body.output)
         needed = path | {e.source for e in graph.edges if e.target in path and graph.static(graph.node(e.source))}

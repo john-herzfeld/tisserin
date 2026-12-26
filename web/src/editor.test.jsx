@@ -530,6 +530,19 @@ test("bool: a trigger and a data, nothing to set", async () => {
   assert.deepEqual(edges.map(e => [e.target, e.input]), [[nodes[1].id, "value"]])
 })
 
+test("a button starts the workflow; a text and an integer are typed", async () => {
+  await mount()
+  await click(button("Other"))
+  await addRole("Trigger", "Button")
+  await addNode("Write", "Text")
+  await addNode("Values", "Integer")
+  assert.deepEqual(titles(), ["Trigger: Button", "Text", "Integer"])
+  await type(document.querySelector("[aria-label=Integer]"), "7")
+  await click(button("Save"))
+  assert.deepEqual(saves()[0].graph.nodes.map(n => [n.type, n.value]), [["button", ""], ["text", ""], ["integer", "7"]])
+  assert.ok([...document.querySelectorAll("[data-node] button")].some(b => b.textContent === "Trigger"))
+})
+
 test("if and math: two sides, a value typed or brought", async () => {
   await mount()
   await click(button("Other"))
@@ -1020,6 +1033,6 @@ test("nodes that cannot work here are not offered", async () => {
   Object.assign(settings, { alerts: false, logs: false, metrics: false, kafka: false })
   const tools = { agents: [], signals: [], actions: [] }
   assert.deepEqual(catalog(tools)[0][1].map(i => i.type), ["trigger"])
-  assert.deepEqual(kindsOf("trigger", tools).map(k => k.type), settings.calendars.length ? ["cron", "date", "event"] : ["cron", "date"])
+  assert.deepEqual(kindsOf("trigger", tools).map(k => k.type), ["cron", "date", ...settings.calendars.length ? ["event"] : [], "button"])
   Object.assign(settings, { alerts: true, logs: true, metrics: true, kafka: true })
 })

@@ -33,6 +33,12 @@ function Field({ id, type, data }) {
   return <>{isRole(role) && <KindField id={id} type={type} value={data.value} role={role} />}{type !== role && <Settings id={id} type={type} data={data} />}</>
 }
 
+/** Starts what follows, at each click. */
+function PushButton({ id, off }) {
+  const { launch, busy } = useContext(Editor)
+  return <button className="btn btn-primary btn-sm w-full nodrag" disabled={busy || off} onClick={() => launch(id)}>{t("Trigger")}</button>
+}
+
 function Settings({ id, type, data }) {
   const { setValue, setData } = useContext(Editor)
   const { value } = data
@@ -41,6 +47,9 @@ function Settings({ id, type, data }) {
     case "cron": return <CronField {...typed} />
     case "date": return <DateField {...typed} />
     case "prompt": return <LongText {...typed} title="Prompt" />
+    case "text": return <LongText {...typed} title={t("Text")} />
+    case "integer": return <TextInput {...typed} type="number" step="1" className="input input-sm w-full nodrag" />
+    case "button": return <PushButton id={id} off={data.off} />
     case "json": return <LongText {...typed} title="JSON" className="font-mono" spellCheck="false" />
     case "schema": return <SchemaField id={id} value={value} />
     case "kafka": return <KafkaField id={id} data={data} />
@@ -81,7 +90,7 @@ function rhythm(value) {
 function nameOf(type, value, { agents, actions, monitoring }) {
   const app = (list, item = list.find(i => i.name === value)) => item ? appOf(value) === GRAFANA || item.form ? item.label : `${appName(appOf(value))}, ${item.label}` : value
   const listed = () => choicesFor(type, monitoring).find(c => c.value === value)?.title ?? value
-  const chosen = { cron: () => rhythm(value), date: () => t("On a date"), signal: () => value, action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
+  const chosen = { cron: () => rhythm(value), date: () => t("On a date"), button: () => t("Button"), signal: () => value, action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
     alert: () => [t("Alert"), listed()], event: () => [t("Event"), listed()], kafka: () => ["Kafka", value], logs: () => ["Logs", logsName(value)], metric: () => [t("Metric"), metricName(value)],
     math: () => OPERATIONS.math.find(([key]) => key === value)?.[1], keyvalue: () => OPERATIONS.keyvalue.find(([key]) => key === value)?.[1] }[type]?.()
   const node = FAMILIES[isRole(familyOf(type)) ? familyOf(type) : ""]?.label ?? TYPES[type].label
@@ -111,7 +120,7 @@ function summary(type, { value, params }, editor) {
   if (TYPES[type].family === "text") return [params.separator ?? params.characters ?? params.find, params.with ?? (value === "number" ? params.number : "")].filter(Boolean).join(" → ")
   if (type === "metric") return metricSummary(value)
   if (type === "schema") return keysOf(read(value) ?? {}).map(([key]) => key).join(", ")
-  return ["prompt", "json"].includes(type) ? value : ""
+  return ["prompt", "text", "integer", "json"].includes(type) ? value : ""
 }
 
 function launchable(id, type, { value, off }, editor) {
@@ -155,7 +164,7 @@ function Card({ id, type, data, selected }) {
   const outputs = Object.keys(outputsOf(type))
   const isSignal = ["signal", "alert", "kafka"].includes(type)
   const canLaunch = launchable(id, type, data, editor)
-  const sent = isStatic ? "data" : "data-trigger"
+  const sent = isStatic ? "data" : type === "button" ? "trigger" : "data-trigger"
   const updateInternals = useUpdateNodeInternals()
   const shape = `${collapsed} ${outputs.join()} ${Object.keys(entries).map(name => name + inputs.has(`${id}@${name}`)).join()}`
   useEffect(() => updateInternals(id), [id, shape, updateInternals])
@@ -164,7 +173,7 @@ function Card({ id, type, data, selected }) {
   const place = (index, count) => ({ position: "absolute", insetInline: 0, top: `${(index + 1) * 100 / (count + 1)}%`, height: 0, padding: 0, minHeight: 0 })
   return (
     <div data-node={id} style={{ "--family": FAMILIES[family].color }}
-      className={`planner-node ${["prompt", "json", "signal"].includes(type) ? "is-wide" : type === "schema" ? "is-schema" : type === "action" ? "has-fields" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
+      className={`planner-node ${["prompt", "text", "json", "signal"].includes(type) ? "is-wide" : type === "schema" ? "is-schema" : type === "action" ? "has-fields" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
       <div className={`node-header ${collapsed ? "rounded-b-md" : ""}`} onDoubleClick={() => touch || setData(id, { collapsed: !collapsed })}>
         {!touch && <button className="node-button nodrag" aria-label={collapsed ? t("Expand this node") : t("Collapse this node")} aria-expanded={!collapsed}
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}
@@ -184,8 +193,8 @@ function Card({ id, type, data, selected }) {
       </div>
       {!collapsed && <div className="py-1.5 space-y-1">
         {outputs.map(output => <Socket key={output} type="source" name={output} kind={sent}
-          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: actionOf(value)?.passes ? t("Text") : t("Result"), math: t("Result"), bool: "1 / 0", cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", foreach: t("Item"), collect: formatOf(data) === "json" ? t("List") : t("Text"), split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
-        {touch && type !== "preview" ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
+          label={outputsOf(type)[output] ?? { agent: t("Answer"), action: actionOf(value)?.passes ? t("Text") : t("Result"), math: t("Result"), bool: "1 / 0", integer: t("Number"), text: t("Text"), button: t("Trigger"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", foreach: t("Item"), collect: formatOf(data) === "json" ? t("List") : t("Text"), split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: t("Lines"), metric: t("Values") }[type] ?? t("Data")} />)}
+        {touch && !["preview", "button"].includes(type) ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
           : <div className="px-3 space-y-1"><Field id={id} type={type} data={data} /></div>}
         {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={title}>
           {!touch && <SocketField id={id} name={input} label={title} params={data.params} action={value} />}

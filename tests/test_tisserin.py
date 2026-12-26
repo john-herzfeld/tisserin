@@ -360,7 +360,7 @@ def test_cron_chain_with_union(client):
     assert prompt == "Read the news"
     finish(client, id=step, result="two flaws", url="https://tool/1")
     [(prompt, step)] = received(second)
-    assert prompt == f"Sum up\n\nOutput of {first}:\n\ntwo flaws"
+    assert prompt == "Sum up\ntwo flaws"
     finish(client, id=step, result="over")
     [run] = runs(client, w, status="done")  # the missed time left once
     assert [(s["value"], s["status"]) for s in run["steps"]] == [(first, "done"), ("", "done"), (second, "done")]
@@ -426,7 +426,7 @@ def test_union_waits_for_all_branches(client):
     finish(client, id=from_b, status="failed", error="no")
     runs(client, w, status="failed")
     finish(client, id=from_b, result="B")
-    assert received(c)[0][0] == f"Output of {a}:\n\nA\n\nOutput of {b}:\n\nB"
+    assert received(c)[0][0] == "A\nB"
 
 
 def test_union_without_waiting(client):
@@ -606,7 +606,7 @@ def test_sources(client, monkeypatch):
     start(client, w, "c")
     assert received(direct)[0][0] == "weather: é"
     text = received(merged)[0][0]
-    assert "Metric up:\n\nweather: é" in text and 'JSON:\n\n{"a": 1}' in text and "Date and time" in text
+    assert "weather: é" in text and '{"a": 1}' in text and ":\n\n" not in text
     broken = save(client, graph({"h": ("metric", "down"), "a": ("agent", "echo")}, "h>a"), False).json()
     start(client, broken, "h")
     assert "500" in runs(client, broken, status="failed")[0]["steps"][0]["error"]
@@ -662,7 +662,7 @@ def test_filters(client):
                "a": ("agent", merged)}, "s>l", "l>f@trigger", "s>k", "k>f@aggregate", "p>f@aggregate", "f>a")
     save(client, with_params(with_params(g, "k", field="text"), "l", field="text"))
     announce(client, "github.issue", ISSUE)
-    assert received(passed)[0][0] == "it breaks" and received(merged)[0][0] == "Sort\n\nSignal github.issue:\n\nit breaks"
+    assert received(passed)[0][0] == "it breaks" and received(merged)[0][0] == "Sort\nit breaks"
     assert not runs(client, stopped, 0)
     start(client, stopped, "s")  # asked for: the run is there, and says where it stopped
     assert [s["status"] for s in runs(client, stopped, status="done")[0]["steps"]] == ["skipped"]
@@ -691,7 +691,7 @@ def test_collect_waits_for_some_time(client):
     alert(client, folder="lab", host="mars", status="resolved")
     db.query("UPDATE held SET due_at = due_at - interval '1 hour' WHERE workflow_id = %s", w["id"])
     text = received(name)[0][0]
-    assert text.startswith("Sort\n\n2 grouped") and text.count("Resolved since") == 1 and "venus" in text
+    assert text.startswith("Sort\n2 grouped") and text.count("Resolved since") == 1 and "venus" in text
     assert db.one("SELECT context FROM runs WHERE workflow_id = %s ORDER BY created_at DESC LIMIT 1", w["id"])["context"]["host"] == "mars|venus"
     alert(client, folder="lab", host="mars")
     assert until(lambda: db.query("SELECT 1 FROM held WHERE workflow_id = %s", w["id"]))
@@ -871,7 +871,7 @@ def test_alert_brings_its_logs_and_metrics(client, grafana):
     assert save(client, g).status_code == 200
     alert(client, "disk", folder="other", host='ma"rs')
     text = received(name)[0][0]
-    assert text.index("Grafana alert") < text.index("first") < text.index("second") < text.index("Metric up")
+    assert text.index("first") < text.index("second") and "Grafana alert" not in text and "Metric up" not in text
     assert {q for _, q in grafana} == {'{host=~"ma\\"rs"}', 'up{host="ma\\"rs"}'}
 
 
@@ -1149,7 +1149,7 @@ def test_off_around_a_union(client):
               "c>q", "q>a", "a>u@trigger", "p>u@aggregate", "h>u@aggregate", "u>b")
     w = save(client, off(g, "a", "h")).json()
     start(client, w, "c")
-    assert received(last)[0][0] == "Read\n\nSum up"  # what the agent would have received, without the metric
+    assert received(last)[0][0] == "Read\nSum up"  # what the agent would have received, without the metric
     w = save(client, off(graph({"c": ("cron", "0 9 * * *"), "q": ("prompt", "Read"), "p": ("prompt", "Sum up"), "u": ("union", ""), "b": ("agent", last)},
                                "c>q", "q>u@trigger", "p>u@aggregate", "u>b"), "p")).json()
     start(client, w, "c")
@@ -1326,6 +1326,17 @@ def test_if_and_math_in_a_run(client):
     steps, _ = run("2")
     assert steps["i"]["status"] == "skipped" and "a" not in steps
     assert "not a number" in run("many", "failed")[0]["m"]["error"]
+
+
+def test_button_text_and_integer(client):
+    g = graph({"b": ("button", ""), "t": ("text", "a title"), "n": ("integer", "3"), "p": ("prompt", "Do it"), "u": ("union", ""), "z": ("preview", "")}, "b>u@trigger", "t>u@aggregate", "n>u@aggregate", "p>u@aggregate", "u>z")
+    w = save(client, g).json()  # turned on: it waits for a click
+    assert not db.query("SELECT 1 FROM triggers WHERE workflow_id = %s", w["id"])
+    start(client, w, "b")
+    [run] = runs(client, w, status="done")
+    assert outputs(client, run)[-1] == "Do it\na title\n3"
+    check = lambda value: value_error(Node(id="n", type="integer", value=value))
+    assert check("-12") is None and check("0") is None and check("1.5") == check("") == check("x") == "Type a whole number."
 
 
 def test_bool_says_whether_there_is_something():

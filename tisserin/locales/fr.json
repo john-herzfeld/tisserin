@@ -11,20 +11,5 @@
   "Untitled": "Sans titre",
   "{alert} silenced for {hours} h": "{alert} en sourdine pour {hours} h",
   "{count} grouped": "{count} regroupés",
-  "… and {count} more series": "… et {count} autres séries",
-  "JSON": "JSON",
-  "Schema": "Schéma",
-  "Data": "Data",
-  "Result": "Résultat",
-  "Text": "Texte",
-  "Item": "Élément",
-  "Number": "Nombre",
-  "Signal {name}": "Signal {name}",
-  "Grafana alert": "Alerte de Grafana",
-  "Logs {name}": "Logs {name}",
-  "Metric {name}": "Métrique {name}",
-  "Result of {name}": "Résultat de {name}",
-  "Output of {name}": "Sortie de {name}",
-  "Date and time": "Date et heure",
-  "Message of {name}": "Message de {name}"
+  "… and {count} more series": "… et {count} autres séries"
 }

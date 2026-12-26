@@ -17,8 +17,8 @@ def sync(conn, workflow_id: int, graph: Graph, enabled: bool) -> None:
     before = {(r["node_id"], r["type"], r["value"]): r["next_at"] for r in conn.execute(
         "DELETE FROM triggers WHERE workflow_id = %s RETURNING *", (workflow_id,))}
     for node, output in graph.sources() if enabled else []:
-        if node.type == "collect" or node.off:
-            continue  # started by what reaches it, or not at all
+        if node.type in ("collect", "button") or node.off:
+            continue  # started by what reaches it, by a click, or not at all
         kind, value = node.type, output or node.value
         at, now = before.get((node.id, kind, value)), datetime.now(timezone.utc)
         if kind == "event" and (at is None or at > now):  # the same output may now wait for another event
