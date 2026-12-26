@@ -6,7 +6,6 @@ import { Editor } from "./nodes.jsx"
 import { Search } from "./pick.jsx"
 import { settings, t } from "./settings.js"
 
-const LABEL = settings.logLabel
 /** A simple query: a source, and a text to find. null when it is richer than that. */
 export function parseLogs(query) {
   const found = query.trim().match(/^\{(\w+)="([^"\\]*)"\}(?:\s*\|=\s*("(?:[^"\\]|\\.)*"))?$/)
@@ -16,7 +15,7 @@ export function parseLogs(query) {
     return null
   }
 }
-export const buildLogs = ({ label = LABEL, source, text }) => `{${label}="${source}"}${text ? ` |= ${JSON.stringify(text)}` : ""}`
+export const buildLogs = ({ label = settings.logLabel, source, text }) => `{${label}="${source}"}${text ? ` |= ${JSON.stringify(text)}` : ""}`
 
 const SPANS = [["15", "15 min"], ["60", "1 h"], ["360", "6 h"], ["1440", "24 h"], ["10080", t("{n} d", { n: 7 })]]
 
@@ -42,7 +41,7 @@ export function LogsField({ id, data }) {
   const minutes = params.minutes || "60"
   if (!value) return <Search label={t("Search the logs of…")} empty={monitoring.logsError || t("Loading…")}
     pick={source => setValue(id, buildLogs({ source, text: "" }))}
-    choices={[...known.filter(f => f.name === LABEL).map(f => ({ value: `{{${f.name}}}`, title: t("From the start") })),
+    choices={[...known.filter(f => f.name === settings.logLabel).map(f => ({ value: `{{${f.name}}}`, title: t("From the start") })),
       ...monitoring.sources.map(name => ({ value: name, title: name }))]} />
   return <>
     {plan ? <label className="input input-sm w-full nodrag"><span className="label">{t("Text")}</span>

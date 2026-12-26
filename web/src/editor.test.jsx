@@ -76,6 +76,10 @@ globalThis.fetch = async (url, { method, body }) => {
   if (path.startsWith("try")) return json(200, { text: "one line" })
   if (path.startsWith("cron")) return json(200, "2026-12-25T08:00:00Z")
   if (path.includes("/steps/")) return json(200, { input: "Go", output: "all good", error: "", url: "" })
+  if (path === "config") return json(200, { ...server.offer })
+  if (path === "changes") return json(200, server.changes)
+  if (path === "settings" && method === "GET") return json(200, server.settings)
+  if (path.startsWith("settings") || path.startsWith("changes/")) return { ...json(204), ok: true }
   if (path === "schemas") return json(200, server.schemas ?? [])
   if (path.startsWith("schemas/")) {
     const [, name, check] = path.split("/"), effects = server.effects ?? []
@@ -219,10 +223,10 @@ test("tabs keep their changes, and open again", async () => {
   await act(async () => root.unmount())
   server.workflows.splice(1, 1) // deleted meanwhile
   await mount()
-  assert.deepEqual(all("[role=tab]").map(t => t.textContent), ["All", "News"])
+  assert.deepEqual(all("[role=tab]").map(t => t.textContent), ["All", "News", "Settings"])
   assert.equal(document.querySelector("textarea").value, "Hello")
   await click(button("Close News"))
-  assert.deepEqual(all("[role=tab]").map(t => t.textContent), ["All"])
+  assert.deepEqual(all("[role=tab]").map(t => t.textContent), ["All", "Settings"])
 })
 
 test("refused: the error is on the node, the workflow stays off", async () => {
@@ -1069,6 +1073,41 @@ test("with a finger: a node is set in a sheet, and only moves when selected", as
   await click(button("Save"))
   assert.equal(saves()[0].graph.nodes[1].value, "Good evening")
   touch.set(false)
+})
+
+test("settings: an agent is changed, its secret stays hidden, and the editor follows", async () => {
+  const service = (values, secret = "") => ({ values, secret, hasSecret: !!secret })
+  const before = settings.agents
+  server.offer = { agents: [{ slug: "guard", name: "Guard" }] }
+  server.changes = [{ id: 4, kind: "setting", about: "Agents", name: "guard", author: "ana", created_at: "2026-12-25T08:00:00Z", removed: false, current: true },
+    { id: 3, kind: "setting", about: "Agents", name: "guard", author: "", created_at: "2026-12-24T08:00:00Z", removed: false, current: false }]
+  server.settings = { editable: true, actions: [], signals: [], calendars: [], languages: ["en", "fr"],
+    agents: [{ slug: "guard", name: "Guard", used: ["News"], by: "http", url: "https://a.example/run", headers: ["Authorization"] }, { slug: "local", name: "Local", used: [], by: "command", command: "claude" }],
+    services: { grafana: service({ GRAFANA_URL: "https://g.example", GRAFANA_FOLDER: "", GRAFANA_GROUP_BY: "" }, "GRAFANA_TOKEN"), loki: service({ LOKI_URL: "" }), prometheus: service({ PROMETHEUS_URL: "" }), kafka: service({ KAFKA_BOOTSTRAP: "" }), email: service({ SMTP_HOST: "" }) },
+    general: { TISSERIN_WORKERS: "4" }, deployment: { version: "1", address: "http://x", accounts: "", users: [], token: true, webhookToken: true, plugins: [], answers: [] } }
+  const last = method => calls.findLast(([m]) => m === method)
+  await mount()
+  await click(button("Settings"))
+  assert.ok(!button("Edit Local")) // a command is set at deployment
+  await click(button("Edit Guard"))
+  assert.ok(button("Remove").disabled && document.querySelector("[aria-label=Value]").disabled)
+  await type(document.querySelector("[aria-label=Address]"), "https://a.example/other")
+  await click(button("Save"))
+  assert.deepEqual(last("PUT").slice(1), ["settings/agents/guard", { name: "Guard", by: "http", url: "https://a.example/other", topic: "", fields: "", new: false, headers: [{ name: "Authorization", value: null }] }])
+  assert.equal(settings.agents[0].name, "Guard")
+  await click(button("Add an agent"))
+  await type(document.querySelector("[aria-label=Name]"), "Night Reader")
+  assert.equal(document.querySelector("[aria-label=Identifier]").value, "night-reader")
+  await click(all(".config-nav button").find(b => b.textContent.startsWith("Connections")))
+  await click(button("Edit Grafana"))
+  await click(button("Replace"))
+  await type(document.querySelector("[aria-label=Token]"), "new")
+  await click(button("Save"))
+  assert.deepEqual(last("PUT").slice(1), ["settings", { GRAFANA_TOKEN: "new" }]) // only what changed
+  await click(button("History"))
+  await click(button("Restore"))
+  assert.equal(last("POST")[1], "changes/3/restore")
+  settings.agents = before
 })
 
 test("nodes that cannot work here are not offered", async () => {

@@ -28,11 +28,14 @@ def work(role: str) -> None:
     import signal
     import threading
 
-    from . import db
+    from . import db, settings
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per address, with its parameters: they may be secret
     db.pool.open(wait=True)
     db.migrate()
+    settings.current.begin()
+    follower = settings.Follower()
+    follower.start()
     if role == "engine":
         from . import engine
         engine.upgrade()
@@ -46,6 +49,7 @@ def work(role: str) -> None:
     service.start()
     ended.wait()
     service.stop()
+    follower.stop()
     os._exit(0)  # without waiting for an address that has not answered
 
 
@@ -117,6 +121,8 @@ def main(arguments: list[str] | None = None) -> None:
     try:
         if args.command == "health":
             return health()
+        from . import settings
+        settings.current.follow()
         print(json.dumps(workflows(), ensure_ascii=False, indent=1, default=str) if args.command == "workflows" else schedule(args.workflow, args.cron))
     finally:
         if opened:

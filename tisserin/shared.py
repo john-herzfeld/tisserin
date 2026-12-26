@@ -120,10 +120,11 @@ def using(conn, name: str, lock: str = "") -> list[dict]:
 
 
 def everything(conn) -> list[dict]:
-    return conn.execute("SELECT name, content, version FROM schemas ORDER BY lower(name), name").fetchall()
+    rows = conn.execute("SELECT name, content, version FROM schemas ORDER BY lower(name), name").fetchall()
+    return [{**row, "workflows": [w["name"] for w in using(conn, row["name"])]} for row in rows]
 
 
-def change(conn, name: str, new: Schema, keep: bool) -> list[dict]:
+def change(conn, name: str, new: Schema, keep: bool, author: str = "") -> list[dict]:
     """What a new version does to each workflow that uses it; keep: does it. Unknown when there is no such version."""
     if keep:
         conn.execute(LOCK)
@@ -142,17 +143,17 @@ def change(conn, name: str, new: Schema, keep: bool) -> list[dict]:
     if keep:
         conn.execute("""INSERT INTO schemas (name, content) VALUES (%s, %s)
                         ON CONFLICT (name) DO UPDATE SET content = EXCLUDED.content, version = schemas.version + 1""", (name, new.content))
-        conn.execute("INSERT INTO changes (kind, name, content) VALUES ('schema', %s, %s)", (name, new.content))
+        conn.execute("INSERT INTO changes (kind, name, content, author) VALUES ('schema', %s, %s, %s)", (name, new.content, author))
     return found
 
 
-def remove(conn, name: str) -> None:
+def remove(conn, name: str, author: str = "") -> None:
     """ValueError when a workflow uses it."""
     conn.execute(LOCK)
     if used := using(conn, name):
         raise ValueError(t("Used by {names}.", names=", ".join(w["name"] for w in used)))
     if conn.execute("DELETE FROM schemas WHERE name = %s", (name,)).rowcount:
-        conn.execute("INSERT INTO changes (kind, name) VALUES ('schema', %s)", (name,))
+        conn.execute("INSERT INTO changes (kind, name, author) VALUES ('schema', %s, %s)", (name, author))
 
 
 def filled(conn, graph: Graph) -> None:

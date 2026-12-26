@@ -11,7 +11,7 @@ from cronsim import CronSim, CronSimError
 from pydantic import BaseModel, Field, model_validator
 
 from . import config, mail
-from .config import SLUG, VARIABLE, ZONE
+from .config import SLUG, VARIABLE
 from .i18n import t
 from .texts import MAX_BYTES
 
@@ -405,19 +405,19 @@ def key_value(operation: str, text: str, key: str, value: str = "") -> str | Non
 
 
 def timestamp() -> str:
-    return datetime.now(ZONE).isoformat(timespec="minutes")
+    return datetime.now(config.ZONE).isoformat(timespec="minutes")
 
 
 def next_time(kind: str, value: str, after: datetime | None = None) -> datetime | None:
     """The next time, in the configured time zone; None when it is past. ValueError when the value is wrong."""
     after = after or datetime.now(timezone.utc)
     if kind == "date":
-        at = datetime.strptime(value, "%Y-%m-%dT%H:%M").replace(tzinfo=ZONE)
+        at = datetime.strptime(value, "%Y-%m-%dT%H:%M").replace(tzinfo=config.ZONE)
         return at if at > after else None
     if len(value.split()) != 5:
         raise ValueError("five fields expected")
     try:
-        return next(CronSim(value, after.astimezone(ZONE)))
+        return next(CronSim(value, after.astimezone(config.ZONE)))
     except (CronSimError, StopIteration) as error:
         raise ValueError(str(error)) from error
 

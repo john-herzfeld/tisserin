@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import __version__, calendars, config, db, kafka, listeners, monitoring, queues, shared, sso, triggers
+from . import __version__, calendars, config, db, kafka, listeners, monitoring, probes, queues, settings, shared, sso, triggers
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
 from .graph import ENDS, NOW, OUTPUTS, READ, TIMES, Graph, Node, activation_errors, next_time, structure_errors, value_error
 from .i18n import LANG, MESSAGES, t
@@ -38,10 +38,14 @@ async def lifespan(_: FastAPI):
         log.warning("plug-in %s: %s", problem["file"], problem["text"])
     db.pool.open(wait=True)
     db.migrate()
-    listening = [listeners.Listener(), listeners.Reader()] if config.KAFKA else []
+    settings.current.begin()
+    follower = settings.Follower()
+    follower.start()
+    listening = [listeners.Listener(), listeners.Reader()]
     for listener in listening:
         listener.start()
     yield
+    follower.stop()
     for listener in listening:
         listener.stopping.set()
     for listener in listening:
@@ -87,6 +91,16 @@ def check_tool(request: Request) -> None:
     given = request.headers.get("authorization", "").removeprefix("Bearer ") or request.query_params.get("token", "")
     if not same(given, WEBHOOK_TOKEN):
         raise refuse(401, "wrong token")
+
+
+def who(request: Request) -> str:
+    """The person, for the history: known when they signed in with their account."""
+    cookie = request.cookies.get(COOKIE, "")
+    entry = sso.entry_of(cookie.partition(".")[0]) if config.OIDC_ISSUER and sso.is_open(cookie) else ""
+    return "" if entry == "*" else entry
+
+
+Who = Annotated[str, Depends(who)]
 
 
 async def content_of(request: Request) -> object:
@@ -358,12 +372,12 @@ def save_workflow(workflow_id: int, new: Workflow):
 SchemaName = Annotated[str, Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$")]
 
 
-def change_schema(name: str, new: shared.Schema, keep: bool) -> list[dict]:
+def change_schema(name: str, new: shared.Schema, keep: bool, author: str = "") -> list[dict]:
     if problem := shared.error(new.content):
         raise refuse(422, problem)
     with db.pool.connection() as conn:
         try:
-            return shared.change(conn, name, new, keep)
+            return shared.change(conn, name, new, keep, author)
         except shared.Unknown:
             raise refuse(409, t("This schema was saved elsewhere since you opened it.") if new.version else t("This name is taken."))
 
@@ -381,18 +395,163 @@ def check_schema(name: SchemaName, new: shared.Schema):
 
 
 @private.put("/schemas/{name}")
-def save_schema(name: SchemaName, new: shared.Schema):
+def save_schema(name: SchemaName, new: shared.Schema, author: Who):
     """Saves it for all the workflows that use it, and says what changed in each."""
-    return change_schema(name, new, True)
+    return change_schema(name, new, True, author)
 
 
 @private.delete("/schemas/{name}", status_code=204)
-def delete_schema(name: SchemaName):
+def delete_schema(name: SchemaName, author: Who):
     with db.pool.connection() as conn:
         try:
-            shared.remove(conn, name)
+            shared.remove(conn, name, author)
         except ValueError as error:
             raise refuse(409, str(error))
+
+
+# --- settings ------------------------------------------------------------------------
+
+class Header(BaseModel):
+    name: str = Field("", max_length=100)
+    value: str | None = Field(None, max_length=5000)  # absent: the one it has
+
+
+class Tool(BaseModel):
+    """An agent, an action, a signal or a calendar."""
+    name: str = Field("", max_length=80)
+    by: Literal["http", "kafka"] = "http"
+    url: str = Field("", max_length=5000)
+    headers: list[Header] = Field([], max_length=20)
+    topic: str = Field("", max_length=250)
+    fields: str = Field("", max_length=5000)
+    new: bool = False
+
+
+Kind = Literal["agents", "actions", "signals", "calendars"]
+Slug = Annotated[str, Path(max_length=125)]
+Values = dict[str, str | None]
+
+
+USES = {"agent": "agents", "action": "actions", "signal": "signals", "alert": "signals", "event": "calendars"}
+
+
+def workflows_using() -> dict[tuple[str, str], list[str]]:
+    """{(kind, slug): names of the workflows}"""
+    found: dict[tuple[str, str], list[str]] = {}
+    for row in db.query("SELECT name, graph FROM workflows WHERE deleted_at IS NULL ORDER BY lower(name)"):
+        slugs = {(USES[n["type"]], config.ALERT if n["type"] == "alert" else n.get("value", "").partition("/")[0]) for n in row["graph"]["nodes"] if n["type"] in USES}
+        for key in slugs:
+            found.setdefault(key, []).append(row["name"])
+    return found
+
+
+def attempt(call, *args):
+    try:
+        return call(*args)
+    except settings.Refused as error:
+        raise refuse(422, str(error))
+
+
+def check_editable() -> None:
+    if not settings.CIPHER:
+        raise refuse(409, t("Set TISSERIN_KEY to change the settings here."))
+
+
+def keep(changes: dict[str, str | None], author: str) -> None:
+    zone = config.ZONE.key
+    attempt(settings.save, changes, author)
+    if config.ZONE.key != zone:
+        with db.pool.connection() as conn:
+            triggers.retime(conn)
+
+
+@private.get("/settings")
+def read_settings():
+    """All of them, without the secrets: only whether they are set."""
+    values, uses = settings.everything(), workflows_using()
+
+    def tools(kind: str) -> list[dict]:
+        found = [{"slug": slug, "name": config.title(slug.rpartition(".")[2], slug), "used": uses.get((kind, slug), []),
+                  **({"by": "signal", "fields": value} if kind == "signals" else settings.cut(value))} for slug, (_, value) in settings.declared(kind, values).items()]
+        if kind == "actions":
+            found += [{"slug": slug, "name": target.title or config.title(slug.rpartition(".")[2], slug), "used": uses.get((kind, slug), []), "by": "plugin" if slug in config.PLUGINS else "built-in"}
+                      for slug, target in config.ACTIONS.items() if slug not in {f["slug"] for f in found}]
+        return sorted(found, key=lambda f: f["name"].lower())
+    services = {name: {"values": {key: values.get(key, "").strip() for key in (address, *others)}, "secret": secret, "hasSecret": bool(values.get(secret, "").strip())}
+                for name, (address, others, secret) in settings.SERVICES.items()}
+    return {"editable": bool(settings.CIPHER), **{kind: tools(kind) for kind in settings.TOOLS}, "services": services,
+            "general": {name: values.get(name, "").strip() or default for name, default in settings.GENERAL.items()} | {"TISSERIN_TIMEZONE": config.ZONE.key, "TISSERIN_DATA_LANG": config.DATA_LANG},
+            "languages": ["en", *sorted(f.stem for f in (File(__file__).parent / "locales").glob("*.json"))],
+            "deployment": {"version": __version__, "address": config.PUBLIC_URL, "accounts": config.OIDC_ISSUER, "users": sorted(config.OIDC_USERS), "token": bool(TOKEN), "webhookToken": bool(WEBHOOK_TOKEN),
+                           "plugins": sorted(config.PLUGINS), "answers": sorted(config.ANSWERS)}}
+
+
+@private.put("/settings", status_code=204)
+def save_values(values: Values, author: Who):
+    """The settings of a service, or the general ones."""
+    check_editable()
+    keep(attempt(settings.values_of, values), author)
+
+
+@private.post("/settings/services/{name}/test", status_code=204)
+def try_service(name: Literal["grafana", "loki", "prometheus", "kafka", "email"], values: Values):
+    changes = attempt(settings.values_of, values)
+    probe(probes.service, name, attempt(settings.build, {**settings.everything(), **changes}))
+
+
+def probe(call, *args) -> None:
+    try:
+        call(*args)
+    except (*monitoring.ERRORS, OSError) as error:
+        raise refuse(502, str(error) or type(error).__name__)
+
+
+@private.put("/settings/{kind}/{slug}", status_code=204)
+def save_tool(kind: Kind, slug: Slug, tool: Tool, author: Who):
+    check_editable()
+    keep(attempt(settings.tool, kind, slug, tool.model_dump(), tool.new), author)
+
+
+@private.post("/settings/{kind}/{slug}/test", status_code=204)
+def try_tool(kind: Literal["agents", "actions", "calendars"], slug: Slug, tool: Tool):
+    changes = attempt(settings.tool, kind, slug, tool.model_dump(), tool.new)
+    probe(probes.target, kind, slug, attempt(settings.build, {**settings.everything(), **changes}))
+
+
+@private.delete("/settings/{kind}/{slug}", status_code=204)
+def delete_tool(kind: Kind, slug: Slug, author: Who):
+    check_editable()
+    if names := workflows_using().get((kind, slug)):
+        raise refuse(409, t("Used by {names}.", names=", ".join(names)))
+    keep(attempt(settings.tool, kind, slug, None), author)
+
+
+@private.get("/changes")
+def list_changes():
+    """The last ones, without what they hold. current: what is in use now."""
+    rows = db.query("""SELECT id, kind, name, author, created_at, content IS NULL AS removed, id = max(id) OVER (PARTITION BY kind, name) AS current
+                       FROM changes ORDER BY id DESC LIMIT 200""")
+    return [{**row, "about": about, "name": name} for row in rows for about, name in [settings.label(row["kind"], row["name"])]]
+
+
+@private.get("/changes/{change_id}/schema")
+def read_change(change_id: int):
+    """A schema as it was, to look at it before saving it again."""
+    found = db.one("SELECT name, content FROM changes WHERE id = %s AND kind = 'schema' AND content IS NOT NULL", change_id)
+    if not found:
+        raise refuse(404, "not found")
+    return found
+
+
+@private.post("/changes/{change_id}/restore", status_code=204)
+def restore_setting(change_id: int, author: Who):
+    check_editable()
+    try:
+        with db.pool.connection() as conn:
+            changes = settings.as_it_was(conn, change_id)
+    except LookupError:
+        raise refuse(404, "not found")
+    keep(changes, author)
 
 
 def cancel(conn, where: str, value: object) -> None:

@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 
 
 from tisserin import app as web, config, db, engine, mail, monitoring, queues, sso, triggers
@@ -859,7 +860,7 @@ def grafana(monkeypatch):
         }.get(url.path)})
     server, address = serve(handle)
     for name in ("GRAFANA", "LOKI", "PROMETHEUS"):
-        monkeypatch.setattr(monitoring, name, address)
+        monkeypatch.setattr(config, name, address)
     yield seen
     server.shutdown()
 
@@ -1472,7 +1473,7 @@ def read(topic, wanted=lambda _: True):
     from confluent_kafka import Consumer
 
     from tisserin import kafka
-    consumer = Consumer({**kafka.SERVERS, "group.id": uuid.uuid4().hex, "auto.offset.reset": "earliest"})
+    consumer = Consumer({**kafka.servers(), "group.id": uuid.uuid4().hex, "auto.offset.reset": "earliest"})
     consumer.subscribe([topic])
     try:
         return until(lambda: (m := consumer.poll(0.5)) and not m.error() and wanted(found := json.loads(m.value())) and found, 30)
@@ -1515,7 +1516,7 @@ def produce(topic, value, partition=0):
     from confluent_kafka import Producer
 
     from tisserin import kafka
-    producer = Producer(kafka.SERVERS)
+    producer = Producer(kafka.servers())
     producer.produce(topic, value if isinstance(value, bytes | None) else json.dumps(value).encode(), partition=partition)
     assert not producer.flush(10)
 
@@ -1666,3 +1667,95 @@ def test_a_shared_schema_changes_in_all_its_workflows(client):
     made = client.post("/api/workflows", json={"name": "Imported", "graph": with_params(graph({"s": ("schema", old)}), "s", schema=name)}).json()
     assert of(made, "s") == {"id": "s", "type": "schema", "value": old}
     assert [c["content"] for c in db.query("SELECT content FROM changes WHERE name = %s ORDER BY id", name)] == [old, new["content"], gone["content"], None]
+
+
+# --- settings ---------------------------------------------------------------------------
+
+@pytest.fixture
+def configured(client):
+    """What a test changes in the settings is put back."""
+    from tisserin import settings
+    with db.pool.connection() as conn:
+        before = settings.stored(conn)
+    yield settings
+    with db.pool.connection() as conn:
+        after = settings.stored(conn)
+    settings.save({name: before.get(name) for name in {*before, *after} if before.get(name) != after.get(name)}, "")
+
+
+def test_settings_come_from_the_environment_once_and_stay_secret(client, configured):
+    found = client.get("/api/settings").json()
+    assert found["editable"] and found["agents"]
+    rows = db.query("SELECT name, value FROM settings")
+    assert "KAFKA_BOOTSTRAP" in {r["name"] for r in rows} and not any("localhost:9092" in (r["value"] or "") for r in rows)
+    assert not [r for r in rows if r["name"] in ("DATABASE_URL", "TISSERIN_KEY", "TISSERIN_TOKEN")]
+    count = len(db.query("SELECT 1 FROM changes"))
+    configured.Settings().begin()
+    assert len(db.query("SELECT 1 FROM changes")) == count
+
+
+def test_an_agent_is_added_changed_and_removed_from_the_page(client, configured):
+    agent = {"name": "Night guard", "by": "http", "url": "https://agents.example/run", "headers": [{"name": "Authorization", "value": "Bearer s3cret"}], "new": True}
+    assert client.put("/api/settings/agents/night-guard", json=agent).status_code == 204
+    assert config.AGENTS["night-guard"].headers == {"Authorization": "Bearer s3cret"}
+    assert {"slug": "night-guard", "name": "Night guard"} in client.get("/api/config").json()["agents"]
+    answer = client.get("/api/settings")
+    assert "s3cret" not in answer.text and "s3cret" not in client.get("/api/changes").text
+    assert next(a for a in answer.json()["agents"] if a["slug"] == "night-guard")["headers"] == ["Authorization"]
+    assert client.put("/api/settings/agents/night-guard", json=agent).status_code == 422  # taken
+    kept = {**agent, "new": False, "headers": [{"name": "Authorization"}]}
+    assert client.put("/api/settings/agents/night-guard", json={**kept, "url": "https://agents.example/other"}).status_code == 204
+    assert config.AGENTS["night-guard"].headers == {"Authorization": "Bearer s3cret"}
+    assert client.put("/api/settings/agents/night-guard", json={**kept, "url": "https://elsewhere.example/run"}).status_code == 422
+    for wrong in ("claude -p", "ftp://x", "https://a.example | X: y"):
+        assert client.put("/api/settings/agents/night-guard", json={**kept, "url": wrong}).status_code == 422
+    assert client.delete("/api/settings/agents/night-guard").status_code == 204 and "night-guard" not in config.AGENTS
+    configured.Settings().begin()
+    assert "night-guard" not in config.AGENTS
+
+
+def test_an_agent_in_use_is_not_removed(client, configured):
+    slug = "kept-one"
+    client.put(f"/api/settings/agents/{slug}", json={"url": "https://agents.example/run", "new": True})
+    db.query("INSERT INTO workflows (name, graph) VALUES ('Uses it', %s) RETURNING id", Jsonb({"nodes": [{"id": "a", "type": "agent", "value": slug}], "edges": []}))
+    try:
+        answer = client.delete(f"/api/settings/agents/{slug}")
+        assert answer.status_code == 409 and "Uses it" in answer.text
+    finally:
+        db.query("DELETE FROM workflows WHERE name = 'Uses it' RETURNING id")
+
+
+def test_wrong_settings_are_refused_and_change_nothing(client, configured):
+    zone = config.ZONE
+    for wrong in ({"TISSERIN_TIMEZONE": "Mars/Base"}, {"TISSERIN_WORKERS": "many"}, {"TISSERIN_DATA_LANG": "xx"}, {"TISSERIN_TOKEN": "mine"}, {"DATABASE_URL": "x"}):
+        assert client.put("/api/settings", json=wrong).status_code == 422
+    assert config.ZONE is zone
+    assert client.put("/api/settings", json={"TISSERIN_WORKERS": "7", "TISSERIN_TIMEZONE": "Asia/Tokyo"}).status_code == 204
+    assert (config.WORKERS, config.ZONE.key) == (7, "Asia/Tokyo")
+
+
+def test_a_secret_never_follows_another_address(client, configured):
+    put = lambda values: client.put("/api/settings", json=values).status_code
+    assert put({"LOKI_URL": "http://one:3100", "LOKI_TOKEN": "first"}) == 204
+    assert put({"LOKI_URL": "http://two:3100"}) == 422 and put({"LOKI_URL": "http://two:3100", "LOKI_TOKEN": None}) == 422
+    assert put({"LOKI_URL": "http://two:3100", "LOKI_TOKEN": "second"}) == 204
+    changes = client.get("/api/changes").json()
+    old = [c["id"] for c in changes if c["name"] in ("LOKI_URL", "LOKI_TOKEN") and not c["current"]][:2]
+    for change in old:  # the address alone or the token alone: both come back
+        put({"LOKI_URL": "http://two:3100", "LOKI_TOKEN": "second"})
+        assert client.post(f"/api/changes/{change}/restore").status_code == 204
+        assert (config.LOKI, config.LOKI_TOKEN) == ("http://one:3100", "first")
+
+
+def test_without_a_key_the_settings_are_only_shown(client, monkeypatch):
+    from tisserin import settings
+    monkeypatch.setattr(settings, "CIPHER", None)
+    assert client.get("/api/settings").json()["editable"] is False
+    assert client.put("/api/settings", json={"TISSERIN_WORKERS": "9"}).status_code == 409
+
+
+def test_a_connection_is_tried_before_it_is_saved(client, configured):
+    assert client.post("/api/settings/services/kafka/test", json={}).status_code == 204
+    before = config.LOKI
+    assert client.post("/api/settings/services/loki/test", json={"LOKI_URL": "http://127.0.0.1:9"}).status_code == 502
+    assert config.LOKI == before

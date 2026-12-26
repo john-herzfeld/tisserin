@@ -17,11 +17,25 @@ class Worker(Service):
     def __init__(self) -> None:
         super().__init__(queues.TASKS)
         self.tools = Tools()
-        for _ in range(config.WORKERS):
-            self.repeat(self.work, rings=True)
+        for place in range(config.WORKERS):
+            self.add_place(place)
+        self.repeat(self.grow)
         for _ in range(LIGHT):
             self.repeat(self.light_work, rings=True)
         self.repeat(self.stop_cancelled, rings=True)
+
+    def add_place(self, place: int) -> None:
+        """One thing at a time; at rest when the settings ask for fewer places."""
+        def work() -> bool:
+            return place < config.WORKERS and self.work()
+        self.places = place + 1
+        self.repeat(work, rings=True)
+
+    def grow(self) -> None:
+        """More places, when the settings ask for them."""
+        while self.places < config.WORKERS:
+            self.add_place(self.places)
+            self.threads[-1].start()
 
     def work(self, light: bool = False) -> bool:
         task = queues.take(self.id, light)

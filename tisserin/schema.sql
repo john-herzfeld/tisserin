@@ -197,3 +197,11 @@ CREATE TABLE IF NOT EXISTS changes (
     content text,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+-- Who saved it; empty: copied from the environment, or nobody signs in.
+ALTER TABLE changes ADD COLUMN IF NOT EXISTS author text NOT NULL DEFAULT '';
+
+-- The settings, by the name they have in the environment, encrypted (settings.py). NULL: taken away.
+CREATE TABLE IF NOT EXISTS settings (
+    name text PRIMARY KEY,
+    value text
+);

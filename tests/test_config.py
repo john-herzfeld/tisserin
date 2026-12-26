@@ -46,7 +46,7 @@ def test_a_wrong_plugin_says_why(text, said):
 
 def test_languages():
     assert t("Over {count} steps.", count=3) == "Over 3 steps."
-    code = "from tisserin.i18n import said, t; print(t('Alert'), said('Alert'), said('Unknown'))"
+    code = "from tisserin import config; from tisserin.i18n import said, t; print(t('Alert'), said('Alert'), said('Unknown'))"
     found = subprocess.run([sys.executable, "-c", code], env={"PATH": os.environ["PATH"], "TISSERIN_DATA_LANG": "fr", "PYTHONIOENCODING": "utf-8"},
                            capture_output=True, text=True)
     assert found.stdout.split() == ["Alert", "Alerte", "Unknown"]

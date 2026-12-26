@@ -5,16 +5,20 @@ import os
 from pathlib import Path
 
 
-def read(variable: str, default: str = "en") -> tuple[str, dict[str, str]]:
-    lang = os.environ.get(variable, "").strip().lower() or default
+def read(variable: str, lang: str) -> dict[str, str]:
     file = Path(__file__).with_name("locales") / f"{lang}.json"
     if lang != "en" and not (lang.isalpha() and file.is_file()):
         raise SystemExit(f"{variable}={lang}: no such language in tisserin/locales")
-    return lang, {} if lang == "en" else json.loads(file.read_text("utf-8"))
+    return {} if lang == "en" else json.loads(file.read_text("utf-8"))
 
 
-LANG, MESSAGES = read("TISSERIN_LANG")
-_, WRITTEN = read("TISSERIN_DATA_LANG", LANG)
+LANG = os.environ.get("TISSERIN_LANG", "").strip().lower() or "en"
+MESSAGES, WRITTEN = read("TISSERIN_LANG", LANG), {}
+
+
+def write(lang: str) -> None:
+    global WRITTEN
+    WRITTEN = read("TISSERIN_DATA_LANG", lang)
 
 
 def t(text: str, **values: object) -> str:

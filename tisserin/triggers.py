@@ -12,6 +12,13 @@ from .texts import clean
 STEP = re.compile(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):([A-Za-z0-9-]{1,40}(?:~\d+)?)")
 
 
+def retime(conn) -> None:
+    """The time zone changed: the hours of the workflows are those of the new one."""
+    for row in conn.execute("SELECT * FROM triggers WHERE type = ANY(%s) AND next_at IS NOT NULL FOR UPDATE", (list(TIMES),)).fetchall():
+        conn.execute("UPDATE triggers SET next_at = %s WHERE workflow_id = %s AND node_id = %s AND value = %s",
+                     (next_time(row["type"], row["value"]), row["workflow_id"], row["node_id"], row["value"]))
+
+
 def sync(conn, workflow_id: int, graph: Graph, enabled: bool) -> None:
     """Aligns the triggers with the graph. An unchanged start keeps its next time (or stays past)."""
     before = {(r["node_id"], r["type"], r["value"]): r["next_at"] for r in conn.execute(

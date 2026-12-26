@@ -10,7 +10,6 @@ from icalendar import Calendar
 from psycopg.types.json import Jsonb
 
 from . import config, db, queues
-from .config import ZONE
 from .graph import CATEGORY, END, START, Node
 from .i18n import said
 
@@ -24,7 +23,7 @@ def moment(value: date | datetime) -> datetime:
     """A day starts at midnight, and a time without a zone is one, in the configured time zone."""
     if not isinstance(value, datetime):
         value = datetime(value.year, value.month, value.day)
-    return value if value.tzinfo else value.replace(tzinfo=ZONE)
+    return value if value.tzinfo else value.replace(tzinfo=config.ZONE)
 
 
 def described(name: str, event) -> dict:
@@ -34,7 +33,7 @@ def described(name: str, event) -> dict:
     if is_day:  # the standard excludes the last day
         shown = first.isoformat(), max(first, last - timedelta(days=1)).isoformat()
     else:
-        shown = tuple(moment(at).astimezone(ZONE).isoformat(timespec="minutes") for at in (first, last))
+        shown = tuple(moment(at).astimezone(config.ZONE).isoformat(timespec="minutes") for at in (first, last))
     guests = event.get("ATTENDEE", [])
     guests = [str(g.params.get("CN") or re.sub("^mailto:", "", str(g), flags=re.I)) for g in (guests if isinstance(guests, list) else [guests])]
     text = {key: str(event.get(key.upper(), "")).strip() for key in ("summary", "location", "description", "url")}

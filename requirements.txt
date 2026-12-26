@@ -8,5 +8,6 @@ httpx==0.29.0
 pyyaml==6.0.5
 markdown-it-py==4.4.0
 tzdata
+cryptography==51.0.1
 icalendar==7.3.3
 recurring-ical-events==3.10.3

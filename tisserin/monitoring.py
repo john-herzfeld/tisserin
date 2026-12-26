@@ -8,13 +8,12 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from . import config
-from .config import GRAFANA, LOKI, PROMETHEUS, ZONE
 from .i18n import said, t
 from .web import fetch
 
 FIRING, RESOLVED, FOLDER = "firing", "resolved", "folder:"
 MAX_SERIES = 50
-HIDDEN = {"alertname", "grafana_folder", config.GRAFANA_GROUP_BY}
+HIDDEN = {"alertname", "grafana_folder"}
 ERRORS = (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError)
 # What the tools measure about themselves: at the end of the list.
 INTERNAL = ("go_", "process_", "prometheus_", "promhttp_", "pushgateway_", "scrape_", "net_")
@@ -28,11 +27,11 @@ def get(url: str, params: dict | None = None) -> dict | list:
     if url.startswith("/"):
         raise ValueError("not configured")
     headers = {}
-    if GRAFANA and url.startswith(GRAFANA):
+    if config.GRAFANA and url.startswith(config.GRAFANA):
         headers = bearer(config.GRAFANA_TOKEN)
-    elif LOKI and url.startswith(LOKI + "/loki/"):
+    elif config.LOKI and url.startswith(config.LOKI + "/loki/"):
         headers = bearer(config.LOKI_TOKEN) | ({"x-scope-orgid": config.LOKI_TENANT} if config.LOKI_TENANT else {})
-    elif PROMETHEUS and url.startswith(PROMETHEUS):
+    elif config.PROMETHEUS and url.startswith(config.PROMETHEUS):
         headers = bearer(config.PROMETHEUS_TOKEN)
     return json.loads(fetch(url, params, headers, explain=True))["data"]
 
@@ -44,7 +43,7 @@ def shown(labels: dict) -> str:
 def logs(query: str, minutes: int, lines: int = 200) -> str:
     """The last lines, oldest first."""
     now = time.time_ns()
-    data = get(f"{LOKI}/loki/api/v1/query_range", {"query": query, "limit": lines, "direction": "backward",
+    data = get(f"{config.LOKI}/loki/api/v1/query_range", {"query": query, "limit": lines, "direction": "backward",
                                                    "start": now - minutes * 60 * 10**9, "end": now})
     if data["resultType"] != "streams":
         raise ValueError("this query counts instead of reading lines")
@@ -52,12 +51,12 @@ def logs(query: str, minutes: int, lines: int = 200) -> str:
     found = sorted((int(ns), s["stream"].get(config.LOKI_LABEL, ""), line) for s in data["result"] for ns, line in s["values"])
     if not found:
         return said("No line in {minutes} min for {query}", minutes=minutes, query=query)
-    return "\n".join(f"{datetime.fromtimestamp(ns / 1e9, ZONE):%Y-%m-%d %H:%M:%S} {source} | {line}" for ns, source, line in found)
+    return "\n".join(f"{datetime.fromtimestamp(ns / 1e9, config.ZONE):%Y-%m-%d %H:%M:%S} {source} | {line}" for ns, source, line in found)
 
 
 def metric(query: str) -> str:
     """The current value; one line per series when there are several."""
-    data = get(f"{PROMETHEUS}/api/v1/query", {"query": query})
+    data = get(f"{config.PROMETHEUS}/api/v1/query", {"query": query})
     if data["resultType"] == "scalar":
         return str(data["result"][1])
     if data["resultType"] != "vector":
@@ -72,9 +71,9 @@ def metric(query: str) -> str:
 
 def metrics() -> list[dict]:
     """The metrics that exist. counter: only goes up, to be read over a period."""
-    described = get(f"{PROMETHEUS}/api/v1/metadata")
+    described = get(f"{config.PROMETHEUS}/api/v1/metadata")
     found = []
-    for name in get(f"{PROMETHEUS}/api/v1/label/__name__/values"):
+    for name in get(f"{config.PROMETHEUS}/api/v1/label/__name__/values"):
         if name.endswith(("_created", "_bucket")):
             continue
         about = (described.get(name) or described.get(name.removesuffix("_total").removesuffix("_count").removesuffix("_sum")) or [{}])[0]
@@ -85,7 +84,7 @@ def metrics() -> list[dict]:
 def metric_labels(name: str) -> dict[str, list[str]]:
     """The labels that tell the series of a metric apart, with their current values."""
     found: dict[str, set[str]] = {}
-    for series in get(f"{PROMETHEUS}/api/v1/query", {"query": name})["result"]:
+    for series in get(f"{config.PROMETHEUS}/api/v1/query", {"query": name})["result"]:
         for label, value in series["metric"].items():
             found.setdefault(label, set()).add(value)
     return {label: sorted(values) for label, values in sorted(found.items()) if label != "__name__" and 1 < len(values) <= MAX_SERIES}
@@ -94,7 +93,7 @@ def metric_labels(name: str) -> dict[str, list[str]]:
 def rules() -> list[dict]:
     """Grafana's alert rules, with what is firing now and the labels their alerts carry."""
     found = []
-    for group in get(f"{GRAFANA}/api/prometheus/grafana/api/v1/rules")["groups"]:
+    for group in get(f"{config.GRAFANA}/api/prometheus/grafana/api/v1/rules")["groups"]:
         folder = group.get("file", "")
         if config.GRAFANA_FOLDER and folder != config.GRAFANA_FOLDER:
             continue
@@ -108,13 +107,13 @@ def rules() -> list[dict]:
                 "name": rule.get("uid") or rule["name"], "title": rule["name"], "folder": folder,
                 "help": notes.get("description") or notes.get("summary", ""), "count": len(firing),
                 "firing": [(a.get("annotations") or {}).get("summary", "") for a in firing][:20],
-                "labels": sorted({k for a in alerts for k in a["labels"] if not k.startswith("__")} - HIDDEN)})
+                "labels": sorted({k for a in alerts for k in a["labels"] if not k.startswith("__")} - HIDDEN - {config.GRAFANA_GROUP_BY})})
     return sorted(found, key=lambda r: (r["folder"], r["title"]))
 
 
 def sources() -> list[str]:
     """What wrote logs lately: the values of LOKI_LABEL."""
-    return get(f"{LOKI}/loki/api/v1/label/{config.LOKI_LABEL}/values") or []
+    return get(f"{config.LOKI}/loki/api/v1/label/{config.LOKI_LABEL}/values") or []
 
 
 def received(payload: dict) -> list[dict]:
@@ -126,7 +125,7 @@ def received(payload: dict) -> list[dict]:
         name, status = labels.get("alertname", ""), RESOLVED if alert["status"] == RESOLVED else FIRING
         uid = re.search(r"/alerting/grafana/([^/?]+)/", alert.get("generatorURL") or "")
         key = alert.get("fingerprint") or hashlib.sha256(json.dumps(labels, sort_keys=True).encode()).hexdigest()[:16]
-        kept = {k: v for k, v in labels.items() if k not in HIDDEN and not k.startswith("__")}
+        kept = {k: v for k, v in labels.items() if k not in HIDDEN | {config.GRAFANA_GROUP_BY} and not k.startswith("__")}
         lines = [f"{said('Alert resolved') if status == RESOLVED else said('Alert')}: {name}", notes.get("summary", ""), notes.get("description", ""),
                  f"{said('Since')}: {alert.get('startsAt', '')}", f"{said('Labels')}: {shown(kept)}" if kept else ""]
         signals.append({"id": f"{key}:{status}:{alert.get('startsAt', '')}", "at": datetime.now(timezone.utc).isoformat(),
@@ -136,7 +135,7 @@ def received(payload: dict) -> list[dict]:
 
 
 def post(path: str, content: dict) -> dict:
-    answer = httpx.post(GRAFANA + path, json=content, headers=bearer(config.GRAFANA_TOKEN), timeout=20)
+    answer = httpx.post(config.GRAFANA + path, json=content, headers=bearer(config.GRAFANA_TOKEN), timeout=20)
     if not answer.is_success:
         raise ValueError(f"Grafana: HTTP {answer.status_code}: {answer.text[:300]}")
     return answer.json()

@@ -3,18 +3,24 @@ import json
 import logging
 import time
 
-from .config import KAFKA, KAFKA_PREFIX
+from . import config
 from .i18n import t
 
 log = logging.getLogger("tisserin.kafka")
-SERVERS = {"bootstrap.servers": KAFKA}
-FINISHED = f"{KAFKA_PREFIX}finished"
+
+
+def servers() -> dict[str, str]:
+    return {"bootstrap.servers": config.KAFKA}
+
+
+def finished() -> str:
+    return f"{config.KAFKA_PREFIX}finished"
 
 
 def create_topics(topics: list[str]) -> None:
     from confluent_kafka import KafkaError, KafkaException
     from confluent_kafka.admin import AdminClient, NewTopic
-    admin = AdminClient(SERVERS)  # kept in a variable: once destroyed, it cancels the request
+    admin = AdminClient(servers())  # kept in a variable: once destroyed, it cancels the request
     for future in admin.create_topics([NewTopic(name, num_partitions=1) for name in topics], request_timeout=10).values():
         try:
             future.result()
@@ -30,7 +36,7 @@ def create_topics(topics: list[str]) -> None:
 def send(topic: str, content: dict) -> None:
     from confluent_kafka import KafkaException, Producer
     errors = []
-    producer = Producer({**SERVERS, "message.timeout.ms": 10_000})
+    producer = Producer({**servers(), "message.timeout.ms": 10_000})
     try:
         producer.produce(topic, json.dumps(content, ensure_ascii=False).encode(), on_delivery=lambda error, _: errors.append(error))
     except KafkaException as error:  # refused at once, too long for example: sending it again would change nothing
@@ -50,14 +56,14 @@ def content_of(raw: bytes | None) -> object:
 
 def reader(group: str, **settings):
     from confluent_kafka import Consumer
-    return Consumer({**SERVERS, "group.id": group, "auto.offset.reset": "earliest", "enable.auto.commit": False, **settings})
+    return Consumer({**servers(), "group.id": group, "auto.offset.reset": "earliest", "enable.auto.commit": False, **settings})
 
 
 def topics() -> list[str]:
     """Those that exist, without Kafka's own."""
     from confluent_kafka import KafkaException
     from confluent_kafka.admin import AdminClient
-    admin = AdminClient(SERVERS)
+    admin = AdminClient(servers())
     try:
         return sorted(name for name in admin.list_topics(timeout=10).topics if not name.startswith("__"))
     except KafkaException as error:

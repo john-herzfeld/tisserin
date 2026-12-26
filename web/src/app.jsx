@@ -13,6 +13,7 @@ import { Editor, NodeSheet, nodeTypes } from "./nodes.jsx"
 import { LineProgress, progressOf, STEPS } from "./progress.jsx"
 import { exported, parseExport } from "./transfer.js"
 import { settings, t } from "./settings.js"
+import { Configure } from "./configure.jsx"
 import { Sheet, useTouch } from "./touch.jsx"
 
 const RUNS = { running: [t("Running"), "badge-info"], done: [t("Done"), "badge-success"],
@@ -20,11 +21,10 @@ const RUNS = { running: [t("Running"), "badge-info"], done: [t("Done"), "badge-s
 // Done at once, by Tisserin itself: only their failures are worth a line.
 const INSIDE = ["union", "filter", "group", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview", "split", "strip", "replace", "contains", "length", "count"]
 const OUTSIDE = ["agent", "action", "logs", "metric"] // may work the next time
-const STORE = "tisserin"
+const STORE = "tisserin", SETTINGS = "settings"
 const isTyping = target => target instanceof Element && target.closest("input, textarea, select")
 // Not randomUUID, which browsers only offer over https or on localhost.
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(4)), byte => byte.toString(16).padStart(2, "0")).join("")
-const { agents, signals, actions } = settings
 
 const Badge = ({ of: [label, color] }) => <span className={`badge badge-sm ${color}`}>{label}</span>
 
@@ -125,8 +125,8 @@ function Runs({ runs, cancel, retry }) {
   const [shown, setShown] = useState(null) // { run, key }
   const [opened, setOpened] = useState(null) // the node whose steps are listed one by one
   const step = shown && runs.find(r => r.id === shown.run)?.steps.find(s => s.key === shown.key)
-  const name = ({ type, value }) => type === "agent" ? agents.find(a => a.slug === value)?.name ?? value
-    : type === "action" ? actions.find(a => a.name === value)?.label ?? value : type === "tojson" || TYPES[type].family === "text" ? TYPES[type].label : `${TYPES[type].label} ${value}`
+  const name = ({ type, value }) => type === "agent" ? settings.agents.find(a => a.slug === value)?.name ?? value
+    : type === "action" ? settings.actions.find(a => a.name === value)?.label ?? value : type === "tojson" || TYPES[type].family === "text" ? TYPES[type].label : `${TYPES[type].label} ${value}`
   const again = (run, node, { type, off }, failed) => failed > 0 && !off && OUTSIDE.includes(type) && ["failed", "running"].includes(run.status)
     && <button className="btn btn-xs" title={t("Only what failed, with the same input")} onClick={() => retry(run.id, node)}>{t("Retry")}</button>
   const one = (run, step, label) => <span key={step.key} title={step.error}><button className="link" onClick={() => setShown({ run: run.id, key: step.key })}>{label}</button>
@@ -157,7 +157,8 @@ function Runs({ runs, cancel, retry }) {
 
 export function App() {
   const [tabs, setTabs] = useState([])
-  const [active, setActive] = useState(null) // null: the list
+  const [active, setActive] = useState(null) // null: the list; SETTINGS: the settings
+  const [offer, setOffer] = useState(0) // goes up when the settings change what the editor offers
   const [workflows, setWorkflows] = useState(null)
   const [runs, setRuns] = useState([])
   const [monitoring, setMonitoring] = useState({ rules: [], sources: [], events: [], error: "", logsError: "", eventsError: "" })
@@ -230,6 +231,11 @@ export function App() {
     await loadSchemas()
   }, [loadSchemas])
 
+  const reconfigure = useCallback(async () => {
+    Object.assign(settings, await api("config"))
+    setOffer(n => n + 1)
+  }, [])
+
   // The runs of the tab shown, every 5 s.
   const loadRuns = useCallback(async id => {
     const latest = await api(`workflows/${id}/runs`).catch(() => null)
@@ -237,7 +243,7 @@ export function App() {
   }, [])
   useEffect(() => {
     setRuns(Object.assign([], { workflow: active }))
-    if (active === null) return
+    if (typeof active !== "number") return
     loadRuns(active)
     const timer = setInterval(() => document.hidden || loadRuns(active), 5000)
     return () => clearInterval(timer)
@@ -309,8 +315,8 @@ export function App() {
     }
   }
   const openMenu = (x, y, from = null) => setMenu({ x, y, from })
-  const families = useMemo(() => catalog({ agents, signals, actions }), [])
-  const made = useMemo(() => readyMade({ agents, signals, actions }), [])
+  const families = useMemo(() => catalog(settings), [offer])
+  const made = useMemo(() => readyMade(settings), [offer])
   // A cable dropped on nothing only offers what it can link.
   const fits = ({ type }) => menu?.from?.type !== "source" || Object.keys(TYPES[type].inputs).length > 0
   const offered = families.map(([title, items]) => [title, items.filter(fits)])
@@ -395,8 +401,8 @@ export function App() {
     return { reached, lastFor: id => runs.find(r => r.steps.some(s => s.node_id === id) || reached(r.source).nodes.has(id)) }
   }, [tab?.nodes, tab?.edges, runs])
   const editor = useMemo(() => tab && {
-    agents, signals, actions, monitoring, schemas, saveSchema, busy, launch,
-    known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), signals, monitoring.rules), errors: tab.errors,
+    agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, schemas, saveSchema, busy, launch,
+    known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), settings.signals, monitoring.rules), errors: tab.errors,
     lastFor, steps: Object.fromEntries(tab.nodes.map(n => [n.id, progressOf(lastFor(n.id)?.steps.filter(s => s.node_id === n.id) ?? [])])),
     counts: Object.fromEntries(tab.edges.map(e => [e.id, runs.find(r => reached(r.source).cables.has(e.id))?.passed?.[`${e.source}:${e.sourceHandle ?? ""}`] ?? 0])),
     inputs: new Set(tab.edges.flatMap(e => [e.target, `${e.target}@${e.targetHandle ?? ""}`])),
@@ -411,7 +417,7 @@ export function App() {
     cut: id => patch(tab.id, t => ({ edges: t.edges.filter(e => e.id !== id) })),
     remove: id => patch(tab.id, t => ({
       nodes: t.nodes.filter(n => n.id !== id), edges: t.edges.filter(e => e.source !== id && e.target !== id) })),
-  }, [tab, runs, busy, monitoring, schemas])
+  }, [tab, runs, busy, monitoring, schemas, offer])
 
   const unselect = () => patch(tab.id, t => ({ nodes: t.nodes.map(n => ({ ...n, selected: false })), edges: t.edges.map(e => ({ ...e, selected: false })) }))
   const openAdd = () => {
@@ -427,16 +433,17 @@ export function App() {
   return (
     <div className={touch && tab ? "planner-full" : "space-y-4"}>
       {!(touch && tab) && <div role="tablist" className="tabs tabs-border overflow-x-auto flex-nowrap">
-        <button role="tab" className={`tab ${tab ? "" : "tab-active"}`} aria-selected={!tab} onClick={() => setActive(null)}>{t("All")}</button>
+        <button role="tab" className={`tab ${active === null ? "tab-active" : ""}`} aria-selected={active === null} onClick={() => setActive(null)}>{t("All")}</button>
         {tabs.map(one => <div key={one.id} className={`tab gap-2 flex-nowrap whitespace-nowrap ${one.id === active ? "tab-active" : ""}`}>
           <button role="tab" aria-selected={one.id === active} onClick={() => setActive(one.id)}>
             {one.name || t("Unnamed")}{isDirty(one) && <span title={t("Unsaved changes")}> •</span>}</button>
           <button className="btn btn-ghost btn-xs btn-circle" aria-label={t("Close {name}", { name: one.name })} onClick={() => close(one)}>✕</button>
         </div>)}
         <button className="tab" aria-label={t("Create a workflow")} title={t("New workflow")} onClick={create}>+</button>
+        <button role="tab" className={`tab gap-2 ml-auto ${active === SETTINGS ? "tab-active" : ""}`} aria-selected={active === SETTINGS} onClick={() => setActive(SETTINGS)}><Icon name="settings" />{t("Settings")}</button>
       </div>}
       {failure && <div role="alert" className="alert alert-error">{failure}</div>}
-      {!tab ? <List workflows={workflows} open={open} create={create} load={load} /> : <>
+      {active === SETTINGS ? <Configure schemas={schemas} saveSchema={saveSchema} loadSchemas={loadSchemas} changed={reconfigure} /> : !tab ? <List workflows={workflows} open={open} create={create} load={load} /> : <>
         <div className={touch ? "flex items-center gap-1.5" : "flex flex-wrap items-center gap-2"}>
           {touch && <button className="btn btn-ghost btn-square" aria-label={t("Back")} onClick={() => setActive(null)}>‹</button>}
           <input className={touch ? "input flex-1 min-w-0" : "input input-sm w-64"} aria-label={t("Name of the workflow")} maxLength="80" value={tab.name}

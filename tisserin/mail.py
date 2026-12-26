@@ -38,21 +38,26 @@ def compose(to: list[str], subject: str, text: str, key: str) -> EmailMessage:
     return mail
 
 
-def connect() -> smtplib.SMTP:
-    if config.SMTP_PORT == 465:
-        return smtplib.SMTP_SSL(config.SMTP, config.SMTP_PORT, timeout=30, context=ssl.create_default_context())
-    return smtplib.SMTP(config.SMTP, config.SMTP_PORT, timeout=30)
+def connect(given=config) -> smtplib.SMTP:
+    """given: other settings than those in use, to try them."""
+    if given.SMTP_PORT == 465:
+        return smtplib.SMTP_SSL(given.SMTP, given.SMTP_PORT, timeout=30, context=ssl.create_default_context())
+    return smtplib.SMTP(given.SMTP, given.SMTP_PORT, timeout=30)
+
+
+def sign_in(server: smtplib.SMTP, given=config) -> None:
+    if given.SMTP_PORT != 465:
+        server.ehlo()
+        if server.has_extn("starttls"):
+            server.starttls(context=ssl.create_default_context())
+        elif given.SMTP_USERNAME:
+            raise ValueError(t("This mail server does not encrypt: the password is not sent."))
+    if given.SMTP_USERNAME:
+        server.login(given.SMTP_USERNAME, given.SMTP_PASSWORD)
 
 
 def send(server: smtplib.SMTP, mail: EmailMessage) -> None:
     with server:
-        if config.SMTP_PORT != 465:
-            server.ehlo()
-            if server.has_extn("starttls"):
-                server.starttls(context=ssl.create_default_context())
-            elif config.SMTP_USERNAME:
-                raise ValueError(t("This mail server does not encrypt: the password is not sent."))
-        if config.SMTP_USERNAME:
-            server.login(config.SMTP_USERNAME, config.SMTP_PASSWORD)
+        sign_in(server)
         if refused := server.send_message(mail):
             raise ValueError(t("Refused by the mail server: {names}", names=", ".join(refused)))

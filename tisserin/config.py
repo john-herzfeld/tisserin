@@ -1,7 +1,10 @@
-"""Everything that is yours comes from the environment: agents, actions, signals, monitoring, access. See .env.example."""
+"""Everything that is yours: agents, actions, signals, monitoring, access. It comes from the environment (see .env.example), then from the
+settings page, whose values take the place of those (settings.py). Read config.NAME each time: it may change while Tisserin runs."""
 import os
 import re
 import shlex
+from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -9,6 +12,8 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
+
+from . import i18n
 
 VARIABLE = re.compile(r"\{\{\s*([\w.-]+)\s*(?:=([^{}]*))?\}\}")  # {{name}}, or {{name=default}}
 TYPED = re.compile(r"\{\{\s*([\w.-]+)\s*:\s*(\w+)\s*((?:=[^{}]*)?)\}\}")  # {{name:datetime}}, where a tool is declared
@@ -23,8 +28,11 @@ class ConfigError(SystemExit):
     pass
 
 
+VALUES: ContextVar[Mapping[str, str]] = ContextVar("values", default=os.environ)  # what is being read
+
+
 def env(name: str, default: str = "") -> str:
-    return os.environ.get(name, "").strip() or default
+    return VALUES.get().get(name, "").strip() or default
 
 
 def number(name: str, default: int) -> int:
@@ -86,7 +94,7 @@ class Signal:
 
 def parse_topic(name: str, value: str) -> Target:
     """kafka:<topic>, then what its messages hold: kafka:<topic> | field=text with {{names}}, field=…"""
-    if not KAFKA:
+    if not env("KAFKA_BOOTSTRAP"):
         raise ConfigError(f"{name}: set KAFKA_BOOTSTRAP to use a Kafka topic")
     topic, _, fields = (part.strip() for part in value.removeprefix("kafka:").partition(" | "))
     parts = [part.partition("=") for part in re.split(r",\s*(?=\w+=)", fields) if part]
@@ -132,7 +140,7 @@ def parse_signal(name: str, value: str, reserved: set[str] = RESERVED) -> Signal
 def declared(prefix: str) -> dict[str, tuple[str, str]]:
     """{slug: (variable, value)}. TISSERIN_AGENT_CODE_REVIEW -> code-review."""
     found = {}
-    for name, value in sorted(os.environ.items()):
+    for name, value in sorted(VALUES.get().items()):
         if name.startswith(prefix):
             slug = name.removeprefix(prefix).lower().replace("__", ".").replace("_", "-")
             if not all(map(SLUG.fullmatch, slug.split("."))) or slug.count(".") > ("AGENT" not in prefix):
@@ -261,64 +269,85 @@ def read_plugins(folder: Path) -> tuple[dict[str, Target], list[dict[str, str]]]
     return found, problems
 
 
-KAFKA = env("KAFKA_BOOTSTRAP")
-KAFKA_PREFIX = env("KAFKA_PREFIX", "tisserin.")
-KAFKA_SIGNALS = env("KAFKA_SIGNALS", f"{KAFKA_PREFIX}signals.")
-NAMES = {"github": "GitHub", "gitlab": "GitLab"} | {
-    key.strip(): text.strip() for key, _, text in (part.partition("=") for part in env("TISSERIN_NAMES").split(",")) if text.strip()}
-AGENTS = {slug: parse_target(name, value) for slug, (name, value) in declared("TISSERIN_AGENT_").items() if value}
-ACTIONS = {dotted(slug, name): parse_target(name, value) for slug, (name, value) in declared("TISSERIN_ACTION_").items() if value}
-SIGNALS = {dotted(slug, name): parse_signal(name, value, RESERVED - {"labels"} if dotted(slug, name) == ALERT else RESERVED)
-           for slug, (name, value) in declared("TISSERIN_SIGNAL_").items()}
-if ALERT in SIGNALS and (missing := {"status", "rule", "title", "folder"} - set(SIGNALS[ALERT].fields)):
-    raise ConfigError(f"TISSERIN_SIGNAL_GRAFANA_ALERT: missing {', '.join(sorted(missing))}")
-CALENDARS = {slug: parse_target(name, value) for slug, (name, value) in declared("TISSERIN_CALENDAR_").items() if value}
-for slug, target in CALENDARS.items():
-    if target.kind != "http" or "." in slug:
-        raise ConfigError(f"TISSERIN_CALENDAR_{slug.upper().replace('-', '_')}: expected https://address | Header: value")
-# Topics where tools announce their end: {topic: {field: template}}, besides the usual one.
-ANSWERS = {target.topic: target.fields for target in (parse_topic(name, value) for name, value in declared("TISSERIN_ANSWER_").values())}
+def build(values: Mapping[str, str]) -> dict[str, object]:
+    """All that follows from these values. ConfigError when one is wrong: nothing has changed then."""
+    token = VALUES.set(values)
+    try:
+        return {name: found for name, found in read().items() if name.isupper()}
+    finally:
+        VALUES.reset(token)
 
-GRAFANA, GRAFANA_TOKEN = env("GRAFANA_URL").rstrip("/"), env("GRAFANA_TOKEN")
-GRAFANA_FOLDER = env("GRAFANA_FOLDER")  # only the alerts of this folder; empty: all
-GRAFANA_GROUP_BY = env("GRAFANA_GROUP_BY")  # a label that groups the alerts, instead of their folder
-LOKI, LOKI_TOKEN, LOKI_TENANT = env("LOKI_URL").rstrip("/"), env("LOKI_TOKEN"), env("LOKI_TENANT")
-LOKI_LABEL = env("LOKI_LABEL", "container")
-PROMETHEUS, PROMETHEUS_TOKEN = env("PROMETHEUS_URL").rstrip("/"), env("PROMETHEUS_TOKEN")
 
-TOKEN = env("TISSERIN_TOKEN")
-WEBHOOK_TOKEN = env("TISSERIN_WEBHOOK_TOKEN") or TOKEN
-PUBLIC_URL = env("TISSERIN_PUBLIC_URL", f"http://localhost:{env('TISSERIN_PORT', '7474')}").rstrip("/")
-HOSTS = {"localhost", "127.0.0.1", "::1", urlsplit(PUBLIC_URL).hostname or "", *env("TISSERIN_ALLOWED_HOSTS").replace(",", " ").split()}
-OIDC_ISSUER = env("TISSERIN_OIDC_ISSUER").rstrip("/").removesuffix("/.well-known/openid-configuration")
-OIDC_CLIENT_ID, OIDC_CLIENT_SECRET = env("TISSERIN_OIDC_CLIENT_ID"), env("TISSERIN_OIDC_CLIENT_SECRET")
-OIDC_USERS = {u.strip().casefold() for u in env("TISSERIN_OIDC_USERS").split(",") if u.strip()}
-if OIDC_ISSUER:
-    for name in ("TISSERIN_OIDC_CLIENT_ID", "TISSERIN_OIDC_CLIENT_SECRET", "TISSERIN_OIDC_USERS", "TISSERIN_PUBLIC_URL"):
-        if not env(name):
-            raise ConfigError(f"{name}: needed with TISSERIN_OIDC_ISSUER")
-TIMEOUT = number("TISSERIN_TIMEOUT_MINUTES", 60) * 60
-CALENDAR_SECONDS = number("TISSERIN_CALENDARS_SECONDS", 60)
-KEEP_DAYS, RUNS_SHOWN = number("TISSERIN_KEEP_DAYS", 90), 20  # the editor shows the last runs of a workflow: these are always kept
-WORKERS = number("TISSERIN_WORKERS", 4)
-try:
-    ZONE = ZoneInfo(env("TISSERIN_TIMEZONE", env("TZ", "UTC")))
-except (ZoneInfoNotFoundError, ValueError) as error:
-    raise ConfigError(f"TISSERIN_TIMEZONE: {error}") from error
+def load(values: Mapping[str, str]) -> None:
+    globals().update(build(values))
+    i18n.write(DATA_LANG)
 
-if GRAFANA:
-    ACTIONS = {"grafana.annotate": Target("grafana"), "grafana.silence": Target("grafana"), **ACTIONS}
 
-SMTP, SMTP_PORT = env("SMTP_HOST"), number("SMTP_PORT", 587)
-SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM = env("SMTP_USERNAME"), env("SMTP_PASSWORD"), env("SMTP_FROM")
-SMTP_ALLOWED = {a.strip().casefold() for a in env("SMTP_ALLOWED").split(",") if a.strip()}  # addresses, or @domains; empty: all
-if SMTP:
-    if "@" not in SMTP_FROM:
-        raise ConfigError("SMTP_FROM: needed with SMTP_HOST, such as Tisserin <tisserin@example.com>")
-    ACTIONS["tisserin.email"] = Target("email", title="Email", passes=True, form={
-        "to": Setting("To"), "subject": Setting("Subject", default="", first_line=True)})
-PLUGINS, PLUGIN_PROBLEMS = read_plugins(Path(env("TISSERIN_PLUGINS", "plugins")))
-ACTIONS |= PLUGINS
+def read() -> dict[str, object]:
+    KAFKA = env("KAFKA_BOOTSTRAP")
+    KAFKA_PREFIX = env("KAFKA_PREFIX", "tisserin.")
+    KAFKA_SIGNALS = env("KAFKA_SIGNALS", f"{KAFKA_PREFIX}signals.")
+    NAMES = {"github": "GitHub", "gitlab": "GitLab"} | {
+        key.strip(): text.strip() for key, _, text in (part.partition("=") for part in env("TISSERIN_NAMES").split(",")) if text.strip()}
+    AGENTS = {slug: parse_target(name, value) for slug, (name, value) in declared("TISSERIN_AGENT_").items() if value}
+    ACTIONS = {dotted(slug, name): parse_target(name, value) for slug, (name, value) in declared("TISSERIN_ACTION_").items() if value}
+    SIGNALS = {dotted(slug, name): parse_signal(name, value, RESERVED - {"labels"} if dotted(slug, name) == ALERT else RESERVED)
+               for slug, (name, value) in declared("TISSERIN_SIGNAL_").items()}
+    if ALERT in SIGNALS and (missing := {"status", "rule", "title", "folder"} - set(SIGNALS[ALERT].fields)):
+        raise ConfigError(f"TISSERIN_SIGNAL_GRAFANA_ALERT: missing {', '.join(sorted(missing))}")
+    CALENDARS = {slug: parse_target(name, value) for slug, (name, value) in declared("TISSERIN_CALENDAR_").items() if value}
+    for slug, target in CALENDARS.items():
+        if target.kind != "http" or "." in slug:
+            raise ConfigError(f"TISSERIN_CALENDAR_{slug.upper().replace('-', '_')}: expected https://address | Header: value")
+    # Topics where tools announce their end: {topic: {field: template}}, besides the usual one.
+    ANSWERS = {target.topic: target.fields for target in (parse_topic(name, value) for name, value in declared("TISSERIN_ANSWER_").values())}
+
+    GRAFANA, GRAFANA_TOKEN = env("GRAFANA_URL").rstrip("/"), env("GRAFANA_TOKEN")
+    GRAFANA_FOLDER = env("GRAFANA_FOLDER")  # only the alerts of this folder; empty: all
+    GRAFANA_GROUP_BY = env("GRAFANA_GROUP_BY")  # a label that groups the alerts, instead of their folder
+    LOKI, LOKI_TOKEN, LOKI_TENANT = env("LOKI_URL").rstrip("/"), env("LOKI_TOKEN"), env("LOKI_TENANT")
+    LOKI_LABEL = env("LOKI_LABEL", "container")
+    PROMETHEUS, PROMETHEUS_TOKEN = env("PROMETHEUS_URL").rstrip("/"), env("PROMETHEUS_TOKEN")
+
+    TOKEN = env("TISSERIN_TOKEN")
+    WEBHOOK_TOKEN = env("TISSERIN_WEBHOOK_TOKEN") or TOKEN
+    PUBLIC_URL = env("TISSERIN_PUBLIC_URL", f"http://localhost:{env('TISSERIN_PORT', '7474')}").rstrip("/")
+    HOSTS = {"localhost", "127.0.0.1", "::1", urlsplit(PUBLIC_URL).hostname or "", *env("TISSERIN_ALLOWED_HOSTS").replace(",", " ").split()}
+    OIDC_ISSUER = env("TISSERIN_OIDC_ISSUER").rstrip("/").removesuffix("/.well-known/openid-configuration")
+    OIDC_CLIENT_ID, OIDC_CLIENT_SECRET = env("TISSERIN_OIDC_CLIENT_ID"), env("TISSERIN_OIDC_CLIENT_SECRET")
+    OIDC_USERS = {u.strip().casefold() for u in env("TISSERIN_OIDC_USERS").split(",") if u.strip()}
+    if OIDC_ISSUER:
+        for name in ("TISSERIN_OIDC_CLIENT_ID", "TISSERIN_OIDC_CLIENT_SECRET", "TISSERIN_OIDC_USERS", "TISSERIN_PUBLIC_URL"):
+            if not env(name):
+                raise ConfigError(f"{name}: needed with TISSERIN_OIDC_ISSUER")
+    TIMEOUT = number("TISSERIN_TIMEOUT_MINUTES", 60) * 60
+    CALENDAR_SECONDS = number("TISSERIN_CALENDARS_SECONDS", 60)
+    KEEP_DAYS, RUNS_SHOWN = number("TISSERIN_KEEP_DAYS", 90), 20  # the editor shows the last runs of a workflow: these are always kept
+    WORKERS = number("TISSERIN_WORKERS", 4)
+    try:
+        ZONE = ZoneInfo(env("TISSERIN_TIMEZONE", env("TZ", "UTC")))
+    except (ZoneInfoNotFoundError, ValueError) as error:
+        raise ConfigError(f"TISSERIN_TIMEZONE: {error}") from error
+
+    if GRAFANA:
+        ACTIONS = {"grafana.annotate": Target("grafana"), "grafana.silence": Target("grafana"), **ACTIONS}
+
+    DATA_LANG = env("TISSERIN_DATA_LANG", env("TISSERIN_LANG", "en")).lower()
+    i18n.read("TISSERIN_DATA_LANG", DATA_LANG)  # refused when there is no such language
+    SMTP, SMTP_PORT = env("SMTP_HOST"), number("SMTP_PORT", 587)
+    SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM = env("SMTP_USERNAME"), env("SMTP_PASSWORD"), env("SMTP_FROM")
+    SMTP_ALLOWED = {a.strip().casefold() for a in env("SMTP_ALLOWED").split(",") if a.strip()}  # addresses, or @domains; empty: all
+    if SMTP:
+        if "@" not in SMTP_FROM:
+            raise ConfigError("SMTP_FROM: needed with SMTP_HOST, such as Tisserin <tisserin@example.com>")
+        ACTIONS["tisserin.email"] = Target("email", title="Email", passes=True, form={
+            "to": Setting("To"), "subject": Setting("Subject", default="", first_line=True)})
+    PLUGINS, PLUGIN_PROBLEMS = read_plugins(Path(env("TISSERIN_PLUGINS", "plugins")))
+    ACTIONS |= PLUGINS
+    return locals()
+
+
+load(os.environ)
 
 
 def settings(action: str) -> dict[str, str | None]:

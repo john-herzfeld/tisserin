@@ -6,9 +6,8 @@ import time
 
 from psycopg import DataError
 
-from . import db, triggers
-from .config import ACTIONS, AGENTS, ANSWERS, KAFKA_SIGNALS, SIGNALS
-from .kafka import FINISHED, content_of, create_topics, reader
+from . import config, db, triggers
+from .kafka import finished, content_of, create_topics, reader
 from .texts import fill, variables
 
 log = logging.getLogger("tisserin.kafka")
@@ -27,6 +26,11 @@ def translate(content: dict, fields: dict[str, str]) -> dict:
     return {**content, **{name: value(template) for name, template in fields.items()}}
 
 
+def followed_now() -> tuple:
+    """What the listener depends on: when it changes, it starts again."""
+    return config.KAFKA, finished(), config.KAFKA_SIGNALS, tuple(config.SIGNALS), str(config.ANSWERS), tuple(sorted(t.topic for t in (*config.AGENTS.values(), *config.ACTIONS.values()) if t.topic))
+
+
 class Loop(threading.Thread):
     """Listens until it is stopped, whatever happens to Kafka or to the database."""
 
@@ -36,6 +40,9 @@ class Loop(threading.Thread):
 
     def run(self) -> None:
         while not self.stopping.is_set():
+            if not config.KAFKA:  # it may be set later
+                self.stopping.wait(2)
+                continue
             try:
                 self.listen()
             except Exception:
@@ -50,13 +57,15 @@ class Listener(Loop):
     """The topics of Tisserin and of the tools: signals and answers."""
 
     def listen(self) -> None:
-        answers = {FINISHED: {}, **ANSWERS}
-        topics = [*answers, *(KAFKA_SIGNALS + name for name in SIGNALS)]
-        create_topics(sorted({*topics, *(target.topic for target in (*AGENTS.values(), *ACTIONS.values()) if target.topic)}))
+        followed = followed_now()
+        answers = {finished(): {}, **config.ANSWERS}
+        signals = config.KAFKA_SIGNALS
+        topics = [*answers, *(config.KAFKA_SIGNALS + name for name in config.SIGNALS)]
+        create_topics(sorted({*topics, *(target.topic for target in (*config.AGENTS.values(), *config.ACTIONS.values()) if target.topic)}))
         consumer = reader("tisserin")
         consumer.subscribe(topics)
         try:
-            while not self.stopping.is_set():
+            while not self.stopping.is_set() and followed == followed_now():
                 message = consumer.poll(1)
                 if message is None:
                     continue
@@ -70,7 +79,7 @@ class Listener(Loop):
                     if topic in answers:
                         triggers.finished(translate(content, answers[topic]))
                     else:  # the place of a message is its id, unless the application gives one
-                        triggers.message(topic.removeprefix(KAFKA_SIGNALS), content, f"{message.partition()}-{message.offset()}")
+                        triggers.message(topic.removeprefix(signals), content, f"{message.partition()}-{message.offset()}")
                 except (ValueError, KeyError, TypeError, AttributeError) as error:
                     log.error("unreadable message skipped (%s, offset %s): %s", topic, message.offset(), error)
                 consumer.commit(message, asynchronous=False)
@@ -83,10 +92,11 @@ class Reader(Loop):
 
     def listen(self) -> None:
         self.wanted, self.reading, self.look_at = set(), set(), 0.0
+        servers = config.KAFKA
         consumer = reader("tisserin-nodes")
         try:
             follow_at = 0.0
-            while not self.stopping.is_set():
+            while not self.stopping.is_set() and servers == config.KAFKA:
                 if time.monotonic() >= follow_at:
                     self.follow(consumer)
                     follow_at = time.monotonic() + 1

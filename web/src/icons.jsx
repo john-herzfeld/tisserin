@@ -17,6 +17,7 @@ const PATHS = {
   workflow: <path d="M2 2h5v5H2zM9 9h5v5H9zM4.5 7v2a2.5 2.5 0 0 0 2.5 2.5h2" />,
   pen: <path d="M2.5 13.5h3l8-8-3-3-8 8zM9 4l3 3" />,
   warning: <path d="M8 2 1.5 13.5h13zM8 6.5v3M8 11.5v.1" />,
+  settings: <path d="M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6M10 2.5v4M6 9.5v4" />,
   close: <path d="m3.5 3.5 9 9M12.5 3.5l-9 9" />,
 }
 export const Icon = ({ name, className = "size-4", style }) => <svg className={className} style={style} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{PATHS[name]}</svg>
