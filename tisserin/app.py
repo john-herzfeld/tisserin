@@ -409,7 +409,7 @@ def list_runs(workflow_id: int):
                               WINDOW same AS (PARTITION BY run_id, node_id, status)) s
                         JOIN runs r ON r.id = s.run_id
                         JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id
-                        WHERE s.place <= %s AND n.node->>'type' IN ('agent', 'action', 'logs', 'metric', 'union', 'group', 'foreach', 'collect', 'if', 'math', 'keyvalue', 'tojson', 'preview', 'split', 'strip', 'replace', 'contains', 'length', 'count')
+                        WHERE s.place <= %s AND n.node->>'type' IN ('agent', 'action', 'logs', 'metric', 'union', 'group', 'foreach', 'collect', 'if', 'math', 'bool', 'keyvalue', 'tojson', 'preview', 'split', 'strip', 'replace', 'contains', 'length', 'count')
                         ORDER BY s.created_at, s.key""", [r["id"] for r in runs], STEPS_SHOWN)
     # How many times each output was taken, for the counts on the cables.
     passed = db.query("""SELECT s.run_id::text, s.node_id, CASE WHEN s.node_id = r.source THEN r.output ELSE s.branch END AS output, count(*) AS n

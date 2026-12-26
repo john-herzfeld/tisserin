@@ -12,7 +12,7 @@ from psycopg import InterfaceError, OperationalError
 
 from . import calendars, config, db, orders, queues
 from .config import ALERT
-from .graph import FIRING, MAX_HELD, NOW, ON_TRIGGER, READ, RESOLVED, SET, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, items, key_value, meets, merge, next_time, rework, timestamp, together
+from .graph import FIRING, MAX_HELD, NOW, ON_TRIGGER, READ, RESOLVED, SET, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, holds_something, items, key_value, meets, merge, next_time, rework, timestamp, together
 from .i18n import said, t
 from .queues import Answer, parse_answer
 from .service import Service
@@ -297,7 +297,7 @@ class Progress:
         """What a node that waits for its cables gives; None when it must still wait."""
         node = self.node(step["node_id"])
         try:
-            return {"union": self.union, "collect": self.collect, "if": self.choose, "math": self.calculate, "keyvalue": self.key_value, "tojson": self.to_json, "action": self.fields, **dict.fromkeys(TEXT, self.rework)}[node.type](step, node)
+            return {"union": self.union, "collect": self.collect, "if": self.choose, "math": self.calculate, "bool": self.presence, "keyvalue": self.key_value, "tojson": self.to_json, "action": self.fields, **dict.fromkeys(TEXT, self.rework)}[node.type](step, node)
         except Later:
             return None
         except ValueError as error:
@@ -330,6 +330,10 @@ class Progress:
         found = self.run["context"].get(field, "") if field else step["input"]
         wanted = self.given(step, node, "value") or "" if "value" in node.inputs else ""
         return Answer(result="true" if meets(node.value, found, wanted, bool(field)) else "false")
+
+    def presence(self, step: dict, node: Node) -> Answer:
+        """1 when its data came and is not empty, 0 otherwise: what will not come is waited for no longer."""
+        return Answer(result="1" if holds_something(self.given(step, node, "value")) else "0")
 
     def calculate(self, step: dict, node: Node) -> Answer:
         return Answer(result=calculate(node.value, step["input"], self.given(step, node, "value") or ""))

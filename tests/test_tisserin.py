@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from tisserin import app as web, config, db, engine, mail, monitoring, queues, sso, triggers
 from tisserin.__main__ import main
 from tisserin.config import ZONE, Target
-from tisserin.graph import Graph, Node, activation_errors, as_value, calculate, key_value, meets, next_time, structure_errors, value_error, rework
+from tisserin.graph import holds_something, Graph, Node, activation_errors, as_value, calculate, key_value, meets, next_time, structure_errors, value_error, rework
 from tisserin.orders import first_line
 
 from .conftest import HOOK, WORKER
@@ -1220,6 +1220,8 @@ def test_json_nodes_checks():
     assert errors("keyvalue", "c>v", value="x", key="k") == ["Choose an operation."]
     assert errors("keyvalue", "p>v@key", value="get")[0] == "Input not connected."
     assert errors("keyvalue", "c>v", "e>l", "l>v@key", value="get") == ["Trigger and data never come from the same start."]
+    assert not errors("bool", "c>v", "p>v@value")
+    assert errors("bool", "c>v") == ["Missing data."] and errors("bool", "p>v@value")[0] == "Input not connected."
     assert not errors("tojson", "c>v@value1", "p>v@value3", value="1,3", key1="a", key3="b")
     assert errors("tojson", "p>v@value1", value="1", key1="a") == ["Nothing starts it."]
     assert errors("tojson", value="1", key1="a") == ["Input not connected."]
@@ -1324,6 +1326,34 @@ def test_if_and_math_in_a_run(client):
     steps, _ = run("2")
     assert steps["i"]["status"] == "skipped" and "a" not in steps
     assert "not a number" in run("many", "failed")[0]["m"]["error"]
+
+
+def test_bool_says_whether_there_is_something():
+    assert [holds_something(x) for x in (None, "", " \n", "null", "[]", " [ ] ", "{}")] == [False] * 7
+    assert [holds_something(x) for x in ("false", "0", "text", "[0]", '{"a": null}', "NaN")] == [True] * 6
+
+
+def test_bool_in_a_run(client):
+    """An agent answers; two keys of its answer, each with its bool, are added."""
+    def run(data, *links):
+        g = graph({"p": ("prompt", data), "l": ("agent", "echo"), "k": ("keyvalue", "get"), "o": ("keyvalue", "get"), "x": ("bool", ""), "y": ("bool", ""), "m": ("math", "add"), "z": ("preview", "")},
+                  "p>l", "l>k", "l>o", "l>x", "k>x@value", "l>y", "o>y@value", "x>m", "y>m@value", "m>z")
+        w = save(client, with_params(with_params(g, "k", key="new"), "o", key="plan"), False).json()
+        start(client, w, "p")
+        [found] = runs(client, w, status="done")
+        given = dict(zip([s["node_id"] for s in found["steps"]], outputs(client, found)))
+        return given["x"], given["y"], given["z"]
+    assert run('{"new": ["a"], "plan": false}') == ("1", "1", "2")
+    assert run('{"new": null, "plan": [1]}') == ("0", "1", "1")  # the first key stopped its branch: nothing comes
+    assert run('{"new": [], "plan": {}}') == ("0", "0", "0")
+
+
+def test_bool_waits_for_data_still_on_its_way(client):
+    g = graph({"c": ("cron", "0 9 * * *"), "l": ("agent", "echo"), "b": ("bool", ""), "z": ("preview", "")}, "c>l", "c>b", "l>b@value", "b>z")
+    w = save(client, g, False).json()
+    start(client, w, "c")
+    [run] = runs(client, w, status="done")
+    assert outputs(client, run)[-1] == "1"
 
 
 def test_a_filter_becomes_an_if(client):

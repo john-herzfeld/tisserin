@@ -517,6 +517,19 @@ test("key value: the value is only asked to set", async () => {
   assert.deepEqual(saves()[1].graph.edges, [])
 })
 
+test("bool: a trigger and a data, nothing to set", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("Write", "Prompt")
+  await addNode("Values", "Bool")
+  assert.deepEqual(titles(), ["Prompt", "Bool"])
+  await link(all(".react-flow__handle.source")[0], all("[data-handleid=value]").at(-1))
+  await click(button("Save"))
+  const { nodes, edges } = saves()[0].graph
+  assert.deepEqual([nodes[1].type, nodes[1].value], ["bool", ""])
+  assert.deepEqual(edges.map(e => [e.target, e.input]), [[nodes[1].id, "value"]])
+})
+
 test("if and math: two sides, a value typed or brought", async () => {
   await mount()
   await click(button("Other"))

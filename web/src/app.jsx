@@ -18,7 +18,7 @@ import { Sheet, useTouch } from "./touch.jsx"
 const RUNS = { running: [t("Running"), "badge-info"], done: [t("Done"), "badge-success"],
   failed: [t("Failed"), "badge-error"], cancelled: [t("Cancelled"), "badge-warning"] }
 // Done at once, by Tisserin itself: only their failures are worth a line.
-const INSIDE = ["union", "filter", "group", "foreach", "collect", "if", "math", "keyvalue", "tojson", "preview", "split", "strip", "replace", "contains", "length", "count"]
+const INSIDE = ["union", "filter", "group", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview", "split", "strip", "replace", "contains", "length", "count"]
 const OUTSIDE = ["agent", "action", "logs", "metric"] // may work the next time
 const STORE = "tisserin"
 const isTyping = target => target instanceof Element && target.closest("input, textarea, select")

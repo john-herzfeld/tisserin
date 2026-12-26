@@ -30,13 +30,13 @@ START, END, CATEGORY = "start", "end", "category:"
 # The nodes that work on a text: what "value" can be, and their sockets besides the text itself.
 TEXT = {"split": (("first", "last", "number", "all"), ("separator", "number")), "strip": (("both", "start", "end"), ("characters",)), "replace": (("",), ("find", "with")),
         "contains": (("", "case"), ("find",)), "length": (("characters", "words", "lines"), ()), "count": (("", "case"), ("find",))}
-GATHER = ("union", "collect", "if", "math", "keyvalue", "tojson", *TEXT)  # these wait for all their cables
+GATHER = ("union", "collect", "if", "math", "bool", "keyvalue", "tojson", *TEXT)  # these wait for all their cables
 OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END)}  # the others have a single one, without a name
 EVENT_FIELDS = ("title", "category", "place", "start", "end", "calendar", "guests", "url", "description")
 SET = "set."  # the socket of a field of an action: "set.subject"
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
 # A cable starts the node it reaches, except on "aggregate", "key", "value", "find"…, which only bring data.
-INPUTS = {**{kind: () for kind in (*TIMES, "event", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable")}, "trigger": (), "union": ("trigger", "aggregate")}
+INPUTS = {**{kind: () for kind in (*TIMES, "event", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
 ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with|set\..+")
 SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\..+")  # sockets that take one cable
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
@@ -45,7 +45,7 @@ SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\.
 class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
-    type: Literal["signal", "alert", "kafka", "cron", "date", "event", "agent", "action", "prompt", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "keyvalue", "tojson", "preview",
+    type: Literal["signal", "alert", "kafka", "cron", "date", "event", "agent", "action", "prompt", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview",
                   "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable"]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
@@ -213,8 +213,8 @@ class Graph(BaseModel):
         return found
 
 
-ORDER = {"prompt": 0, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
-TITLES = {"json": "JSON", "schema": "Schema", "foreach": "Item", "tojson": "JSON", "keyvalue": "Data", "math": "Result", "signal": "Signal {name}", "alert": "Grafana alert", "kafka": "Message of {name}", "event": "Event", "logs": "Logs {name}",
+ORDER = {"prompt": 0, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "bool": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
+TITLES = {"json": "JSON", "schema": "Schema", "foreach": "Item", "tojson": "JSON", "keyvalue": "Data", "math": "Result", "bool": "Result", "signal": "Signal {name}", "alert": "Grafana alert", "kafka": "Message of {name}", "event": "Event", "logs": "Logs {name}",
           "metric": "Metric {name}", "action": "Result of {name}", "agent": "Output of {name}", "cron": "Date and time", "date": "Date and time",
           "split": "Text", "strip": "Text", "replace": "Text", "contains": "Result", "length": "Number", "count": "Number"}
 
@@ -275,6 +275,16 @@ def number(text: str) -> Decimal:
     except DecimalException:
         pass
     raise ValueError(t("“{value}” is not a number.", value=text.strip()[:50]))
+
+
+def holds_something(text: str | None) -> bool:
+    """Is there any data? None: nothing came. An empty JSON is nothing; "false" and "0" are something."""
+    if text is None or not text.strip():
+        return False
+    try:
+        return parsed(text) not in (None, [], {})
+    except ValueError:
+        return True
 
 
 def meets(condition: str, found: str, wanted: str, items: bool = False) -> bool:
@@ -584,7 +594,7 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
                 add(node, t("Nothing starts it."))
         elif node.type == "union" and not any(e.fires for e in inputs):
             add(node, t("Missing trigger."))
-        elif node.type in ("tojson", "foreach", "collect", "preview") and not inputs or node.type in ("action", "if", "math", "keyvalue", *TEXT) and not any(e.fires for e in inputs):
+        elif node.type in ("tojson", "foreach", "collect", "preview") and not inputs or node.type in ("action", "if", "math", "bool", "keyvalue", *TEXT) and not any(e.fires for e in inputs):
             add(node, t("Input not connected."))
         elif node.type == "collect" and node.value == ON_TRIGGER and {e.input for e in inputs} != {"", NOW}:
             add(node, t("Missing trigger.") if any(e.input == "" for e in inputs) else t("Input not connected."))
@@ -606,7 +616,7 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
             add(node, t("Missing: {names}", names=", ".join(missing)))
         if graph.gathers(node) and node.type != "collect":
             brought = [e for e in inputs if not e.fires]
-            if not brought and node.type == "union":
+            if not brought and node.type in ("union", "bool") and not node.off:
                 add(node, t("Missing data."))
             for edge in brought:
                 source = graph.node(edge.source)

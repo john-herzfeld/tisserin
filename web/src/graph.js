@@ -49,6 +49,7 @@ export const TYPES = {
   foreach: { label: t("For Each"), family: "flow", inputs: { "": [t("List"), "data-trigger"] } },
   collect: { label: t("Collect"), family: "flow", inputs: { "": [t("Item"), "data-trigger"] } },
   math: { label: t("Math"), family: "values", inputs: { "": ["A", "data-trigger"], value: ["B", "data"] } },
+  bool: { label: "Bool", family: "values", inputs: { "": [t("Trigger"), "trigger"], value: [t("Data"), "data"] } },
   keyvalue: { label: t("Key Value"), family: "values", inputs: { "": ["JSON", "data-trigger"], key: [t("Key"), "data"] } },
   preview: { label: t("Preview"), family: "flow", inputs: { "": [t("Data"), "data-trigger"] } },
   tojson: { label: t("To JSON"), family: "values", inputs: { key1: [t("Key"), "data"], value1: [t("Value"), "data-trigger"] } },
@@ -166,7 +167,7 @@ export function catalog(tools) {
     [t("Connect"), [...role("trigger", t("when…")), ...role("source", t("read…")), ...role("actionable", t("do…"))]],
     [t("Write"), simple("prompt", "json", "schema")],
     [t("Flow"), [set("if", "is"), set("foreach", ""), set("collect", "items"), ...simple("union", "preview")]],
-    [t("Values"), [set("math", "add"), set("keyvalue", "get"), set("tojson", "1")]],
+    [t("Values"), [set("math", "add"), set("bool", ""), set("keyvalue", "get"), set("tojson", "1")]],
     [t("Text"), [set("split", "first"), set("strip", "both"), set("replace", ""), set("contains", ""), set("length", "characters"), set("count", "")]],
   ]
 }
