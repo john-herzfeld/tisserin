@@ -38,6 +38,16 @@ function savedState(workflow) {
 }
 const isDirty = tab => signature(tab.name, tab) !== tab.saved
 
+/** A tab once a shared schema was saved: the server changed the workflow in the same way. */
+function follow(tab, name, content, effect) {
+  const nodes = tab.nodes.map(n => {
+    const data = { ...n.data, ...n.data.params.schema === name && { value: content }, ...effect?.nodes[n.id] }
+    return { ...n, data }
+  })
+  const next = { ...tab, nodes, version: effect?.version ?? tab.version }
+  return isDirty(tab) ? next : { ...next, saved: signature(next.name, next) }
+}
+
 /** The cables, without those of a socket this change removes. */
 function connected(edges, id, nodes, change) {
   const node = nodes.find(n => n.id === id)
@@ -151,6 +161,7 @@ export function App() {
   const [workflows, setWorkflows] = useState(null)
   const [runs, setRuns] = useState([])
   const [monitoring, setMonitoring] = useState({ rules: [], sources: [], events: [], error: "", logsError: "", eventsError: "" })
+  const [schemas, setSchemas] = useState([]) // those that workflows share
   const [menu, setMenu] = useState(null) // { x, y, from }: where, and the socket of a cable dropped on nothing
   const [aimed, setAimed] = useState(null) // the cable a dragged node would go on
   const [failure, setFailure] = useState("")
@@ -210,6 +221,14 @@ export function App() {
     read("logs", "sources", "logsError", settings.logs)
     read("events", "events", "eventsError", settings.calendars.length > 0)
   }, [active])
+
+  const loadSchemas = useCallback(() => api("schemas").then(setSchemas, () => {}), [])
+  useEffect(() => { loadSchemas() }, [active, loadSchemas])
+  const saveSchema = useCallback(async (name, body) => {
+    const effects = await api(`schemas/${name}`, "PUT", body)
+    setTabs(all => all.map(one => follow(one, name, body.content, effects.find(w => w.id === one.id))))
+    await loadSchemas()
+  }, [loadSchemas])
 
   // The runs of the tab shown, every 5 s.
   const loadRuns = useCallback(async id => {
@@ -376,7 +395,7 @@ export function App() {
     return { reached, lastFor: id => runs.find(r => r.steps.some(s => s.node_id === id) || reached(r.source).nodes.has(id)) }
   }, [tab?.nodes, tab?.edges, runs])
   const editor = useMemo(() => tab && {
-    agents, signals, actions, monitoring, busy, launch,
+    agents, signals, actions, monitoring, schemas, saveSchema, busy, launch,
     known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), signals, monitoring.rules), errors: tab.errors,
     lastFor, steps: Object.fromEntries(tab.nodes.map(n => [n.id, progressOf(lastFor(n.id)?.steps.filter(s => s.node_id === n.id) ?? [])])),
     counts: Object.fromEntries(tab.edges.map(e => [e.id, runs.find(r => reached(r.source).cables.has(e.id))?.passed?.[`${e.source}:${e.sourceHandle ?? ""}`] ?? 0])),
@@ -392,7 +411,7 @@ export function App() {
     cut: id => patch(tab.id, t => ({ edges: t.edges.filter(e => e.id !== id) })),
     remove: id => patch(tab.id, t => ({
       nodes: t.nodes.filter(n => n.id !== id), edges: t.edges.filter(e => e.source !== id && e.target !== id) })),
-  }, [tab, runs, busy, monitoring])
+  }, [tab, runs, busy, monitoring, schemas])
 
   const unselect = () => patch(tab.id, t => ({ nodes: t.nodes.map(n => ({ ...n, selected: false })), edges: t.edges.map(e => ({ ...e, selected: false })) }))
   const openAdd = () => {

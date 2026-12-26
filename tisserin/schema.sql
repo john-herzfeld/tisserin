@@ -182,3 +182,18 @@ ALTER TABLE calendars ADD COLUMN IF NOT EXISTS asked_at timestamptz;
 ALTER TABLE calendars ADD COLUMN IF NOT EXISTS held text NOT NULL DEFAULT '';
 ALTER TABLE calendars ADD COLUMN IF NOT EXISTS saved_at timestamptz;
 ALTER TABLE calendars ADD COLUMN IF NOT EXISTS problem text NOT NULL DEFAULT '';
+
+-- The schemas several workflows share. content: as it was written, the order of its keys counts.
+CREATE TABLE IF NOT EXISTS schemas (
+    name text PRIMARY KEY,
+    content text NOT NULL,
+    version int NOT NULL DEFAULT 1
+);
+-- What was saved, each time. content: NULL when it was removed.
+CREATE TABLE IF NOT EXISTS changes (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    kind text NOT NULL,
+    name text NOT NULL,
+    content text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);

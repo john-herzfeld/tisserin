@@ -4,6 +4,7 @@ import { t } from "./settings.js"
 const isObject = found => found !== null && typeof found === "object" && !Array.isArray(found)
 const group = (properties = {}) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false })
 const EMPTY = group()
+const WAS = "x-was" // while a shared schema is edited: the name each key had
 
 /** null when the table cannot show it. */
 export function read(value) {
@@ -34,9 +35,9 @@ export function change(schema, [name, ...rest], edit) {
   return held(schema, { ...inner, properties: { ...inner.properties, [name]: change(inner.properties[name], rest, edit) } })
 }
 
-export const turnInto = kind => ({ description }) => ({
+export const turnInto = kind => ({ description, [WAS]: was }) => ({
   ...{ text: { type: "string" }, datetime: { type: "string", format: "date-time" }, number: { type: "number" }, boolean: { type: "boolean" }, choice: { type: "string", enum: [] }, list: { type: "array", items: { type: "string" } }, group: EMPTY }[kind],
-  ...description && { description } })
+  ...description && { description }, ...was && { [WAS]: was } })
 
 /** A list of texts that gets a key becomes a list of objects. */
 export function addKey(schema) {
@@ -53,6 +54,21 @@ export const removeKey = name => schema => {
 export const renameKey = (name, next) => schema => {
   const inner = holder(schema), renamed = key => key === name ? next : key
   return held(schema, { ...inner, properties: Object.fromEntries(Object.entries(inner.properties).map(([key, of]) => [renamed(key), of])), ...inner.required && { required: inner.required.map(renamed) } })
+}
+
+const inKeys = (schema, edit) => {
+  const inner = holder(schema)
+  return inner?.properties ? held(schema, { ...inner, properties: Object.fromEntries(Object.entries(inner.properties).map(([name, of]) => [name, edit(name, of)])) }) : schema
+}
+export const marked = schema => inKeys(schema, (name, of) => ({ ...marked(of), [WAS]: name }))
+/** The schema without the marks, and the keys renamed since: [{ path, name }], the path being the old one. */
+export function unmarked(schema) {
+  const renamed = []
+  const clean = (part, path) => inKeys(part, (name, { [WAS]: was = name, ...of }) => {
+    if (was !== name) renamed.push({ path: [...path, was], name })
+    return clean(of, [...path, was])
+  })
+  return { schema: clean(schema, []), renamed }
 }
 
 /** The schema of an example. */

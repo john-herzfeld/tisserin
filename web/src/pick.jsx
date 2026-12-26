@@ -25,7 +25,7 @@ export function Search({ label, choices, pick, cancel, empty, grouped }) {
         setAt(Math.max(0, Math.min(found.length - 1, at + step)))
       }} />
     <ul className="search-results nodrag nowheel" role="listbox">
-      {found.map((choice, i) => <Fragment key={choice.value}>{grouped && choice.detail !== found[i - 1]?.detail && <li role="presentation" className="search-group">{choice.detail}</li>}<li role="option" aria-selected={i === at} title={choice.hint}
+      {found.map((choice, i) => <Fragment key={choice.value}>{grouped && choice.detail !== found[i - 1]?.detail && <li role="presentation" className="search-group">{choice.detail}</li>}<li role="option" aria-selected={i === at} title={choice.hint} className={choice.className}
         ref={element => { if (i === at && at) element?.scrollIntoView?.({ block: "nearest" }) }}
         onMouseEnter={() => setAt(i)} onClick={() => pick(choice.value)}>
         <span className="flex-1">{choice.title}</span>{choice.note && <span className="opacity-70 whitespace-nowrap">{choice.note}</span>}<Count count={choice.count} /></li></Fragment>)}

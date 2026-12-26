@@ -7,7 +7,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path as File
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import __version__, calendars, config, db, kafka, listeners, monitoring, queues, sso, triggers
+from . import __version__, calendars, config, db, kafka, listeners, monitoring, queues, shared, sso, triggers
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
 from .graph import ENDS, NOW, OUTPUTS, READ, TIMES, Graph, Node, activation_errors, next_time, structure_errors, value_error
 from .i18n import LANG, MESSAGES, t
@@ -321,6 +321,7 @@ def create_workflow(new: Created):
     ids = {n.id for n in new.graph.nodes}
     layout = {i: p.model_dump() for i, p in new.layout.items() if i in ids}
     with db.pool.connection() as conn:
+        shared.filled(conn, new.graph)
         created = conn.execute("INSERT INTO workflows (name, graph, layout) VALUES (%s, %s, %s) RETURNING id",
                                (new.name, Jsonb(new.graph.stored()), Jsonb(layout))).fetchone()
         return find(conn, created["id"])
@@ -338,6 +339,7 @@ def save_workflow(workflow_id: int, new: Workflow):
     if errors := structure_errors(new.graph):
         raise refuse(400, errors[0])
     with db.pool.connection() as conn:
+        shared.filled(conn, new.graph)
         old = find(conn, workflow_id, "FOR UPDATE")
         if old["version"] != new.version:
             raise refuse(409, t("This workflow was saved elsewhere since you opened it."))
@@ -351,6 +353,46 @@ def save_workflow(workflow_id: int, new: Workflow):
                         updated_at = now() WHERE id = %s""", (new.name, Jsonb(new.graph.stored()), Jsonb(layout), new.enabled, workflow_id))
         triggers.sync(conn, workflow_id, new.graph, new.enabled)
         return find(conn, workflow_id)
+
+
+SchemaName = Annotated[str, Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$")]
+
+
+def change_schema(name: str, new: shared.Schema, keep: bool) -> list[dict]:
+    if problem := shared.error(new.content):
+        raise refuse(422, problem)
+    with db.pool.connection() as conn:
+        try:
+            return shared.change(conn, name, new, keep)
+        except shared.Unknown:
+            raise refuse(409, t("This schema was saved elsewhere since you opened it.") if new.version else t("This name is taken."))
+
+
+@private.get("/schemas")
+def list_schemas():
+    with db.pool.connection() as conn:
+        return shared.everything(conn)
+
+
+@private.post("/schemas/{name}/check")
+def check_schema(name: SchemaName, new: shared.Schema):
+    """What saving it would do to the workflows that use it."""
+    return change_schema(name, new, False)
+
+
+@private.put("/schemas/{name}")
+def save_schema(name: SchemaName, new: shared.Schema):
+    """Saves it for all the workflows that use it, and says what changed in each."""
+    return change_schema(name, new, True)
+
+
+@private.delete("/schemas/{name}", status_code=204)
+def delete_schema(name: SchemaName):
+    with db.pool.connection() as conn:
+        try:
+            shared.remove(conn, name)
+        except ValueError as error:
+            raise refuse(409, str(error))
 
 
 def cancel(conn, where: str, value: object) -> None:

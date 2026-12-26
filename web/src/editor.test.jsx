@@ -76,6 +76,12 @@ globalThis.fetch = async (url, { method, body }) => {
   if (path.startsWith("try")) return json(200, { text: "one line" })
   if (path.startsWith("cron")) return json(200, "2026-12-25T08:00:00Z")
   if (path.includes("/steps/")) return json(200, { input: "Go", output: "all good", error: "", url: "" })
+  if (path === "schemas") return json(200, server.schemas ?? [])
+  if (path.startsWith("schemas/")) {
+    const [, name, check] = path.split("/"), effects = server.effects ?? []
+    if (!check) server.schemas = [...(server.schemas ?? []).filter(s => s.name !== name), { name, content: data.content, version: data.version + 1 }]
+    return json(200, effects)
+  }
   if (path.endsWith("/runs")) return method === "POST" ? json(201, { id: "r" }) : json(200, server.runs)
   const workflow = server.workflows.find(w => path === `workflows/${w.id}`)
   if (!workflow) return json(404, { detail: "This workflow no longer exists." })
@@ -326,6 +332,43 @@ test("a schema is a table of keys, and keeps what the table does not show", asyn
   await click(button("Done"))
   await click(button("Remove c"))
   assert.deepEqual((await saved()).properties, { a: { type: "array", items: { type: "object", properties: { b: { type: "boolean" }, d: { type: "string", format: "date-time" } }, required: ["b", "d"], additionalProperties: false } } })
+})
+
+test("a schema can be shared, and is edited for all its workflows", async () => {
+  const text = keys => JSON.stringify({ type: "object", properties: Object.fromEntries(keys.map(k => [k, { type: "string" }])), required: keys, additionalProperties: false })
+  await mount()
+  await click(button("Other"))
+  await addNode("Write", "Schema")
+  await click(all("button").find(b => b.textContent === "+ Key"))
+  await type(document.querySelector("[aria-label=Key]"), "end")
+  await click(button("Shared schema"))
+  await pick("Share this schema…")
+  await type(document.querySelector("[aria-label='Name of the schema']"), "plan")
+  await act(async () => document.querySelector(".planner-node form").requestSubmit())
+  await settle()
+  assert.deepEqual(calls.find(([method, path]) => method === "PUT" && path === "schemas/plan")[2], { content: text(["end"]), version: 0 })
+  assert.equal(button("Shared schema").textContent, "plan")
+  assert.ok(!document.querySelector(".schema-line"))
+  await click(button("Save"))
+  const [node] = saves().at(-1).graph.nodes, { id } = server.workflows.find(w => w.name === "Other")
+  assert.deepEqual(node.params, { schema: "plan" })
+  server.effects = [{ id, name: "Other", version: 7, nodes: { [node.id]: { value: text(["end_date"]) } }, renamed: ["end_date"], broken: [] }]
+  await click(button("Edit"))
+  await type(document.querySelector("[role=dialog] [aria-label=Key]"), "end_date")
+  await act(() => new Promise(resolve => setTimeout(resolve, 350)))
+  assert.deepEqual(all("[role=dialog] [aria-expanded=false]").map(b => b.getAttribute("aria-label")), ["Workflows that use it: 1", "Keys renamed in: 1"])
+  await click(button("Keys renamed in: 1"))
+  assert.match(document.querySelector("[role=dialog]").textContent, /Other \(end_date\)/)
+  await click(all("[role=dialog] button").find(b => b.textContent === "Save"))
+  await settle()
+  assert.ok(!document.querySelector("[role=dialog]"))
+  assert.deepEqual(calls.findLast(([method, path]) => method === "PUT" && path === "schemas/plan")[2], { content: text(["end_date"]), version: 1, renamed: [{ path: ["end"], name: "end_date" }] })
+  assert.ok(button("Save").disabled) // the server has saved the workflow too
+  await click(button("Shared schema"))
+  await pick("Not shared") // a copy of its own
+  assert.equal(document.querySelector(".schema-line [aria-label=Key]").value, "end_date")
+  await click(button("Save"))
+  assert.deepEqual([saves().at(-1).version, saves().at(-1).graph.nodes[0].params], [7, {}])
 })
 
 test("what the applications send comes after what Tisserin does itself", async () => {

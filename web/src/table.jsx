@@ -1,7 +1,6 @@
-import { useContext, useState } from "react"
+import { useState } from "react"
 import { createPortal } from "react-dom"
-import { Editor } from "./nodes.jsx"
-import { addKey, change, fromJson, keysOf, kindOf, read, removeKey, renameKey, turnInto } from "./schema.js"
+import { addKey, change, fromJson, keysOf, kindOf, read, removeKey, renameKey, turnInto, unmarked } from "./schema.js"
 import { t } from "./settings.js"
 
 const KINDS = [["text", t("Text")], ["number", t("Number")], ["datetime", t("Datetime")], ["boolean", t("Yes / No")], ["choice", t("Choice")], ["list", t("List")], ["group", t("Group")]]
@@ -12,14 +11,21 @@ function Typed({ value, commit, ...rest }) {
   return <input {...rest} value={draft ?? value} onChange={event => { setDraft(event.target.value); commit(event.target.value) }} onBlur={() => setDraft(null)} />
 }
 
+const KEPT = Object.fromEntries(["onPointerDown", "onPointerMove", "onMouseDown", "onClick", "onDoubleClick", "onContextMenu", "onWheel"].map(name => [name, event => event.stopPropagation()]))
+/** A window over the page: the graph under it hears nothing. */
+export const Modal = ({ label, close, className = "max-w-4xl", children }) => createPortal(
+  <div className="modal modal-open" role="dialog" aria-label={label} {...KEPT} onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") close() }}>
+    <div className={`modal-box flex flex-col gap-3 ${className}`}>{children}</div>
+    <div className="modal-backdrop" onClick={close} />
+  </div>, document.body)
+
 /** The keys an answer must have, one on each line. */
-export function SchemaField({ id, value }) {
-  const { setValue } = useContext(Editor)
+export function SchemaTable({ value, change: changed }) {
   const [opened, setOpened] = useState([]) // the places, such as "5.0", of the lines that show what is inside them
   const [fresh, setFresh] = useState(null) // the place of the key just added: its name is to be typed
   const [pasted, setPasted] = useState(null)
   const schema = read(value)
-  const save = next => setValue(id, JSON.stringify(next))
+  const save = next => changed(JSON.stringify(next))
   const edit = (path, how) => save(change(schema, path, how))
   const open = place => setOpened(all => all.includes(place) ? all : [...all, place])
   const add = (path, place, of) => { edit(path, addKey); if (place) open(place); setFresh([...place ? [place] : [], keysOf(of).length].join(".")) }
@@ -46,7 +52,6 @@ export function SchemaField({ id, value }) {
       <button className="schema-add" onClick={() => add(here, place, of)}>+ {t("Key")}</button></div>] : []]
   })
 
-  const keep = Object.fromEntries(["onPointerDown", "onPointerMove", "onMouseDown", "onClick", "onDoubleClick", "onContextMenu", "onWheel"].map(name => [name, event => event.stopPropagation()]))
   const take = () => {
     try {
       save(fromJson(pasted.text))
@@ -60,18 +65,14 @@ export function SchemaField({ id, value }) {
     {!schema ? <p className="text-error">{t("This is not the schema of an object.")}</p> : lines(schema, [], "")}
     <div className="flex gap-1 pt-1">
       {schema && <button className="btn btn-xs btn-ghost" onClick={() => add([], "", schema)}>+ {t("Key")}</button>}
-      <button className="btn btn-xs btn-ghost" onClick={() => setPasted({ text: !schema ? value : keysOf(schema).length ? JSON.stringify(schema, null, 2) : "" })}>{t("Paste JSON")}</button>
+      <button className="btn btn-xs btn-ghost" onClick={() => setPasted({ text: !schema ? value : keysOf(schema).length ? JSON.stringify(unmarked(schema).schema, null, 2) : "" })}>{t("Paste JSON")}</button>
     </div>
-    {pasted && createPortal(
-      <div className="modal modal-open" role="dialog" aria-label={t("Paste JSON")} {...keep} onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") setPasted(null) }}>
-        <div className="modal-box max-w-4xl flex flex-col gap-3">
-          <h2 className="font-semibold">{t("A JSON Schema, or an example of the answer")}</h2>
-          <textarea autoFocus aria-label="JSON" className="textarea w-full h-[60vh] font-mono" spellCheck="false" value={pasted.text} onChange={event => setPasted({ text: event.target.value })} />
-          {pasted.error && <p className="text-error">{pasted.error}</p>}
-          <div className="flex justify-end gap-2"><button className="btn btn-sm" onClick={() => setPasted(null)}>{t("Cancel")}</button>
-            <button className="btn btn-primary btn-sm" onClick={take}>{t("Done")}</button></div>
-        </div>
-        <div className="modal-backdrop" onClick={() => setPasted(null)} />
-      </div>, document.body)}
+    {pasted && <Modal label={t("Paste JSON")} close={() => setPasted(null)}>
+      <h2 className="font-semibold">{t("A JSON Schema, or an example of the answer")}</h2>
+      <textarea autoFocus aria-label="JSON" className="textarea w-full h-[60vh] font-mono" spellCheck="false" value={pasted.text} onChange={event => setPasted({ text: event.target.value })} />
+      {pasted.error && <p className="text-error">{pasted.error}</p>}
+      <div className="flex justify-end gap-2"><button className="btn btn-sm" onClick={() => setPasted(null)}>{t("Cancel")}</button>
+        <button className="btn btn-primary btn-sm" onClick={take}>{t("Done")}</button></div>
+    </Modal>}
   </div>
 }

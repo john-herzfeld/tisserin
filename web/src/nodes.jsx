@@ -12,7 +12,7 @@ import { NodeProgress, STEPS } from "./progress.jsx"
 import { parseCron } from "./schedule.js"
 import { keysOf, read } from "./schema.js"
 import { t } from "./settings.js"
-import { SchemaField } from "./table.jsx"
+import { SchemaField } from "./shared.jsx"
 import { Sheet, useTouch } from "./touch.jsx"
 
 export const Editor = createContext(null)
@@ -51,7 +51,7 @@ function Settings({ id, type, data }) {
     case "integer": return <TextInput {...typed} type="number" step="1" className="input input-sm w-full nodrag" />
     case "button": return <PushButton id={id} off={data.off} />
     case "json": return <LongText {...typed} title="JSON" className="font-mono" spellCheck="false" />
-    case "schema": return <SchemaField id={id} value={value} />
+    case "schema": return <SchemaField id={id} data={data} />
     case "kafka": return <KafkaField id={id} data={data} />
     case "logs": return <LogsField id={id} data={data} />
     case "metric": return <MetricField id={id} value={value} />
@@ -119,7 +119,7 @@ function summary(type, { value, params }, editor) {
   if (type === "tojson") return pairsOf(value).map(n => params["key" + n]).filter(Boolean).join(", ")
   if (TYPES[type].family === "text") return [params.separator ?? params.characters ?? params.find, params.with ?? (value === "number" ? params.number : "")].filter(Boolean).join(" → ")
   if (type === "metric") return metricSummary(value)
-  if (type === "schema") return keysOf(read(value) ?? {}).map(([key]) => key).join(", ")
+  if (type === "schema") return params.schema ?? keysOf(read(value) ?? {}).map(([key]) => key).join(", ")
   return ["prompt", "text", "integer", "json"].includes(type) ? value : ""
 }
 

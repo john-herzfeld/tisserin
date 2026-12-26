@@ -538,7 +538,7 @@ def test_a_schema_goes_with_the_prompt(client):
     w = save(client, graph(nodes, "c>u@trigger", "p>u@aggregate", "s>u@aggregate", "u>a"), False).json()
     start(client, w, "c")
     text = received(name)[0][0]
-    assert text.startswith("Answer with this schema\n\n") and schema in text
+    assert text.startswith("Answer with this schema\n") and schema in text
     wrong = lambda value: value_error(Graph.model_validate(graph({"s": ("schema", value)})).nodes[0])  # noqa: E731
     assert wrong(schema) is None and all(map(wrong, ("", "{", "[]", '{"type": "object", "properties": {}}')))
     inside = {"type": "object", "properties": {"l": {"type": "array", "items": {"type": "object", "properties": {"k": {"type": "string", "enum": []}}}}}}
@@ -1627,3 +1627,42 @@ def test_every_engine_thread_can_count_its_try():
     """A thread that deals holds a connection and needs a second one for an instant: one must always be left."""
     threads = sum(thread.name == "deal" for thread in engine.Engine().threads)
     assert 0 < threads < db.pool.max_size
+
+
+def shared_schema(**keys):
+    return json.dumps({"type": "object", "properties": {k: {"type": "string"} if v is None else {"type": "array", "items": json.loads(shared_schema(**v))} for k, v in keys.items()}})
+
+
+def test_a_shared_schema_changes_in_all_its_workflows(client):
+    name, old = f"plan_{uuid.uuid4().hex[:8]}", shared_schema(new=None, tasks={"title": None, "end": None})
+    url = f"/api/schemas/{name}"
+    assert client.put(url, json={"content": old}).json() == []
+    assert client.put(url, json={"content": old}).status_code == 409  # the name is taken
+    nodes = {"c": ("cron", "0 9 * * *"), "p": ("prompt", "Go"), "s": ("schema", "{}"), "u": ("union", ""), "a": ("agent", agent()), "x": ("strip", "both"),
+             "l": ("keyvalue", "get"), "e": ("foreach", ""), "t": ("keyvalue", "get"), "d": ("keyvalue", "get"), "o": ("keyvalue", "get"), "v": ("preview", "")}
+    g = graph(nodes, "c>p", "p>u@trigger", "s>u@aggregate", "u>a", "a>x", "x>l", "x>o", "l>e", "e>t", "e>d", "t>v", "d>v", "o>v")
+    for node, params in {"s": {"schema": name}, "l": {"key": "tasks"}, "t": {"key": "title"}, "d": {"key": "end"}, "o": {"key": "tasks.0.end"}}.items():
+        with_params(g, node, **params)
+    w = save(client, g, name="Uses it").json()
+    of = lambda w, node: next(n for n in w["graph"]["nodes"] if n["id"] == node)  # noqa: E731
+    assert w["enabled"] and of(w, "s")["value"] == old  # what is shared, not what the editor sent
+    new = {"content": shared_schema(new=None, jobs={"title": None, "end_date": None}), "version": 1, "renamed": [{"path": ["tasks"], "name": "jobs"}, {"path": ["tasks", "end"], "name": "end_date"}]}
+    [seen] = client.post(f"{url}/check", json=new).json()
+    assert (sorted(seen["renamed"]), seen["broken"]) == (["end_date", "jobs", "jobs.0.end_date"], []) and client.get(f"/api/workflows/{w['id']}").json() == w
+    [done] = client.put(url, json=new).json()
+    after = client.get(f"/api/workflows/{w['id']}").json()
+    assert done == seen and after["version"] == done["version"] == w["version"] + 1 and after["enabled"]
+    assert [of(after, n)["params"]["key"] for n in "ltdo"] == ["jobs", "title", "end_date", "jobs.0.end_date"] and of(after, "s")["value"] == new["content"]
+    assert client.put(url, json=new).status_code == 409  # saved since
+    # A key taken away: said, and the version of the workflow does not change when nothing else does.
+    gone = {"content": shared_schema(new=None, jobs={"title": None}), "version": 2}
+    [seen] = client.put(url, json=gone).json()
+    assert (sorted(seen["broken"]), seen["renamed"], seen["version"]) == (["end_date", "jobs.0.end_date"], [], after["version"])
+    assert client.put(url, json={"content": "{}", "version": 3}).status_code == 422
+    assert client.delete(url).status_code == 409
+    client.delete(f"/api/workflows/{w['id']}")
+    assert client.delete(url).status_code == 204 and name not in [s["name"] for s in client.get("/api/schemas").json()]
+    # From elsewhere: the schema is kept, without its name.
+    made = client.post("/api/workflows", json={"name": "Imported", "graph": with_params(graph({"s": ("schema", old)}), "s", schema=name)}).json()
+    assert of(made, "s") == {"id": "s", "type": "schema", "value": old}
+    assert [c["content"] for c in db.query("SELECT content FROM changes WHERE name = %s ORDER BY id", name)] == [old, new["content"], gone["content"], None]
