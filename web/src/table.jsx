@@ -4,7 +4,7 @@ import { Editor } from "./nodes.jsx"
 import { addKey, change, fromJson, keysOf, kindOf, read, removeKey, renameKey, turnInto } from "./schema.js"
 import { t } from "./settings.js"
 
-const KINDS = [["text", t("Text")], ["number", t("Number")], ["boolean", t("Yes / No")], ["choice", t("Choice")], ["list", t("List")], ["group", t("Group")]]
+const KINDS = [["text", t("Text")], ["number", t("Number")], ["datetime", t("Datetime")], ["boolean", t("Yes / No")], ["choice", t("Choice")], ["list", t("List")], ["group", t("Group")]]
 
 /** What is typed stays as it is until one leaves the field, even when it is not taken. */
 function Typed({ value, commit, ...rest }) {

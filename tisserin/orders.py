@@ -21,6 +21,9 @@ def prepare(task_id: str, run_id: str, node: Node, text: str, context: dict[str,
         text, params = form(target, node, text, context, brought)
     else:
         params = settings(target, node, text, context, brought)
+    for name in target.datetimes:
+        if params.get(name) and not config.is_moment(params[name]):
+            raise ValueError(t("{name}: {value} is not a date and time.", name=name, value=params[name][:50]))
     # The two things Tisserin does in Grafana are about the alert that started the run.
     return Task(task_id, node.type, node.value, text, params, context if target.kind == "grafana" else {}, run_id), target.kind == "kafka"
 

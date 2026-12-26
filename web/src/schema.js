@@ -18,6 +18,7 @@ export function read(value) {
 
 export function kindOf(schema) {
   if (Array.isArray(schema?.enum)) return schema.type === "string" && schema.enum.every(v => typeof v === "string") ? "choice" : "other"
+  if (schema?.type === "string" && schema.format === "date-time") return "datetime"
   return { string: "text", number: "number", integer: "number", boolean: "boolean", array: "list", object: "group" }[schema?.type] ?? "other"
 }
 
@@ -34,7 +35,7 @@ export function change(schema, [name, ...rest], edit) {
 }
 
 export const turnInto = kind => ({ description }) => ({
-  ...{ text: { type: "string" }, number: { type: "number" }, boolean: { type: "boolean" }, choice: { type: "string", enum: [] }, list: { type: "array", items: { type: "string" } }, group: EMPTY }[kind],
+  ...{ text: { type: "string" }, datetime: { type: "string", format: "date-time" }, number: { type: "number" }, boolean: { type: "boolean" }, choice: { type: "string", enum: [] }, list: { type: "array", items: { type: "string" } }, group: EMPTY }[kind],
   ...description && { description } })
 
 /** A list of texts that gets a key becomes a list of objects. */
@@ -58,6 +59,7 @@ export const renameKey = (name, next) => schema => {
 function guess(found) {
   if (Array.isArray(found)) return { type: "array", items: found.length ? guess(found[0]) : { type: "string" } }
   if (isObject(found)) return group(Object.fromEntries(Object.entries(found).map(([key, value]) => [key, guess(value)])))
+  if (/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(found)) return { type: "string", format: "date-time" }
   return { type: typeof found === "number" || typeof found === "boolean" ? typeof found : "string" }
 }
 /** A schema, or an example of what is expected. Throws what is wrong with it. */

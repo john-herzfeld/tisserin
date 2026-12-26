@@ -545,6 +545,15 @@ def test_a_schema_goes_with_the_prompt(client):
     assert wrong(json.dumps(inside)).startswith("k:")
 
 
+def test_a_date_is_checked_before_it_leaves(client, monkeypatch):
+    monkeypatch.setitem(config.ACTIONS, "book.add", config.parse_target("X", "printf '%s/%s' {{start:datetime}} {{end:datetime=}}"))
+    nodes = {"p": ("json", '["2026-12-28T09:00", "2026-12-28T08:00:00Z", "2026-12-28", "tomorrow"]'), "e": ("foreach", ""), "b": ("action", "book.add")}
+    run = ran(client, with_params(graph(nodes, "p>e", "e>b", "e>b@set.start"), "b", end="2026-12-29T10:00"))
+    steps = [s for s in run["steps"] if s["node_id"] == "b"]
+    assert [s["status"] for s in steps].count("done") == 3 and "tomorrow is not a date and time" in next(s["error"] for s in steps if s["status"] == "failed")
+    assert "28/12 is not a date" in value_error(Node(id="b", type="action", value="book.add", params={"start": "28/12"}))
+
+
 def test_a_long_loop_is_quick(client):
     chain = {f"m{i}": ("math", "add") for i in range(8)}
     ids = ["p", "e", *chain, "k", "z"]

@@ -33,7 +33,7 @@ const { createRoot } = await import("react-dom/client")
 const { settings } = await import("./settings.js")
 Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.example", alerts: true, logs: true, metrics: true, kafka: true, calendars: [{ slug: "team", name: "Our team" }], agents: [{ name: "Review <b>", slug: "a1" }],
   signals: [{ name: "news.briefing", app: "news", topic: "signals.news.briefing", fields: ["reader", "hour"] }],
-  actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours"] },
+  actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours", "until"], datetimes: ["until"] },
     { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] },
     { name: "plugin.tickets", app: "plugin", label: "New ticket", passes: true, fields: ["team", "level", "title"], form: [
       { name: "team", label: "Team", type: "checkboxes", choices: [["ops", "Operations"], ["dev", "Development"]], default: null },
@@ -322,10 +322,10 @@ test("a schema is a table of keys, and keeps what the table does not show", asyn
   assert.deepEqual(cells("Type").map(s => s.value), ["number", "other"])
   assert.deepEqual(await saved(), { type: "object", required: ["n"], properties: { n: { type: "integer", minimum: 1, description: "How many" }, x: { anyOf: [] } } })
   await click(button("Paste JSON"))
-  await type(document.querySelector("[aria-label=JSON]"), '{"a": [{"b": true}], "c": 2}')
+  await type(document.querySelector("[aria-label=JSON]"), '{"a": [{"b": true, "d": "2026-12-28T09:00:00Z"}], "c": 2}')
   await click(button("Done"))
   await click(button("Remove c"))
-  assert.deepEqual((await saved()).properties, { a: { type: "array", items: { type: "object", properties: { b: { type: "boolean" } }, required: ["b"], additionalProperties: false } } })
+  assert.deepEqual((await saved()).properties, { a: { type: "array", items: { type: "object", properties: { b: { type: "boolean" }, d: { type: "string", format: "date-time" } }, required: ["b", "d"], additionalProperties: false } } })
 })
 
 test("what the applications send comes after what Tisserin does itself", async () => {
@@ -853,9 +853,14 @@ test("alert: the node becomes the one that is found", async () => {
   await addRole("Actionable", "Silence")
   assert.deepEqual(titles().at(-1), "Actionable: Silence")
   await type(document.querySelector("[aria-label=Hours]"), "48")
+  const until = document.querySelector("[aria-label=Until]")
+  assert.deepEqual([until.type, until.placeholder], ["text", "Date and time"])
+  await act(async () => until.focus())
+  assert.equal(until.type, "datetime-local")
+  await type(until, "2026-12-28T09:00")
   await click(button("Run"))
   assert.deepEqual(saves()[0].graph.nodes.map(n => [n.type, n.value, n.params]),
-    [["alert", "folder:machines", {}], ["collect", "360", {}], ["action", "grafana.silence", { hours: "48" }]])
+    [["alert", "folder:machines", {}], ["collect", "360", {}], ["action", "grafana.silence", { hours: "48", until: "2026-12-28T09:00" }]])
   assert.equal(calls.findLast(([method]) => method === "POST")[2].output, "firing")
 })
 

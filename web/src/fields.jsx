@@ -22,6 +22,14 @@ export function TextInput({ value, onChange, ...rest }) {
   return <input {...rest} value={draft} onChange={event => change(event.target.value)} />
 }
 
+/** A date and its time. The browser shows its own field once it is used: empty, it can say what it takes by default. */
+export function MomentInput({ value, placeholder, ...rest }) {
+  const [used, setUsed] = useState(false)
+  const isMoment = /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value)
+  return <TextInput {...rest} value={value} placeholder={placeholder || t("Date and time")} type={isMoment || used && !value ? "datetime-local" : "text"} max="2999-12-31T23:59"
+    onFocus={() => setUsed(true)} onBlur={() => setUsed(false)} />
+}
+
 /** A long text: the field grows with it, and opens in a window. */
 export function LongText({ value, onChange, title, className = "", ...rest }) {
   const [draft, change] = useDraft(value, onChange)

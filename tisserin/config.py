@@ -2,7 +2,8 @@
 import os
 import re
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -10,6 +11,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 VARIABLE = re.compile(r"\{\{\s*([\w.-]+)\s*(?:=([^{}]*))?\}\}")  # {{name}}, or {{name=default}}
+TYPED = re.compile(r"\{\{\s*([\w.-]+)\s*:\s*(\w+)\s*((?:=[^{}]*)?)\}\}")  # {{name:datetime}}, where a tool is declared
+TYPES = ("text", "datetime")  # what is typed, or brought by a cable
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,60}")
 RESERVED = {"at", "labels"}
 GIVEN = {"id", "at", "text", "agent", "action"}  # known without being set
@@ -35,7 +38,7 @@ def number(name: str, default: int) -> int:
 class Setting:
     """A field of an action that describes its own."""
     label: str
-    type: str = "text"  # text, choice or checkboxes
+    type: str = "text"  # text, datetime, choice or checkboxes
     choices: dict[str, str] = field(default_factory=dict)  # {value: what is shown}
     default: str | None = None  # None: it must be set
     first_line: bool = False  # left empty, it takes the first line of the text, which leaves the text
@@ -57,6 +60,11 @@ class Target:
     body: object = None  # http: the JSON to send, when it is not the usual one
     env: dict[str, str] = field(default_factory=dict)
     passes: bool = False  # the text goes on, instead of the answer
+    typed: dict[str, str] = field(default_factory=dict)  # the type of its {{names}}, when it is not text
+
+    @property
+    def datetimes(self) -> list[str]:
+        return [name for name, kind in ({k: s.type for k, s in self.form.items()} if self.form is not None else self.typed).items() if kind == "datetime"]
 
     @property
     def settings(self) -> dict[str, str | None]:
@@ -88,6 +96,13 @@ def parse_topic(name: str, value: str) -> Target:
 
 
 def parse_target(name: str, value: str) -> Target:
+    typed = {m[1]: m[2] for m in TYPED.finditer(value)}
+    if unknown := set(typed.values()) - set(TYPES):
+        raise ConfigError(f"{name}: {', '.join(sorted(unknown))}: the types are {', '.join(TYPES)}")
+    return replace(parse_call(name, TYPED.sub(r"{{\1\3}}", value)), typed=typed)
+
+
+def parse_call(name: str, value: str) -> Target:
     value = VARIABLE.sub(lambda m: "{{" + m[1] + ("" if m[2] is None else f"={m[2].strip()}") + "}}", value)
     if value.startswith("kafka:"):
         return parse_topic(name, value)
@@ -159,8 +174,8 @@ def parse_setting(name: str, found: object) -> Setting:
         choices = {str(choice): str(choice) for choice in choices}
     if not re.fullmatch(r"[A-Za-z]\w{0,39}", name) or name in GIVEN | RESERVED:
         raise ValueError(f"{name}: cannot be the name of a field")
-    if kind not in ("text", "choice", "checkboxes") or not isinstance(choices, dict) or bool(choices) != (kind != "text"):
-        raise ValueError(f"{name}: type is text, or choice or checkboxes with choices")
+    if kind not in (*TYPES, "choice", "checkboxes") or not isinstance(choices, dict) or bool(choices) != (kind not in TYPES):
+        raise ValueError(f"{name}: type is text or datetime, or choice or checkboxes with choices")
     if any("," in str(choice) for choice in choices):
         raise ValueError(f"{name}: no comma in a choice")
     if "empty" in found and (found["empty"] != "first line" or kind != "text"):
@@ -169,12 +184,22 @@ def parse_setting(name: str, found: object) -> Setting:
     default = ",".join(map(str, default)) if isinstance(default, list) else default if default is None else str(default)
     setting = Setting(str(found.get("label") or name.replace("_", " ").capitalize()), kind, {str(k): str(v) for k, v in choices.items()}, default, "empty" in found)
     if default and not fits(setting, default):
-        raise ValueError(f"{name}: {default} is not one of its choices")
+        raise ValueError(f"{name}: {default} is not one of its choices" if choices else f"{name}: {default} is not a date and time")
     return setting
 
 
+def is_moment(text: str) -> bool:
+    """A date, with its time or for the whole day: 2026-12-28T09:00, 2026-12-28T09:00:00+01:00, 2026-12-28."""
+    try:
+        return bool(re.match(r"\d{4}-\d\d-\d\d", text) and datetime.fromisoformat(text))
+    except ValueError:
+        return False
+
+
 def fits(setting: Setting, value: str) -> bool:
-    return setting.type == "text" or not value or set(value.split(",") if setting.type == "checkboxes" else [value]) <= set(setting.choices)
+    if setting.type in TYPES:
+        return setting.type == "text" or not value or bool(VARIABLE.search(value)) or is_moment(value)
+    return not value or set(value.split(",") if setting.type == "checkboxes" else [value]) <= set(setting.choices)
 
 
 def parse_plugin(slug: str, text: str) -> Target:

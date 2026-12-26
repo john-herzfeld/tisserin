@@ -1,6 +1,6 @@
 import { useContext } from "react"
-import { TextInput } from "./fields.jsx"
-import { actionOf, fieldName, inputsOf, isSetting, pairsOf, SET } from "./graph.js"
+import { MomentInput, TextInput } from "./fields.jsx"
+import { actionOf, fieldName, inputsOf, isSetting, isTyped, pairsOf, SET } from "./graph.js"
 import { Editor } from "./nodes.jsx"
 import { t } from "./settings.js"
 
@@ -94,7 +94,8 @@ export function SocketField({ id, name, label, params, action }) {
   const of = key !== name && actionOf(action), field = of?.form?.find(f => f.name === key)
   const empty = field ? field.firstLine ? t("First line of the text") : field.default ?? "" : of ? known.some(f => f.name === key) ? t("From the start") : of.defaults?.[key] ?? "" : HINTS[name] ?? label
   const { [key]: text = "", ...others } = params
-  return <TextInput className="input input-sm flex-1 min-w-0 nodrag" aria-label={label} placeholder={empty} value={text}
+  const Typed = of?.datetimes?.includes(key) ? MomentInput : TextInput
+  return <Typed className="input input-sm flex-1 min-w-0 nodrag" aria-label={label} placeholder={empty} value={text}
     onChange={next => setData(id, { params: next ? { ...others, [key]: next } : others })} />
 }
 
@@ -125,12 +126,12 @@ export function SocketFields({ id, type, data }) {
 /** The fields of an action that are chosen, not typed: the others have their socket. */
 export function ActionSettings({ id, name, params }) {
   const { actions, setData } = useContext(Editor)
-  return actions.find(a => a.name === name)?.form?.filter(f => f.type !== "text").map(f => <ChoiceField key={f.name} field={f} value={params[f.name] ?? f.default ?? ""}
+  return actions.find(a => a.name === name)?.form?.filter(f => !isTyped(f)).map(f => <ChoiceField key={f.name} field={f} value={params[f.name] ?? f.default ?? ""}
     onChange={value => setData(id, { params: { ...params, [f.name]: value } })} />)
 }
 
 const chosenIn = value => value.split(",").filter(Boolean)
-export const shownIn = ({ type, choices, default: usual }, value = usual ?? "") => type === "text" ? value
+export const shownIn = ({ type, choices, default: usual }, value = usual ?? "") => isTyped({ type }) ? value
   : chosenIn(value).map(v => choices.find(([key]) => key === v)?.[1] ?? v).join(", ")
 
 /** A field of an action with its choices. What is no longer a choice stays visible, to be taken away. */

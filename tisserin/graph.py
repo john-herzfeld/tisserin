@@ -92,7 +92,7 @@ class Node(BaseModel):
         if self.type == "keyvalue":
             return ("", "key", "value") if self.value == "set" else ("", "key")
         if self.type == "action":
-            return ("", *(SET + name for name in (self.fields if not self.form else [name for name, setting in self.form.items() if setting.type == "text"])))
+            return ("", *(SET + name for name in (self.fields if not self.form else [name for name, setting in self.form.items() if setting.type in config.TYPES])))
         if self.type in TEXT:
             return ("", *(name for name in TEXT[self.type][1] if name != "number" or self.value == "number"))
         return INPUTS[self.type]
@@ -482,7 +482,11 @@ def value_error(node: Node) -> str | None:
     allowed = config.settings(node.value) if node.type == "action" else node.params if node.type == "kafka" else {"if": ["field", "value"], "math": ["value"], "logs": ["minutes"], "event": ["before"], "collect": ["format"], "keyvalue": ["key", "value"], "tojson": node.inputs, **{kind: names for kind, (_, names) in TEXT.items()}}.get(node.type, [])
     if unknown := set(node.params) - set(allowed):
         return t("Unknown setting: {names}", names=", ".join(sorted(unknown)))
-    if wrong := [setting.label for name, setting in node.form.items() if not config.fits(setting, node.params.get(name, ""))]:
+    if node.type == "action":
+        for name in config.ACTIONS[node.value].datetimes:
+            if (typed := node.params.get(name, "").strip()) and not VARIABLE.search(typed) and not config.is_moment(typed):
+                return t("{name}: {value} is not a date and time.", name=name, value=typed[:50])
+    if wrong := [setting.label for name, setting in node.form.items() if setting.type != "datetime" and not config.fits(setting, node.params.get(name, ""))]:
         return t("No longer a choice: {names}", names=", ".join(wrong))
     if node.value == "tisserin.email" and node.type == "action" and (typed := node.params.get("to", "").strip()) and not VARIABLE.search(typed):
         try:

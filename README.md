@@ -36,7 +36,7 @@ An **agent** gets a text and answers with a text. An **action** does one thing i
 | an address | A `POST` with the JSON below. Headers come after ` \| `. |
 | `kafka:<topic>` | The same JSON, sent to a topic. |
 
-Each `{{name}}` becomes a field of the node: type its value, or let a cable bring it. Left empty, it takes the field of the same name from what started the workflow, then its default if you wrote `{{name=default}}`. In a command, a value is always a single argument, never a piece of shell. **Do not put a `{{name}}` inside `sh -c '…'`**: there it would become code.
+Each `{{name}}` becomes a field of the node: type its value, or let a cable bring it. Left empty, it takes the field of the same name from what started the workflow, then its default if you wrote `{{name=default}}`. Write `{{start:datetime}}` for a date and time: it is chosen in a calendar, and checked before the action starts. In a command, a value is always a single argument, never a piece of shell. **Do not put a `{{name}}` inside `sh -c '…'`**: there it would become code.
 
 A command runs in the [worker](#one-or-many). With Docker, add the programs you need at the end of the [Dockerfile](Dockerfile), then `docker compose up -d --build`:
 
@@ -65,7 +65,7 @@ call:
 output: text
 ```
 
-- **fields**: a `text` field is typed in the node or brought by a cable; `choice` and `checkboxes` take their `choices`. A field must be set, unless it has a `default` or is `optional: true`. With `empty: first line`, a field left empty takes the first line of the text, which then leaves the text.
+- **fields**: a `text` or `datetime` field is typed in the node or brought by a cable; `choice` and `checkboxes` take their `choices`. A field must be set, unless it has a `default` or is `optional: true`. With `empty: first line`, a field left empty takes the first line of the text, which then leaves the text.
 - **call**: a `url`, with `method` (POST, PUT or PATCH), `headers` and `json`; without `json`, the tool receives [the usual one](#what-a-tool-receives-over-http). Or a `command`, with `env`. `{{name}}` is a field, `{{text}}` the text that arrives, `{{id}}` and `{{at}}` the step and the time. Checkboxes alone in a value make a list.
 - **output**: `answer`, what the tool answers, or `text`, to let the text go on.
 - `${TOKEN}` is `TISSERIN_PLUGIN_TICKETS_TOKEN` in `.env`. A plug-in reads no other variable, so a file can be shared, and one you were given cannot take your other secrets. Still read it first: it receives the text of your workflows, and a command runs in your workers.

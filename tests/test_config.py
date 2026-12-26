@@ -53,6 +53,10 @@ def test_languages():
 
 
 def test_a_command_is_not_a_shell():
+    dated = parse_target("X", "book {{start:datetime}} {{end : datetime = }} {{who:text=me}}")
+    assert dated.command == ("book", "{{start}}", "{{end=}}", "{{who=me}}") and dated.datetimes == ["start", "end"]
+    with pytest.raises(SystemExit):
+        parse_target("X", "book {{start:day}}")
     assert parse_target("X", "echo a | b").command == ("echo", "a", "|", "b")
 
 

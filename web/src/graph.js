@@ -63,6 +63,8 @@ export const TYPES = {
 /** The conditions that compare with nothing. */
 export const ALONE = ["empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json"]
 export const pairsOf = value => value.split(",").filter(Boolean)
+/** A field that is typed, or brought by a cable; the others are chosen. */
+export const isTyped = field => ["text", "datetime"].includes(field.type)
 /** user_login -> User login */
 export const fieldName = name => name === "text" ? t("Text") : name.replaceAll("_", " ").replace(/^./, c => c.toUpperCase())
 export const SET = "set."
@@ -78,7 +80,7 @@ export function inputsOf({ type, data }) {
   if (type === "action") {
     const { form, fields = [] } = actionOf(data?.value) ?? {}
     return { "": form ? [t("Text"), "data-trigger"] : ACTIVATED[""],
-      ...Object.fromEntries((form?.filter(f => f.type === "text") ?? fields.map(name => ({ name, label: fieldName(name) }))).map(f => [SET + f.name, [f.label, "data"]])) }
+      ...Object.fromEntries((form?.filter(isTyped) ?? fields.map(name => ({ name, label: fieldName(name) }))).map(f => [SET + f.name, [f.label, "data"]])) }
   }
   return TYPES[type].inputs
 }

@@ -293,7 +293,7 @@ def read_config():
         return {"name": name, "app": app_name, "appLabel": config.title(app_name), "label": config.title(rest, name), "fields": fields}
 
     def offered(name: str, target: config.Target) -> dict:
-        found = described(name, list(config.settings(name))) | {"defaults": config.settings(name)}
+        found = described(name, list(config.settings(name))) | {"defaults": config.settings(name), "datetimes": target.datetimes}
         if target.form is None:
             return found
         return found | {"label": target.title, "passes": target.passes, "form": [
