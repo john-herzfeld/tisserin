@@ -6,9 +6,15 @@
   "Labels": "Étiquettes",
   "No data for {query}": "Aucune donnée pour {query}",
   "No line in {minutes} min for {query}": "Aucune ligne en {minutes} min pour {query}",
+  "On {date} at {time}, step “{step}”: {error}": "Le {date} à {time}, étape « {step} » : {error}",
+  "On {date} at {time}.": "Le {date} à {time}.",
+  "Open the workflow: {url}": "Ouvrir le workflow : {url}",
   "Resolved since {at}": "Terminée depuis {at}",
   "Since": "Depuis",
+  "Since {date} at {time}.": "Depuis le {date} à {time}.",
   "Untitled": "Sans titre",
   "{alert} silenced for {hours} h": "{alert} en sourdine pour {hours} h",
+  "{workflow} failed": "{workflow} a échoué",
+  "{workflow} works again": "{workflow} remarche",
   "… and {count} more series": "… et {count} autres séries"
 }

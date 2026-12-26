@@ -19,7 +19,7 @@ from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import __version__, calendars, config, db, kafka, listeners, monitoring, probes, queues, settings, shared, sso, triggers
+from . import __version__, calendars, config, db, failures, kafka, listeners, monitoring, probes, queues, settings, shared, sso, triggers
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
 from .graph import ENDS, NOW, OUTPUTS, READ, TIMES, Graph, Node, activation_errors, next_time, structure_errors, value_error
 from .i18n import LANG, MESSAGES, t
@@ -349,7 +349,7 @@ def overview(conn) -> dict:
                (SELECT coalesce(jsonb_agg(jsonb_build_object('type', n->>'type', 'value', coalesce(n->>'value', ''))), '[]') FROM jsonb_array_elements(w.graph->'nodes') n
                 WHERE n->>'type' = ANY(%s) AND NOT coalesce((n->>'off')::boolean, false)) AS starts,
                ARRAY(SELECT status FROM (SELECT status, created_at FROM runs r WHERE r.workflow_id = w.id ORDER BY created_at DESC LIMIT 14) x ORDER BY created_at) AS runs
-        FROM workflows w WHERE w.deleted_at IS NULL ORDER BY lower(w.name), w.id""", (["signal", "alert", "kafka", "event", "button", *TIMES],)).fetchall()
+        FROM workflows w WHERE w.deleted_at IS NULL ORDER BY lower(w.name), w.id""", (["signal", "alert", "kafka", "event", "failure", "button", *TIMES],)).fetchall()
     coming = conn.execute("""SELECT DISTINCT t.workflow_id, w.name, t.next_at FROM triggers t JOIN workflows w ON w.id = t.workflow_id
                              WHERE w.deleted_at IS NULL AND w.enabled AND t.next_at > now() ORDER BY t.next_at, w.name LIMIT 5""").fetchall()
     last = conn.execute(f"SELECT r.id, r.workflow_id, w.name, r.status, r.created_at FROM runs r {kept} ORDER BY r.created_at DESC LIMIT 5").fetchall()
@@ -400,8 +400,8 @@ def save_workflow(workflow_id: int, new: Workflow):
         ids = {n.id for n in new.graph.nodes}
         layout = old["layout"] if new.layout is None else {i: p.model_dump() for i, p in new.layout.items()}
         layout = {i: place for i, place in layout.items() if i in ids}
-        conn.execute("""UPDATE workflows SET name = %s, graph = %s, layout = %s, enabled = %s, version = version + 1,
-                        updated_at = now() WHERE id = %s""", (new.name, Jsonb(new.graph.stored()), Jsonb(layout), new.enabled, workflow_id))
+        conn.execute("""UPDATE workflows SET name = %s, graph = %s, layout = %s, enabled = %s, failing = failing AND %s, version = version + 1,
+                        updated_at = now() WHERE id = %s""", (new.name, Jsonb(new.graph.stored()), Jsonb(layout), new.enabled, new.enabled, workflow_id))
         triggers.sync(conn, workflow_id, new.graph, new.enabled)
         return find(conn, workflow_id)
 
@@ -625,9 +625,9 @@ def start(workflow_id: int, body: Start):
         if node.off:
             errors.append({"node": node.id, "text": t("This node is off.")})
         replayed = node.type in ("signal", "kafka", *OUTPUTS)
-        signal = None if not replayed or errors else calendars.sample(conn, node) if node.type == "event" else ask("Kafka", last_signal, node, body.output)
+        signal = None if not replayed or errors else calendars.sample(conn, node) if node.type == "event" else failures.sample(conn, node, body.output) if node.type == "failure" else ask("Kafka", last_signal, node, body.output)
         if replayed and not signal and not errors:
-            errors.append({"node": node.id, "text": t("No such event in the calendar.") if node.type == "event" else t("No message in this topic.") if node.type == "kafka" else t("Nothing received in 30 days: nothing to replay.")})
+            errors.append({"node": node.id, "text": t("No such event in the calendar.") if node.type == "event" else t("No message in this topic.") if node.type == "kafka" else t("No failure to replay.") if node.type == "failure" else t("Nothing received in 30 days: nothing to replay.")})
         if errors:
             raise refuse(422, t("Cannot run from this node."), errors)
         return {"id": triggers.start(conn, workflow_id, workflow["graph"], node.id, body.output, signal, variables([signal]) if signal else {})}

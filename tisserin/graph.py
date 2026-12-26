@@ -26,17 +26,19 @@ ITEMS = "items"
 ON_TRIGGER, NOW, MAX_HELD = "trigger", "now", 1000  # a "collect" that waits for a cable on its input "now"
 MATH = {"add": operator.add, "subtract": operator.sub, "multiply": operator.mul, "divide": operator.truediv, "min": min, "max": max, "round": None}
 FIRING, RESOLVED, FOLDER = "firing", "resolved", "folder:"
+ANY, FAILED, RECOVERED = "any", "failed", "recovered"  # a "failure": which workflow, and its outputs
 START, END, CATEGORY = "start", "end", "category:"
 # The nodes that work on a text: what "value" can be, and their sockets besides the text itself.
 TEXT = {"split": (("first", "last", "number", "all"), ("separator", "number")), "strip": (("both", "start", "end"), ("characters",)), "replace": (("",), ("find", "with")),
         "contains": (("", "case"), ("find",)), "length": (("characters", "words", "lines"), ()), "count": (("", "case"), ("find",))}
 GATHER = ("union", "collect", "if", "math", "bool", "keyvalue", "tojson", *TEXT)  # these wait for all their cables
-OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END)}  # the others have a single one, without a name
+OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END), "failure": (FAILED, RECOVERED)}  # the others have a single one, without a name
+FAILURE_FIELDS = ("workflow", "step", "error", "url")
 EVENT_FIELDS = ("title", "category", "place", "start", "end", "calendar", "guests", "url", "description")
 SET = "set."  # the socket of a field of an action: "set.subject"
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
 # A cable starts the node it reaches, except on "aggregate", "key", "value", "find"…, which only bring data.
-INPUTS = {**{kind: () for kind in (*TIMES, "button", "event", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
+INPUTS = {**{kind: () for kind in (*TIMES, "button", "event", "failure", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
 ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with|set\..+")
 SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\..+")  # sockets that take one cable
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
@@ -45,9 +47,10 @@ SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\.
 class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
-    type: Literal["signal", "alert", "kafka", "cron", "date", "button", "event", "agent", "action", "prompt", "text", "integer", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview",
+    type: Literal["signal", "alert", "kafka", "cron", "date", "button", "event", "failure", "agent", "action", "prompt", "text", "integer", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview",
                   "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable"]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
+    # failure: the number of a workflow, or "any";
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
     # prompt, text, json: the text; integer: the number; button: nothing; schema: a JSON Schema; logs: LogQL; metric: PromQL; foreach: how many items at most, empty for no limit; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
     # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2"; split, strip…: see TEXT, "case" being case sensitive.
@@ -126,7 +129,7 @@ class Node(BaseModel):
 class Edge(BaseModel):
     source: str
     target: str
-    output: str = ""  # "firing" or "resolved", for an alert; "start" or "end", for an event; "true" or "false", for an if
+    output: str = ""  # "firing" or "resolved", for an alert; "start" or "end", for an event; "failed" or "recovered", for a failure; "true" or "false", for an if
     input: str = ""  # "trigger" or "aggregate", for a union; "key", "value1"…: see Node.inputs
 
     @property
@@ -213,7 +216,7 @@ class Graph(BaseModel):
         return found
 
 
-ORDER = {"prompt": 0, "text": 2, "integer": 2, "button": 5, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "bool": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
+ORDER = {"prompt": 0, "text": 2, "integer": 2, "button": 5, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "failure": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "bool": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
 
 
 def merge(parts: list[tuple[Node, str]]) -> str:
@@ -478,6 +481,8 @@ def value_error(node: Node) -> str | None:
             node.before()
         except ValueError:
             return t("Invalid duration.")
+    if node.type == "failure" and not re.fullmatch(rf"{ANY}|\d{{1,18}}", node.value):
+        return t("Choose a workflow.")
     if node.type == "agent" and not (SLUG.fullmatch(node.value) and node.value in config.AGENTS):
         return t("Choose an agent.")
     if node.type == "action" and node.value not in config.ACTIONS:
@@ -553,7 +558,7 @@ def given_at_start(graph: Graph) -> set[str] | None:
     """The fields that the starts of a workflow know. None with an alert: its labels can be anything."""
     if any(n.type == "alert" for n in graph.nodes):
         return None
-    return {name for n in graph.nodes for name in (n.params if n.type == "kafka" else EVENT_FIELDS if n.type == "event" else config.SIGNALS[n.value].fields if n.type == "signal" and n.value in config.SIGNALS else ())}
+    return {name for n in graph.nodes for name in (n.params if n.type == "kafka" else EVENT_FIELDS if n.type == "event" else FAILURE_FIELDS if n.type == "failure" else config.SIGNALS[n.value].fields if n.type == "signal" and n.value in config.SIGNALS else ())}
 
 
 def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -> list[dict]:

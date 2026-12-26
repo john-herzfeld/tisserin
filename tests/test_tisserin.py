@@ -1120,6 +1120,43 @@ def test_run_an_event_by_hand(client, team):
     assert [(e["text"]) for e in activation_errors(Graph.model_validate(graph({"e": ("event", "gone/x"), "a": ("agent", found)}, "e:start>a")))] == ["Choose an event."]
 
 
+def test_a_workflow_that_fails_is_said_once(client):
+    """At the first failure, then when it works again; never about itself, nor in a circle."""
+    name = agent()
+    watched = save(client, graph({"b": ("button", ""), "p": ("prompt", "Go"), "a": ("agent", name)}, "b>p", "p>a"), name="Daily").json()
+    other = save(client, graph({"b": ("button", ""), "p": ("prompt", "Go"), "a": ("agent", "failing")}, "b>p", "p>a"), name="Other").json()
+    asleep = save(client, graph({"p": ("prompt", "Go"), "a": ("agent", "failing")}, "p>a"), False, "Asleep").json()
+    told = with_params(graph({"f": ("failure", "any"), "t": ("action", "tickets.create"), "a": ("agent", "failing")}, "f:failed>t", "f:recovered>t", "t>a"), "t", project="{{workflow}}-{{step}}-{{error}}")
+    every = save(client, told, name="Every").json()
+    one = save(client, graph({"f": ("failure", str(watched["id"])), "a": ("agent", "echo")}, "f:failed>a", "f:recovered>a"), name="One").json()
+
+    def run(w, node, **answer):
+        before = len(REQUESTS.get(name, []))
+        client.post(f"/api/workflows/{w['id']}/runs", json={"node": node, "output": ""})
+        if answer:
+            until(lambda: len(REQUESTS.get(name, [])) > before)
+            finish(client, id=REQUESTS[name][-1]["id"], **answer)
+        until(lambda: not db.query("SELECT 1 FROM runs WHERE status = 'running' AND workflow_id = ANY(%s) UNION ALL SELECT 1 FROM inbox", [w["id"] for w in (watched, other, asleep, every, one)]))
+
+    texts = lambda w: [r["output"] for r in db.query("SELECT output FROM runs WHERE workflow_id = %s ORDER BY created_at", w["id"])]  # noqa: E731
+    first = lambda w: [r["input"] for r in db.query("SELECT s.input FROM steps s JOIN runs r ON r.id = s.run_id WHERE s.node_id = 'a' AND r.workflow_id = %s ORDER BY r.created_at", w["id"])]  # noqa: E731
+    run(watched, "b", status="done", text="fine")
+    run(asleep, "p")
+    assert texts(one) == texts(every) == []
+    run(watched, "b", status="failed", error="no answer")
+    run(watched, "b", status="failed", error="still no answer")
+    assert texts(one) == ["failed"] and len(texts(every)) == 1, "Every fails too, and does not start itself"
+    run(watched, "b", status="done", text="fine")
+    assert texts(one) == ["failed", "recovered"]
+    failed, works = first(one)
+    assert failed.startswith("Daily failed\nOn ") and "no answer" in failed and failed.endswith(f"/?open={watched['id']}") and works.startswith("Daily works again\nSince ")
+    run(other, "b")
+    assert len(texts(one)) == 2 and len(texts(every)) == 3 and first(every)[-1].startswith("Other-Failing-") and "nope" in first(every)[-1]
+    answer = client.post(f"/api/workflows/{one['id']}/runs", json={"node": "f", "output": "failed"})
+    assert answer.status_code == 201 and until(lambda: len(first(one)) == 3 and first(one)[-1]).startswith("Daily failed")
+    assert [e["text"] for e in activation_errors(Graph.model_validate(graph({"f": ("failure", ""), "a": ("agent", name)}, "f:failed>a")))] == ["Choose a workflow."]
+
+
 def off(g, *nodes):
     for node in g["nodes"]:
         node["off"] = node["id"] in nodes

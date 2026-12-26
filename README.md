@@ -115,6 +115,10 @@ Each one adds its choices when its address is set: **Alert** in a Trigger finds 
 
 For alerts to arrive, add a contact point of type *Webhook* in Grafana with the address `https://<tisserin>/api/alerts`, and *Bearer* / your token as authorization. Alertmanager can use the same address.
 
+### Failures
+
+A **Trigger** set to *Workflow failed* watches one workflow, or all of them. *Failed* leaves at the first failure, *Works again* at the first run that succeeds after it: ten failures in a row send one message. The next node gets a text ready to be sent, and `{{workflow}}`, `{{step}}`, `{{error}}` and `{{url}}`. Only enabled workflows are watched, and a workflow never watches itself. If the engine, the workers or the database stop, nothing can leave: watch `/metrics` from elsewhere.
+
 ### Kafka
 
 Kafka is optional. With `KAFKA_BOOTSTRAP`, a **Trigger** set to Kafka starts a workflow with every message of a topic you already have. Choose the topic, then the fields to read in its messages: `order_id` at `order.id` becomes `{{order_id}}` in the nodes that follow. The next node receives the whole message, or the field you name `text`.

@@ -28,6 +28,7 @@ function startOf({ type, value }) {
   if (type === "signal") return `${t("Signal")} · ${value}`
   if (type === "kafka") return `${t("Topic")} · ${value}`
   if (type === "alert") return `${t("Grafana alert")} · ${value.startsWith(FOLDER) ? value.slice(FOLDER.length) : value}`
+  if (type === "failure") return t("Workflow failed")
   if (type === "event") return `${t("Calendar")} · ${settings.calendars.find(c => c.slug === value.split("/")[0])?.name ?? value.split("/")[0]}`
   return t("By hand")
 }

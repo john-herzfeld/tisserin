@@ -14,7 +14,10 @@ CREATE TABLE IF NOT EXISTS workflows (
     deleted_at timestamptz
 );
 
--- The starts of the enabled workflows. value: that of the node, or the output of an alert (firing, resolved).
+-- Did its last run fail? Said once, until it works again (failures.py).
+ALTER TABLE workflows ADD COLUMN IF NOT EXISTS failing boolean NOT NULL DEFAULT false;
+
+-- The starts of the enabled workflows. value: that of the node, or the output of one that has several (firing, resolved…).
 -- next_at: next time of a cron or a date (NULL: past).
 CREATE TABLE IF NOT EXISTS triggers (
     workflow_id bigint NOT NULL REFERENCES workflows,

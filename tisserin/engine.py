@@ -10,9 +10,9 @@ from psycopg.types.json import Jsonb
 
 from psycopg import InterfaceError, OperationalError
 
-from . import calendars, config, db, orders, queues
+from . import calendars, config, db, failures, orders, queues
 from .config import ALERT
-from .graph import FIRING, MAX_HELD, NOW, ON_TRIGGER, READ, RESOLVED, SET, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, holds_something, items, key_value, meets, merge, next_time, rework, timestamp, together
+from .graph import ANY, FAILED, FIRING, MAX_HELD, NOW, ON_TRIGGER, READ, RECOVERED, RESOLVED, SET, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, holds_something, items, key_value, meets, merge, next_time, rework, timestamp, together
 from .i18n import said, t
 from .queues import Answer, parse_answer
 from .service import Service
@@ -235,6 +235,8 @@ class Progress:
         status = "running" if "sent" in found else "failed" if found & {"failed", "waiting"} else "done"
         self.conn.execute("""UPDATE runs SET status = %s, finished_at = CASE WHEN %s = 'running' THEN NULL ELSE now() END
                              WHERE id = %s""", (status, status, self.run["id"]))
+        if status != "running":
+            ended(self.conn, self.run["id"], self.run["workflow_id"], status)
 
     def complete(self, step: dict) -> bool:
         if not (answer := self.gather(step)):
@@ -420,6 +422,11 @@ class Progress:
         around = self.around(waiting) if self.trail(waiting) else chain(self.sent.values(), self.waiting.values(), self.unions.values())
         return any(s["status"] in ("waiting", "sent") and s is not waiting
                    and node_id in self.reach(s["node_id"], self.run["output"] if s["node_id"] == self.run["source"] else None) for s in around)
+
+
+def ended(conn, run_id: str, workflow_id: int, status: str) -> None:
+    """For the workflows that wait for a failure. Dealt with apart: this run may still go on, or not be kept."""
+    queues.post(conn, "ended", {"id": run_id, "workflow_id": workflow_id, "status": status}, f"workflow:{workflow_id}")
 
 
 def launch(conn, workflow_id: int, source: str, **given) -> None:
@@ -610,7 +617,21 @@ def on_signal(conn, content: dict) -> None:
         log.warning("signal %s (%s) received, no enabled workflow waits for it", name, signal["id"])
 
 
-DEAL = {"run": on_run, "retry": on_retry, "launch": on_launch, "answer": on_answer, "later": on_later, "finished": on_finished, "topic": on_topic, "message": on_message, "signal": on_signal}
+def on_ended(conn, content: dict) -> None:
+    """A run is over. A workflow that fails, or works again, starts those that wait for that; never itself, nor what led to it."""
+    run = conn.execute("SELECT ancestors FROM runs WHERE id = %s", (content["id"],)).fetchone()
+    if not run or not failures.changed(conn, content["workflow_id"], content["status"]):
+        return
+    output, ancestors = FAILED if content["status"] == "failed" else RECOVERED, [*run["ancestors"], content["workflow_id"]]
+    found = conn.execute("""SELECT t.workflow_id, t.node_id, w.graph FROM triggers t JOIN workflows w ON w.id = t.workflow_id
+                            WHERE t.type = 'failure' AND t.value = %s AND t.workflow_id <> ALL(%s::bigint[])""", (output, ancestors)).fetchall()
+    message = failures.message(conn, content["id"], output) if found else None
+    for trigger in found if message else []:
+        if Graph.model_validate(trigger["graph"]).node(trigger["node_id"]).value in (ANY, str(content["workflow_id"])):
+            start_run(conn, trigger["workflow_id"], trigger["graph"], trigger["node_id"], signal=output, output=message["text"], context=variables([message]), ancestors=ancestors)
+
+
+DEAL = {"ended": on_ended, "run": on_run, "retry": on_retry, "launch": on_launch, "answer": on_answer, "later": on_later, "finished": on_finished, "topic": on_topic, "message": on_message, "signal": on_signal}
 
 
 def deal() -> bool:
@@ -628,7 +649,10 @@ def deal() -> bool:
         except Exception:
             log.exception("%s given up (%s)", found["kind"], found["lane"])
             if (found["lane"] or "").startswith("run:"):
-                conn.execute("UPDATE runs SET status = 'failed', finished_at = now() WHERE id = %s AND status = 'running'", (found["lane"].removeprefix("run:"),))
+                given_up = conn.execute("UPDATE runs SET status = 'failed', finished_at = now() WHERE id = %s AND status = 'running' RETURNING id::text, workflow_id",
+                                        (found["lane"].removeprefix("run:"),)).fetchone()
+                if given_up:
+                    ended(conn, given_up["id"], given_up["workflow_id"], "failed")
         queues.dealt(conn, found)
     return True
 

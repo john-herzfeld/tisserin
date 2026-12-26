@@ -4,6 +4,9 @@ import { settings, t } from "./settings.js"
 import { applyTheme } from "./theme.js"
 
 applyTheme()
+// /?open=12 shows a workflow, even when one has to sign in first.
+const asked = new URLSearchParams(location.search).get("open")
+if (/^\d+$/.test(asked ?? "")) sessionStorage.setItem("open", asked)
 
 const root = createRoot(document.getElementById("planner"))
 
@@ -15,7 +18,7 @@ async function start() {
     if (settings.sso && !problem) return location.replace("/api/login/start")
     return root.render(<Login problem={problem} />)
   }
-  if (location.hash) history.replaceState(null, "", "/")
+  if (location.hash || location.search) history.replaceState(null, "", "/")
   const found = await answer.json()
   if (!answer.ok) return root.render(<div role="alert" className="alert alert-error">{found.detail.message}</div>)
   Object.assign(settings, found)

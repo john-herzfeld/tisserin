@@ -5,7 +5,7 @@ import { JSDOM } from "jsdom"
 
 const dom = new JSDOM("<!doctype html><div id=planner></div>", { url: "http://localhost:7474/", pretendToBeVisual: true })
 const { window } = dom
-for (const key of ["window", "document", "localStorage", "HTMLElement", "SVGElement", "Element", "Node", "MouseEvent", "KeyboardEvent",
+for (const key of ["window", "document", "localStorage", "sessionStorage", "HTMLElement", "SVGElement", "Element", "Node", "MouseEvent", "KeyboardEvent",
   "Event", "getComputedStyle", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame"])
   Object.defineProperty(globalThis, key, { value: key === "window" ? window : typeof window[key] === "function" && !/^[A-Z]/.test(key)
     ? window[key].bind(window) : window[key], configurable: true, writable: true })
@@ -62,6 +62,7 @@ globalThis.fetch = async (url, { method, body }) => {
   if (server.refuse?.[method]) return server.refuse[method]
   if (path === "home") return json(200, { health: { database: 3, engines: 1, workers: 2, places: 8, busy: 3, waiting: 0, inbox: 0 }, coming: [], last: [], failed: [],
     workflows: server.workflows.map(({ id, name, enabled, graph }) => ({ id, name, enabled, next_at: null, runs: [], starts: graph.nodes.filter(n => n.type === "cron") })), ...server.home })
+  if (path === "workflows" && method !== "POST") return json(200, server.workflows)
   if (path === "workflows") {
     server.workflows.push({ id: 9, name: data.name, version: 1, enabled: false, triggers: [], graph: data.graph, layout: data.layout })
     return json(201, server.workflows.at(-1))
@@ -1152,11 +1153,29 @@ test("home: health, what failed, on and off", async () => {
   assert.ok(!document.querySelector(".home-line"))
 })
 
+test("a workflow that fails: which one is watched, from the address in a message", async () => {
+  server.workflows[1].graph = { nodes: [{ id: "f", type: "failure", value: "any", params: {} }], edges: [] }
+  sessionStorage.setItem("open", "2")
+  await mount()
+  assert.equal(sessionStorage.getItem("open"), null)
+  const node = document.querySelector("[data-node]")
+  assert.match(node.textContent, /Failed.*Works again/s)
+  await click(node)
+  const choice = document.querySelector("select[aria-label=Workflow]")
+  assert.deepEqual([...choice.options].map(o => o.textContent), ["Any workflow", "News"], "never itself")
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set.call(choice, "1")
+    choice.dispatchEvent(new window.Event("change", { bubbles: true }))
+  })
+  await click(button("Save"))
+  assert.equal(calls.findLast(([m]) => m === "PUT")[2].graph.nodes[0].value, "1")
+})
+
 test("nodes that cannot work here are not offered", async () => {
   const { catalog, kindsOf } = await import("./graph.js")
   Object.assign(settings, { alerts: false, logs: false, metrics: false, kafka: false })
   const tools = { agents: [], signals: [], actions: [] }
   assert.deepEqual(catalog(tools)[0][1].map(i => i.type), ["trigger"])
-  assert.deepEqual(kindsOf("trigger", tools).map(k => k.type), ["cron", "date", ...settings.calendars.length ? ["event"] : [], "button"])
+  assert.deepEqual(kindsOf("trigger", tools).map(k => k.type), ["cron", "date", ...settings.calendars.length ? ["event"] : [], "button", "failure"])
   Object.assign(settings, { alerts: true, logs: true, metrics: true, kafka: true })
 })

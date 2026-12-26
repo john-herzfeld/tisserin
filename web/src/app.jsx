@@ -137,7 +137,7 @@ export function App() {
   const [home, setHome] = useState(null)
   const [lost, setLost] = useState("") // why the first page could not be read again
   const [runs, setRuns] = useState([])
-  const [monitoring, setMonitoring] = useState({ rules: [], sources: [], events: [], error: "", logsError: "", eventsError: "" })
+  const [monitoring, setMonitoring] = useState({ rules: [], sources: [], events: [], workflows: [], error: "", logsError: "", eventsError: "" })
   const [schemas, setSchemas] = useState([]) // those that workflows share
   const [menu, setMenu] = useState(null) // { x, y, from }: where, and the socket of a cable dropped on nothing
   const [aimed, setAimed] = useState(null) // the cable a dragged node would go on
@@ -173,6 +173,8 @@ export function App() {
     setActive(id)
   }), [attempt, tabs])
 
+  const openRef = useRef(open)
+  openRef.current = open
   // Opens the tabs of the last visit again.
   useEffect(() => {
     (async () => {
@@ -182,6 +184,9 @@ export function App() {
       setTabs(reopened)
       if (reopened.some(t => t.id === before.active)) setActive(before.active)
       setReady(true)
+      const asked = Number(sessionStorage.getItem("open")) // the address of a workflow, in a message
+      sessionStorage.removeItem("open")
+      if (asked) openRef.current(asked)
     })()
   }, [])
   const openIds = tabs.map(t => t.id).join()
@@ -200,6 +205,7 @@ export function App() {
     const read = (path, name, error, offered) => offered && api(path).then(
       found => setMonitoring(old => ({ ...old, ...(name === "events" ? { events: found.events, eventsError: Object.values(found.problems).join(" ") } : { [name]: found, [error]: "" }) })), problem => setMonitoring(old => ({ ...old, [error]: problem.message })))
     read("grafana", "rules", "error", settings.alerts)
+    read("workflows", "workflows", "workflowsError", active !== null)
     read("logs", "sources", "logsError", settings.logs)
     read("events", "events", "eventsError", settings.calendars.length > 0)
   }, [active])
@@ -412,7 +418,7 @@ export function App() {
     return { reached, lastFor: id => runs.find(r => r.steps.some(s => s.node_id === id) || reached(r.source).nodes.has(id)) }
   }, [tab?.nodes, tab?.edges, runs])
   const editor = useMemo(() => tab && {
-    agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, schemas, saveSchema, busy, launch,
+    own: tab.id, agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, schemas, saveSchema, busy, launch,
     known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), settings.signals, monitoring.rules), errors: tab.errors,
     lastFor, steps: Object.fromEntries(tab.nodes.map(n => [n.id, progressOf(lastFor(n.id)?.steps.filter(s => s.node_id === n.id) ?? [])])),
     counts: Object.fromEntries(tab.edges.map(e => [e.id, runs.find(r => reached(r.source).cables.has(e.id))?.passed?.[`${e.source}:${e.sourceHandle ?? ""}`] ?? 0])),

@@ -1,9 +1,9 @@
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react"
 import { createContext, useContext, useEffect } from "react"
-import { CronField, DateField, LongText, TextInput } from "./fields.jsx"
+import { CronField, DateField, FailureField, LongText, TextInput } from "./fields.jsx"
 import { ActionSettings, AddPair, CollectField, CONDITIONS, DELAYS, EachField, formatOf, IfField, LeadField, limitOf, OperationField, OPERATIONS, RemovePair, shownIn, SocketField, SocketFields, TextField } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
-import { actionOf, appName, appOf, choicesFor, FAMILIES, familyOf, fieldName, firstOutput, GRAFANA, inputsOf, isData, isRole, pairsOf, outputsOf, TYPES } from "./graph.js"
+import { actionOf, ANY, appName, appOf, choicesFor, FAMILIES, familyOf, fieldName, firstOutput, GRAFANA, inputsOf, isData, isRole, pairsOf, outputsOf, TYPES } from "./graph.js"
 import { Icon } from "./icons.jsx"
 import { KafkaField } from "./kafka.jsx"
 import { KindField, Picker } from "./pick.jsx"
@@ -40,7 +40,7 @@ function PushButton({ id, off }) {
 }
 
 function Settings({ id, type, data }) {
-  const { setValue, setData } = useContext(Editor)
+  const { setValue, setData, own, monitoring } = useContext(Editor)
   const { value } = data
   const typed = { value, onChange: text => setValue(id, text), "aria-label": TYPES[type].label }
   switch (type) {
@@ -74,6 +74,7 @@ function Settings({ id, type, data }) {
       {t("Wait")}
     </label>
     case "event": return <><Picker id={id} type={type} value={value} />{value && <LeadField id={id} params={data.params} />}</>
+    case "failure": return <FailureField {...typed} own={own} workflows={monitoring.workflows} />
     case "alert": return <Picker id={id} type={type} value={value} />
     case "action": return <ActionSettings id={id} name={value} params={data.params} />
     default: return null
@@ -110,6 +111,7 @@ function summary(type, { value, params }, editor) {
   if (type === "action") return (actionOf(value)?.form?.map(f => shownIn(f, params[f.name])) ?? Object.values(params)).filter(Boolean).join(" · ")
   if (type === "event") return choicesFor(type, editor.monitoring).find(c => c.value === value)?.note ?? ""
   if (type === "date") return value.replace("T", " ")
+  if (type === "failure") return value === ANY ? t("Any workflow") : editor.monitoring.workflows.find(w => String(w.id) === value)?.name ?? t("Removed")
   if (type === "foreach") return limitOf(value)
   if (type === "collect") return DELAYS.find(([key]) => key === value)?.[1] ?? `${value} min`
   if (type === "if") return [params.field && fieldName(params.field), CONDITIONS.find(([key]) => key === value)?.[1], params.value].filter(Boolean).join(" ")
@@ -125,7 +127,7 @@ function summary(type, { value, params }, editor) {
 
 function launchable(id, type, { value, off }, editor) {
   if (off) return false
-  return ["cron", "date"].includes(type) || type === "kafka" && value !== "" || isData(type) && !editor.inputs.has(id)
+  return ["cron", "date", "failure"].includes(type) || type === "kafka" && value !== "" || isData(type) && !editor.inputs.has(id)
     || type === "signal" && editor.signals.some(s => s.name === value) || ["alert", "event"].includes(type) && choicesFor(type, editor.monitoring).some(c => c.value === value)
 }
 
@@ -162,7 +164,7 @@ function Card({ id, type, data, selected }) {
   const family = familyOf(type)
   const isStatic = isData(type) && !hasInput
   const outputs = Object.keys(outputsOf(type))
-  const isSignal = ["signal", "alert", "kafka"].includes(type)
+  const isSignal = ["signal", "alert", "kafka", "failure"].includes(type)
   const canLaunch = launchable(id, type, data, editor)
   const sent = isStatic ? "data" : type === "button" ? "trigger" : "data-trigger"
   const updateInternals = useUpdateNodeInternals()
