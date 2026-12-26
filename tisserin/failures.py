@@ -15,7 +15,7 @@ def changed(conn, workflow_id: int, status: str) -> bool:
 
 def step_name(node: dict) -> str:
     kind, value = node["type"], node.get("value", "")
-    if kind == "agent":
+    if kind in ("agent", "dbread", "dbwrite", "dbrows"):
         return config.title(value)
     if kind == "action":
         return value in config.ACTIONS and config.ACTIONS[value].title or config.title(value.rpartition(".")[2], value)

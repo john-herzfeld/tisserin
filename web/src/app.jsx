@@ -5,7 +5,7 @@ import { createPortal } from "react-dom"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
 import { cableUnder, edgeTypes } from "./cable.jsx"
-import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, firstOutput, fromFlow, groupOf, inputsOf, link, NOTE, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
+import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, firstOutput, fromFlow, groupOf, inputsOf, isQuery, link, NOTE, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
 import { canRedo, canUndo, redo, remember, undo } from "./history.js"
 import { detach, groupable, grouped, isWithin, loadGroups, newId, unfold } from "./groups.js"
 import { Icon, iconOf } from "./icons.jsx"
@@ -57,7 +57,7 @@ function follow(tab, name, content, effect) {
 /** The cables, without those of a socket this change removes. */
 function connected(edges, id, nodes, change) {
   const node = nodes.find(n => n.id === id)
-  if (!node || change.value === undefined) return edges
+  if (!node || change.value === undefined && !(isQuery(node.type) && change.params)) return edges
   const inputs = inputsOf({ ...node, data: { ...node.data, ...change } })
   return edges.filter(e => e.target !== id || (e.targetHandle ?? "") in inputs)
 }

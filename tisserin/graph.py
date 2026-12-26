@@ -13,11 +13,12 @@ from pydantic import BaseModel, Field, model_validator
 from . import config, mail
 from .config import SLUG, VARIABLE
 from .i18n import t
-from .texts import MAX_BYTES
+from .texts import MAX_BYTES, placeholders
 
 TIMES, ACTIONABLE = ("cron", "date"), ("agent", "action")
-ENDS = (*ACTIONABLE, "preview")  # what a workflow may lead to
-READ = ("logs", "metric")  # read elsewhere, when the run needs it
+ENDS = (*ACTIONABLE, "dbwrite", "preview")  # what a workflow may lead to
+READ = ("logs", "metric", "dbread")  # read elsewhere, when the run needs it
+FIELDS = ("action", "dbread", "dbwrite")  # a cable can bring each of their fields, on a socket "set.…"
 DATA = ("prompt", "text", "integer", "json", "schema", *READ)
 DRAFTS = ("trigger", "source", "actionable")  # just added in the editor: become another type once chosen
 CONDITIONS = ("is", "is-not", "contains", "contains-not", "greater", "less", "empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")
@@ -40,7 +41,7 @@ EVENT_FIELDS = ("title", "category", "place", "start", "end", "calendar", "guest
 SET = "set."  # the socket of a field of an action: "set.subject"
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
 # A cable starts the node it reaches, except on "aggregate", "key", "value", "find"…, which only bring data.
-INPUTS = {**{kind: () for kind in (*TIMES, "button", "event", "failure", "signal", "alert", "kafka", "note", "linked", "input")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable", "output")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
+INPUTS = {**{kind: () for kind in (*TIMES, "button", "event", "failure", "signal", "alert", "kafka", "dbrows", "note", "linked", "input")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable", "output")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
 ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with|set\..+")
 SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\..+")  # sockets that take one cable
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
@@ -49,17 +50,19 @@ SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\.
 class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
-    type: Literal["signal", "alert", "kafka", "cron", "date", "button", "event", "failure", "agent", "action", "prompt", "text", "integer", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview",
+    type: Literal["signal", "alert", "kafka", "dbrows", "dbread", "dbwrite", "cron", "date", "button", "event", "failure", "agent", "action", "prompt", "text", "integer", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview",
                   "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable", *DRAWN]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # failure: the number of a workflow, or "any";
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
     # prompt, text, json: the text; integer: the number; button: nothing; schema: a JSON Schema; logs: LogQL; metric: PromQL; foreach: how many items at most, empty for no limit; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
     # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2"; split, strip…: see TEXT, "case" being case sensitive.
+    # dbrows, dbread, dbwrite: a database.
     # note: its text; linked: the number of a group; input, output: the name of a socket of the group they are in.
     value: str = Field("", max_length=100_000)
     # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes"; event: "before", in minutes; kafka: {field: path in the message};
-    # keyvalue: "key", "value"; tojson: "key1", "value1"…, when no cable brings them; split, strip…: see TEXT; collect: "format", json or text; schema: "schema", the name of the shared one it follows; action: its settings. {{name}} is a field of what started the run.
+    # keyvalue: "key", "value"; tojson: "key1", "value1"…, when no cable brings them; split, strip…: see TEXT; collect: "format", json or text; schema: "schema", the name of the shared one it follows; action: its settings;
+    # dbread, dbwrite: "sql", and what its :names are worth; dbrows: "table", "column", which goes up, and "minutes" between two looks. {{name}} is a field of what started the run.
     params: dict[str, str] = Field(default_factory=dict, max_length=20)
     # union only: wait for the aggregates still running in the same run.
     wait: bool = True
@@ -81,8 +84,15 @@ class Node(BaseModel):
 
     @property
     def fields(self) -> dict[str, str | None]:
-        """Those of an action, with their default."""
+        """Those of an action, with their default, or of a query."""
+        if self.type in ("dbread", "dbwrite"):
+            return dict.fromkeys(self.names)
         return config.settings(self.value) if self.type == "action" and self.value in config.ACTIONS else {}
+
+    @property
+    def names(self) -> list[str]:
+        """The :names of a query."""
+        return placeholders(self.params.get("sql", ""))
 
     @property
     def inputs(self) -> tuple[str, ...]:
@@ -99,6 +109,8 @@ class Node(BaseModel):
             return ("", "key", "value") if self.value == "set" else ("", "key")
         if self.type == "action":
             return ("", *(SET + name for name in (self.fields if not self.form else [name for name, setting in self.form.items() if setting.type in config.TYPES])))
+        if self.type in ("dbread", "dbwrite"):
+            return ("", *(SET + name for name in self.names))
         if self.type in TEXT:
             return ("", *(name for name in TEXT[self.type][1] if name != "number" or self.value == "number"))
         return INPUTS[self.type]
@@ -119,8 +131,8 @@ class Node(BaseModel):
         return value
 
     def minutes(self) -> int:
-        """The delay of a "collect", or the period of logs. ValueError when it does not fit."""
-        value = int((self.value if self.type == "collect" else self.params.get("minutes", "") or "60").strip())
+        """The delay of a "collect", the period of logs, or between two looks at a table. ValueError when it does not fit."""
+        value = int((self.value if self.type == "collect" else self.params.get("minutes", "") or ("5" if self.type == "dbrows" else "60")).strip())
         if not 1 <= value <= 10_080:
             raise ValueError("between 1 minute and 7 days")
         return value
@@ -182,8 +194,8 @@ class Graph(BaseModel):
         return node.type in DATA and not self.inputs(node.id)
 
     def gathers(self, node: Node) -> bool:
-        """Does it wait for all its cables? An action does when one brings a field."""
-        return node.type in GATHER or node.type == "action" and any(not e.fires for e in self.inputs(node.id))
+        """Does it wait for all its cables? An action or a query does when one brings a field."""
+        return node.type in GATHER or node.type in FIELDS and any(not e.fires for e in self.inputs(node.id))
 
     def fired(self, node_id: str, output: str | None = None) -> list[str]:
         """What a node starts, by one of its outputs or by all."""
@@ -214,12 +226,12 @@ class Graph(BaseModel):
         for node in self.nodes:
             if node.type in OUTPUTS:
                 found += [(node, name) for name in sorted({e.output for e in self.edges if e.source == node.id})]
-            elif node.type in ("signal", "kafka", "button", *TIMES) or node.type == "collect" and node.value != ITEMS or node.type == "agent" and not self.inputs(node.id):
+            elif node.type in ("signal", "kafka", "dbrows", "button", *TIMES) or node.type == "collect" and node.value != ITEMS or node.type == "agent" and not self.inputs(node.id):
                 found.append((node, ""))
         return found
 
 
-ORDER = {"prompt": 0, "text": 2, "integer": 2, "button": 5, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "failure": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "bool": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
+ORDER = {"prompt": 0, "text": 2, "integer": 2, "button": 5, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "dbrows": 3, "event": 3, "failure": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "bool": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "dbread": 4, "dbwrite": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
 
 
 def merge(parts: list[tuple[Node, str]]) -> str:
@@ -545,6 +557,20 @@ def value_error(node: Node) -> str | None:
                 return t("{name} cannot be the name of a field.", name=name)
             if not path.strip():
                 return t("{name}: missing path.", name=name)
+    if node.type in ("dbrows", "dbread", "dbwrite") and node.value not in config.DATABASES:
+        return t("Choose a database.")
+    if node.type == "dbrows" and not (node.params.get("table") and node.params.get("column")):
+        return t("Choose a table.")
+    if node.type in ("dbread", "dbwrite"):
+        sql = node.params.get("sql", "")
+        if node.type == "dbwrite" and not config.DATABASES[node.value].write:
+            return t("Writing is not allowed in this database.")
+        if not sql.strip():
+            return t("Empty query.")
+        if found := VARIABLE.search(sql):
+            return t("Write :{name} instead of {found}.", name=re.sub(r"\W", "_", found[1]), found=found[0])
+        if "sql" in node.names:
+            return t("{name} cannot be the name of a field.", name="sql")
     if node.type == "event":
         if node.calendar not in config.CALENDARS:
             return t("Choose an event.")
@@ -559,7 +585,7 @@ def value_error(node: Node) -> str | None:
     if node.type == "action" and node.value not in config.ACTIONS:
         problem = next((p for p in config.PLUGIN_PROBLEMS if node.value == f"plugin.{p['file'].rpartition('.')[0]}"), None)
         return f"{problem['file']}: {problem['text']}" if problem else t("Choose an action.")
-    allowed = config.settings(node.value) if node.type == "action" else node.params if node.type == "kafka" else {"if": ["field", "value"], "math": ["value"], "logs": ["minutes"], "event": ["before"], "collect": ["format"], "schema": ["schema"], "keyvalue": ["key", "value"], "tojson": node.inputs, **{kind: names for kind, (_, names) in TEXT.items()}}.get(node.type, [])
+    allowed = config.settings(node.value) if node.type == "action" else node.params if node.type == "kafka" else {"if": ["field", "value"], "math": ["value"], "logs": ["minutes"], "dbrows": ["table", "column", "minutes"], "dbread": ["sql", *node.names], "dbwrite": ["sql", *node.names], "event": ["before"], "collect": ["format"], "schema": ["schema"], "keyvalue": ["key", "value"], "tojson": node.inputs, **{kind: names for kind, (_, names) in TEXT.items()}}.get(node.type, [])
     if unknown := set(node.params) - set(allowed):
         return t("Unknown setting: {names}", names=", ".join(sorted(unknown)))
     if node.type == "action":
@@ -597,7 +623,7 @@ def value_error(node: Node) -> str | None:
         return t("Invalid limit.")
     if node.type == "collect" and node.params.get("format", "json") not in ("json", "text"):
         return t("Choose a format.")
-    if node.type == "logs" or node.type == "collect" and node.value not in (ITEMS, ON_TRIGGER):
+    if node.type in ("logs", "dbrows") or node.type == "collect" and node.value not in (ITEMS, ON_TRIGGER):
         try:
             node.minutes()
         except ValueError:
@@ -666,7 +692,7 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
                 add(node, t("Nothing starts it."))
         elif node.type == "union" and not any(e.fires for e in inputs):
             add(node, t("Missing trigger."))
-        elif node.type in ("tojson", "foreach", "collect", "preview") and not inputs or node.type in ("action", "if", "math", "bool", "keyvalue", *TEXT) and not any(e.fires for e in inputs):
+        elif node.type in ("tojson", "foreach", "collect", "preview") and not inputs or node.type in ("action", "dbwrite", "if", "math", "bool", "keyvalue", *TEXT) and not any(e.fires for e in inputs) or node.type == "dbread" and inputs and not any(e.fires for e in inputs):
             add(node, t("Input not connected."))
         elif node.type == "collect" and node.value == ON_TRIGGER and {e.input for e in inputs} != {"", NOW}:
             add(node, t("Missing trigger.") if any(e.input == "" for e in inputs) else t("Input not connected."))

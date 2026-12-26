@@ -10,9 +10,9 @@ from psycopg.types.json import Jsonb
 
 from psycopg import InterfaceError, OperationalError
 
-from . import calendars, config, db, failures, orders, queues
+from . import calendars, config, db, failures, orders, queues, watches
 from .config import ALERT
-from .graph import ANY, FAILED, FIRING, MAX_HELD, NOW, ON_TRIGGER, READ, RECOVERED, RESOLVED, SET, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, holds_something, items, key_value, meets, merge, next_time, rework, timestamp, together
+from .graph import ANY, FAILED, FIELDS, FIRING, MAX_HELD, NOW, ON_TRIGGER, READ, RECOVERED, RESOLVED, SET, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, holds_something, items, key_value, meets, merge, next_time, rework, timestamp, together
 from .i18n import said, t
 from .queues import Answer, parse_answer
 from .service import Service
@@ -33,30 +33,33 @@ def upgrade() -> None:
 
 
 def start_run(conn, workflow_id: int, graph: dict, source: str, *, signal: str = "", output: str | None = None,
-              context: dict[str, str] | None = None, event: str | None = None, url: str = "", ancestors: list[int] = ()) -> str | None:
+              context: dict[str, str] | None = None, event: str | None = None, url: str = "", ancestors: list[int] = (), problem: str = "") -> str | None:
     """The run created; None when it exists already, or when an "if" stops it at once: it would have nothing to show.
-    output: the data of the start, when it is known (signal received, answer of an agent); context: what the {{names}} are worth."""
+    output: the data of the start, when it is known (signal received, answer of an agent); context: what the {{names}} are worth;
+    problem: why the start itself failed."""
     run = conn.execute(
         """INSERT INTO runs (workflow_id, source, output, graph, context, ancestors, event) VALUES (%s, %s, %s, %s, %s, %s, %s)
            ON CONFLICT DO NOTHING RETURNING id::text, workflow_id, source, output, context, ancestors""",
         (workflow_id, source, signal, Jsonb(graph), Jsonb(context or {}), list(ancestors), event)).fetchone()
     if not run:
         return None
-    progress = begin(conn, run, Graph.model_validate(graph), output, url)
+    progress = begin(conn, run, Graph.model_validate(graph), output, url, problem)
     if all(s["status"] == "skipped" for s in progress.steps.values() if s["node_id"] != source) and len(progress.steps) > 1:
         conn.execute("DELETE FROM runs WHERE id = %s", (run["id"],))
         return None
     return run["id"]
 
 
-def begin(conn, run: dict, graph: Graph, output: str | None, url: str = "") -> "Progress":
+def begin(conn, run: dict, graph: Graph, output: str | None, url: str = "", problem: str = "") -> "Progress":
     source = graph.node(run["source"])
     progress = Progress(conn, run, graph)
     if source.type in TIMES:
         output = timestamp()
     elif source.type == "button":
         output = ""  # it only starts
-    if output is None:
+    if problem:
+        progress.add(source, "", "failed", error=problem)
+    elif output is None:
         progress.activate(source)
     else:
         progress.add(source, "", "done", output=output, url=url)
@@ -142,7 +145,7 @@ class Progress:
             self.add(node, parent, "done", output=node.value)
         elif node.type == "preview":
             self.add(node, parent, "done", output=data)
-        elif node.type in READ:
+        elif node.type in READ and not self.graph.gathers(node):
             self.add(node, parent, "sent")
         elif node.type == "foreach":  # a step for each item
             try:
@@ -246,7 +249,7 @@ class Progress:
             answer, branch = Answer(result=step["input"]), answer.result
             if not any(e.source == node.id and e.output == branch for e in self.graph.edges):
                 answer.status = "skipped"  # nothing on this side
-        if node.type == "action" and answer.status == "done":
+        if node.type in FIELDS and answer.status == "done":
             if problem := self.order(node, step["key"], step["input"], json.loads(answer.result)):
                 answer = Answer("failed", error=problem)
             else:
@@ -301,7 +304,7 @@ class Progress:
         """What a node that waits for its cables gives; None when it must still wait."""
         node = self.node(step["node_id"])
         try:
-            return {"union": self.union, "collect": self.collect, "if": self.choose, "math": self.calculate, "bool": self.presence, "keyvalue": self.key_value, "tojson": self.to_json, "action": self.fields, **dict.fromkeys(TEXT, self.rework)}[node.type](step, node)
+            return {"union": self.union, "collect": self.collect, "if": self.choose, "math": self.calculate, "bool": self.presence, "keyvalue": self.key_value, "tojson": self.to_json, **dict.fromkeys(FIELDS, self.fields), **dict.fromkeys(TEXT, self.rework)}[node.type](step, node)
         except Later:
             return None
         except ValueError as error:
@@ -355,7 +358,7 @@ class Progress:
         return Answer("skipped") if found is None else Answer(result=found)
 
     def fields(self, step: dict, node: Node) -> Answer:
-        """The fields of an action that come by a cable: they wait in its output until it is sent."""
+        """The fields of an action or a query that come by a cable: they wait in its output until it is sent."""
         found = {e.input.removeprefix(SET): self.brought(step, e) for e in self.graph.inputs(node.id) if not e.fires}
         return Answer(result=json.dumps({name: value[1] if value else "" for name, value in found.items()}))
 
@@ -572,6 +575,9 @@ def on_answer(conn, content: dict) -> None:
     kind, _, name = content["id"].partition(":")
     if kind == "calendar":
         calendars.on_answer(conn, name, Answer(**{k: v for k, v in content.items() if k != "id"}))
+    elif kind == "rows":
+        if found := watches.on_answer(conn, name, Answer(**{k: v for k, v in content.items() if k != "id"})):
+            start_run(conn, **found)
     else:
         finish(conn, content["id"], parse_answer(content))
 
@@ -666,12 +672,13 @@ class Engine(Service):
         for _ in range(threads):
             self.repeat(deal, rings=True)
         self.repeat(fire_held, rings=True)  # a "collect" may have been released
-        for task, seconds in ((fire_due, 5), (expire, 60), (forget, 3600), (self.order_calendars, 5), (self.give_back, 5)):
+        for task, seconds in ((fire_due, 5), (expire, 60), (forget, 3600), (self.look_outside, 5), (self.give_back, 5)):
             self.repeat(task, seconds)
 
-    def order_calendars(self) -> None:
+    def look_outside(self) -> None:
         with db.pool.connection() as conn:
             calendars.ask(conn)
+            watches.ask(conn)
 
     def give_back(self) -> None:
         """When the database comes back, the workers need a moment to say they are alive."""

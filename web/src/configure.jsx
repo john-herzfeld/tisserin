@@ -11,7 +11,9 @@ const TOOLS = { // title, button to add one, what it is
   agents: [t("Agents"), t("Add an agent"), t("The programs that answer a prompt.")],
   actions: [t("Actions"), t("Add an action"), t("What the workflows can do in your other tools.")],
   signals: [t("Signals"), t("Add a signal"), t("What your tools announce, and what starts a workflow.")],
-  calendars: [t("Calendars"), t("Add a calendar"), t("Their events start workflows.")] }
+  calendars: [t("Calendars"), t("Add a calendar"), t("Their events start workflows.")],
+  databases: [t("Databases"), t("Add a database"), t("What the workflows read, write and watch.")] }
+const DATABASES = { postgresql: "PostgreSQL", mysql: "MySQL", mariadb: "MariaDB" }
 const SERVICES = { // title, what it brings, { setting: [label, what is used when it is empty] }
   grafana: ["Grafana", t("Alerts"), { GRAFANA_URL: [t("Address"), "https://grafana.example.com"], GRAFANA_FOLDER: [t("Folder"), t("All")], GRAFANA_GROUP_BY: [t("Group by label"), t("Folder")] }],
   loki: ["Loki", "Logs", { LOKI_URL: [t("Address"), "http://loki:3100"], LOKI_TENANT: [t("Tenant"), ""], LOKI_LABEL: [t("Label of the sources"), "container"] }],
@@ -20,7 +22,7 @@ const SERVICES = { // title, what it brings, { setting: [label, what is used whe
   email: ["Email", "SMTP", { SMTP_HOST: [t("Server"), "smtp.example.com"], SMTP_PORT: ["Port", "587"], SMTP_USERNAME: [t("User"), ""], SMTP_FROM: [t("From"), "Tisserin <tisserin@example.com>"], SMTP_ALLOWED: [t("Allowed recipients"), t("All")] }] }
 const GENERAL = { TISSERIN_TIMEZONE: t("Time zone"), TISSERIN_DATA_LANG: t("Language of the texts written"), TISSERIN_TIMEOUT_MINUTES: t("Longest answer (minutes)"),
   TISSERIN_KEEP_DAYS: t("Runs kept (days)"), TISSERIN_WORKERS: t("Steps at once, for each worker"), TISSERIN_CALENDARS_SECONDS: t("Calendars read every (seconds)"), TISSERIN_NAMES: t("Names shown") }
-const ICONS = { general: "settings", agents: "agent", actions: "action", signals: "signal", calendars: "calendar", schemas: "schema", connections: "service", history: "history", deployment: "server" }
+const ICONS = { general: "settings", agents: "agent", actions: "action", signals: "signal", calendars: "calendar", databases: "database", schemas: "schema", connections: "service", history: "history", deployment: "server" }
 const NAMED = Object.fromEntries(Object.values(SERVICES).flatMap(([title, , fields]) => Object.entries(fields).map(([key, [label]]) => [key, `${title}: ${label}`])))
 const what = name => GENERAL[name] ?? NAMED[name] ?? ({ SMTP_PASSWORD: `Email: ${t("Password")}` }[name] ?? name.replace(/^(\w)(\w+)_TOKEN$/, (_, a, b) => `${a}${b.toLowerCase()}: Token`))
 
@@ -79,16 +81,24 @@ const slugOf = (name, kind) => name.toLowerCase().normalize("NFD").replace(/[^a-
 
 function ToolBox({ kind, item, kafka, locked, done, close }) {
   const [form, setForm] = useState(() => ({ name: item?.name ?? "", slug: item?.slug ?? null, by: item?.by === "kafka" ? "kafka" : "http", url: item?.url ?? "", topic: item?.topic ?? "", fields: item?.fields ?? "",
+    type: item?.type ?? "postgresql", address: item?.address ?? "", database: item?.database ?? "", user: item?.user ?? "", password: item ? null : "", write: item?.write ?? false,
     headers: (item?.headers ?? []).map(name => ({ name, value: null, saved: true })) }))
   const set = change => setForm(old => ({ ...old, ...change }))
   const slug = form.slug ?? slugOf(form.name, kind), path = `settings/${kind}/${encodeURIComponent(slug || "-")}`
-  const body = { name: form.name, by: form.by, url: form.url, topic: form.topic, fields: form.fields, new: !item, headers: form.headers.filter(h => h.name || h.value).map(({ name, value }) => ({ name, value })) }
+  const body = kind === "databases" ? { name: form.name, type: form.type, address: form.address, database: form.database, user: form.user, password: form.password, write: form.write, new: !item } : { name: form.name, by: form.by, url: form.url, topic: form.topic, fields: form.fields, new: !item, headers: form.headers.filter(h => h.name || h.value).map(({ name, value }) => ({ name, value })) }
   const header = (i, change) => set({ headers: form.headers.map((h, j) => j === i ? { ...h, ...change } : h) })
   return <Box title={item?.name ?? TOOLS[kind][1]} locked={locked} used={item?.used} close={close} test={kind === "signals" ? null : () => api(`${path}/test`, "POST", body)}
     save={async () => { await api(path, "PUT", body); await done() }} remove={item && (async () => { await api(path, "DELETE"); await done() })}>
     <Field label={t("Name")}><Text label={t("Name")} autoFocus={!isTouch()} required maxLength="80" value={form.name} change={name => set({ name })} /></Field>
     {!item && <Field label={t("Identifier")}><Text label={t("Identifier")} required className="input input-sm w-full font-mono" value={slug} change={slug => set({ slug })} /></Field>}
-    {kind === "signals" ? <Field label={t("Fields")}><Text label={t("Fields")} placeholder="number=issue.number, title=issue.title" value={form.fields} change={fields => set({ fields })} /></Field> : <>
+    {kind === "signals" ? <Field label={t("Fields")}><Text label={t("Fields")} placeholder="number=issue.number, title=issue.title" value={form.fields} change={fields => set({ fields })} /></Field> : kind === "databases" ? <>
+      <Field label={t("Type")}><select className="select select-sm w-full" aria-label={t("Type")} value={form.type} onChange={event => set({ type: event.target.value })}>{Object.entries(DATABASES).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></Field>
+      <Field label={t("Address")}><Text label={t("Address")} required placeholder={`db.example.com:${form.type === "postgresql" ? 5432 : 3306}`} value={form.address} change={address => set({ address })} /></Field>
+      <Field label={t("Database")}><Text label={t("Database")} required value={form.database} change={database => set({ database })} /></Field>
+      <Field label={t("User")}><Text label={t("User")} value={form.user} change={user => set({ user })} /></Field>
+      <Field label={t("Password")}><Secret label={t("Password")} saved={item?.hasPassword} value={form.password} change={password => set({ password })} /></Field>
+      <Field label={t("Writing")}><label className="flex items-center gap-2 text-sm"><input type="checkbox" className="toggle toggle-sm" checked={form.write} onChange={event => set({ write: event.target.checked })} />{t("Allowed")}</label></Field>
+    </> : <>
       {kind !== "calendars" && (kafka || form.by === "kafka") && <Field label={t("Called by")}><select className="select select-sm w-full" aria-label={t("Called by")} value={form.by} onChange={event => set({ by: event.target.value })}>
         <option value="http">{t("Address")}</option><option value="kafka">{t("Kafka topic")}</option></select></Field>}
       {form.by === "kafka" ? <>
@@ -117,9 +127,9 @@ function Tools({ kind, found, reload }) {
     {items.length > 0 && <div className="overflow-x-auto"><table className="table table-sm config-table">
       <thead><tr><th>{t("Name")}</th><th className="w-full">{kind === "signals" ? t("Fields") : t("How it is called")}</th><th>{t("Used by")}</th><th></th></tr></thead>
       <tbody>{items.map(item => {
-        const fixed = !["http", "kafka", "signal"].includes(item.by), isOpen = opened === item.slug, detail = item.url ?? item.topic ?? item.command ?? (item.by === "signal" ? item.fields : "")
+        const fixed = !["http", "kafka", "signal", "database"].includes(item.by), isOpen = opened === item.slug, detail = item.by === "database" ? `${item.address}/${item.database}` : item.url ?? item.topic ?? item.command ?? (item.by === "signal" ? item.fields : "")
         return [<tr key={item.slug}><td className="c-name font-semibold whitespace-nowrap">{item.name}</td>
-          <td className="c-more max-w-0"><div className="truncate" title={detail}>{item.by !== "signal" && HOW[item.by]}{detail && item.by !== "signal" && " · "}<code>{detail}</code></div></td>
+          <td className="c-more max-w-0"><div className="truncate" title={detail}>{item.by !== "signal" && (DATABASES[item.type] ?? HOW[item.by])}{detail && item.by !== "signal" && " · "}<code>{detail}</code></div></td>
           <td className="c-side"><Uses names={item.used} /></td>
           <td className="c-act text-right whitespace-nowrap">{fixed ? item.by !== "built-in" && <span className="config-fixed text-xs opacity-70">{t("Set at deployment")}</span>
             : <Open name={item.name} aria-expanded={isOpen} onClick={() => setOpened(isOpen ? null : item.slug)} />}</td></tr>,

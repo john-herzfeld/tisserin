@@ -1,13 +1,13 @@
 # Contributing
 
 ```sh
-docker compose -f docker-compose.test.yml run --rm --build test   # the engine, with a real Postgres and Kafka
+docker compose -f docker-compose.test.yml run --rm --build test   # the engine, with real Postgres, MySQL, MariaDB and Kafka
 docker compose -f docker-compose.test.yml down -v
 (cd web && npm ci && npm test)                                    # the editor
 python scripts/check_locales.py                                   # the translations
 ```
 
-- `tisserin/graph.py`: what a workflow is, and its checks. `monitoring.py`: Grafana, Loki, Prometheus. `calendars.py`: calendars.
+- `tisserin/graph.py`: what a workflow is, and its checks. `monitoring.py`: Grafana, Loki, Prometheus. `calendars.py`: calendars. `databases.py`: what is asked of a database; `watches.py`: when to look for new rows.
 - Three programs, which only meet in `queues.py`. `app.py`, the web, runs nothing: `triggers.py` and `listeners.py` put what arrives in the inbox. `engine.py` runs the workflows and never talks to the outside: `orders.py` writes what it asks for. `worker.py` does it with `tools.py`, and knows nothing of workflows. A test checks that none imports what is not its business.
 - `web/src/`: the editor. `graph.js` is its model, `nodes.jsx` a node.
 - A node does one thing, with names of one to three words. No documentation in the interface: if it needs explaining, make it simpler.

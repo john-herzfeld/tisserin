@@ -20,12 +20,12 @@ export const buildLogs = ({ label = settings.logLabel, source, text }) => `{${la
 const SPANS = [["15", "15 min"], ["60", "1 h"], ["360", "6 h"], ["1440", "24 h"], ["10080", t("{n} d", { n: 7 })]]
 
 /** The beginning of what the query would return now. */
-function Try({ kind, query, minutes = "60" }) {
+export function Try({ kind, query, minutes = "60", ask = () => api(`try?${new URLSearchParams({ kind, query, minutes })}`) }) {
   const [result, setResult] = useState(null)
   const attempt = async () => {
     if (result !== null) return setResult(null)
     setResult("…")
-    const answer = await api(`try?${new URLSearchParams({ kind, query, minutes })}`).catch(error => ({ text: error.message }))
+    const answer = await ask().catch(error => ({ text: error.message }))
     setResult(answer.text)
   }
   return <>

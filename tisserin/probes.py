@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import mail
+from . import databases, mail
 from .i18n import t
 
 SECONDS = 10
@@ -53,7 +53,9 @@ def service(name: str, found: dict[str, object]) -> None:
 
 
 def target(kind: str, slug: str, found: dict[str, object]) -> None:
-    """An agent or an action is not called: its server only has to answer. A calendar is really asked."""
+    """An agent or an action is not called: its server only has to answer. A calendar or a database is really asked."""
+    if kind == "databases":
+        return databases.probe(found["DATABASES"][slug])
     wanted = found["AGENTS" if kind == "agents" else "ACTIONS" if kind == "actions" else "CALENDARS"][slug]
     if wanted.kind == "kafka":
         return kafka(found["KAFKA"])

@@ -4,7 +4,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from . import calendars, db, queues
+from . import calendars, db, queues, watches
 from .config import ALERT
 from .graph import ITEMS, ON_TRIGGER, TIMES, Graph, next_time, pick
 from .texts import clean
@@ -34,6 +34,7 @@ def sync(conn, workflow_id: int, graph: Graph, enabled: bool) -> None:
             at = next_time(kind, value)
         conn.execute("INSERT INTO triggers (workflow_id, node_id, type, value, next_at) VALUES (%s, %s, %s, %s, %s)",
                      (workflow_id, node.id, kind, value, at))
+    watches.follow(conn, workflow_id, [n for n in graph.nodes if n.type == "dbrows" and not n.off] if enabled else [])
     holding = [n for n in graph.nodes if n.type == "collect" and n.value != ITEMS] if enabled else []
     conn.execute("DELETE FROM held WHERE workflow_id = %s AND node_id <> ALL(%s)", (workflow_id, [n.id for n in holding]))
     for node in holding:

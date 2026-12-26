@@ -1,4 +1,4 @@
-# Tests with a throwaway Postgres and Kafka, on their own loopback:
+# Tests with throwaway Postgres, MySQL, MariaDB and Kafka, on their own loopback:
 #   docker compose -f docker-compose.test.yml run --rm --build test; docker compose -f docker-compose.test.yml down -v
 name: tisserin-test
 
@@ -31,6 +31,25 @@ services:
       interval: 2s
       retries: 30
 
+  mysql:
+    image: mysql:8.4
+    network_mode: service:kafka
+    command: --port=3306 --mysqlx=OFF
+    environment: {MYSQL_ROOT_PASSWORD: root, MYSQL_DATABASE: shop, MYSQL_USER: shop, MYSQL_PASSWORD: "p@ss/word"}
+    healthcheck: &mysql
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -P 3306 -u root -proot"]
+      interval: 2s
+      retries: 60
+
+  mariadb:
+    image: mariadb:11.8
+    network_mode: service:kafka
+    command: --port=3307
+    environment: {MARIADB_ROOT_PASSWORD: root, MARIADB_DATABASE: shop, MARIADB_USER: shop, MARIADB_PASSWORD: "p@ss/word"}
+    healthcheck:
+      <<: *mysql
+      test: ["CMD-SHELL", "mariadb-admin ping -h 127.0.0.1 -P 3307 -u root -proot"]
+
   test:
     build: {context: ., target: test}
     network_mode: service:kafka
@@ -38,6 +57,11 @@ services:
     environment:
       DATABASE_URL: postgresql://tisserin:tisserin@127.0.0.1:5432/tisserin
       KAFKA_BOOTSTRAP: localhost:9092
+      TISSERIN_DATABASE_PG: postgresql://tisserin:tisserin@127.0.0.1:5432/tisserin | write
+      TISSERIN_DATABASE_MY: mysql://shop:p%40ss%2Fword@127.0.0.1:3306/shop | write
+      TISSERIN_DATABASE_MARIA: mariadb://shop:p%40ss%2Fword@127.0.0.1:3307/shop | write
     depends_on:
       kafka: {condition: service_healthy}
       postgres: {condition: service_healthy}
+      mysql: {condition: service_healthy}
+      mariadb: {condition: service_healthy}

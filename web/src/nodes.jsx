@@ -3,7 +3,8 @@ import { createContext, useContext, useEffect, useRef } from "react"
 import { CronField, DateField, FailureField, LongText, TextInput, useDraft } from "./fields.jsx"
 import { ActionSettings, AddPair, CollectField, CONDITIONS, DELAYS, EachField, formatOf, IfField, LeadField, limitOf, OperationField, OPERATIONS, RemovePair, shownIn, SocketField, SocketFields, TextField } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
-import { actionOf, ANY, appName, appOf, choicesFor, FAMILIES, familyOf, fieldName, firstOutput, GRAFANA, groupOf, inputsOf, isData, isRole, NOTE, pairsOf, outputKind, outputsOf, TYPES } from "./graph.js"
+import { actionOf, ANY, appName, appOf, choicesFor, FAMILIES, familyOf, fieldName, firstOutput, GRAFANA, groupOf, inputsOf, isData, isQuery, isRole, NOTE, pairsOf, outputKind, outputsOf, TYPES } from "./graph.js"
+import { baseName, every, QueryField, RowsField } from "./database.jsx"
 import { Icon, iconOf } from "./icons.jsx"
 import { KafkaField } from "./kafka.jsx"
 import { KindField, Picker } from "./pick.jsx"
@@ -53,6 +54,9 @@ function Settings({ id, type, data }) {
     case "json": return <LongText {...typed} title="JSON" className="font-mono" spellCheck="false" />
     case "schema": return <SchemaField id={id} data={data} />
     case "kafka": return <KafkaField id={id} data={data} />
+    case "dbrows": return <RowsField id={id} data={data} />
+    case "dbread":
+    case "dbwrite": return <QueryField id={id} type={type} data={data} />
     case "logs": return <LogsField id={id} data={data} />
     case "metric": return <MetricField id={id} value={value} />
     case "if": return <IfField id={id} data={data} />
@@ -111,6 +115,7 @@ function nameOf(type, value, { agents, actions, monitoring }) {
   const listed = () => choicesFor(type, monitoring).find(c => c.value === value)?.title ?? value
   const chosen = { cron: () => rhythm(value), date: () => t("On a date"), button: () => t("Button"), signal: () => value, action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
     alert: () => [t("Alert"), listed()], event: () => [t("Event"), listed()], kafka: () => ["Kafka", value], logs: () => ["Logs", logsName(value)], metric: () => [t("Metric"), metricName(value)], linked: () => groupOf(value)?.name ?? t("Removed"),
+    dbrows: () => [baseName(value), t("New rows")], dbread: () => [baseName(value), t("Read")], dbwrite: () => [baseName(value), t("Write")],
     math: () => OPERATIONS.math.find(([key]) => key === value)?.[1], keyvalue: () => OPERATIONS.keyvalue.find(([key]) => key === value)?.[1] }[type]?.()
   const node = FAMILIES[isRole(familyOf(type)) ? familyOf(type) : ""]?.label ?? TYPES[type].label
   const name = Array.isArray(chosen) ? chosen.filter(Boolean).join(", ") : chosen
@@ -127,6 +132,8 @@ function summary(type, { value, params }, editor) {
       : `${{ days: step === 1 ? t("Every day") : t("{n} d", { n: step }), week: t("Week"), month: t("Month") }[mode]}, ${two(hour)}:${two(minute)}`
   }
   if (type === "action") return (actionOf(value)?.form?.map(f => shownIn(f, params[f.name])) ?? Object.values(params)).filter(Boolean).join(" · ")
+  if (type === "dbrows") return [params.table, every(params.minutes)].filter(Boolean).join(", ")
+  if (isQuery(type)) return params.sql ?? ""
   if (type === "event") return choicesFor(type, editor.monitoring).find(c => c.value === value)?.note ?? ""
   if (type === "date") return value.replace("T", " ")
   if (type === "failure") return value === ANY ? t("Any workflow") : editor.monitoring.workflows.find(w => String(w.id) === value)?.name ?? t("Removed")
@@ -144,9 +151,9 @@ function summary(type, { value, params }, editor) {
   return ["prompt", "text", "integer", "json", "input", "output"].includes(type) ? value : ""
 }
 
-function launchable(id, type, { value, off }, editor) {
+function launchable(id, type, { value, off, params }, editor) {
   if (off || editor.inGroup) return false
-  return ["cron", "date", "failure"].includes(type) || type === "kafka" && value !== "" || isData(type) && !editor.inputs.has(id)
+  return ["cron", "date", "failure"].includes(type) || type === "kafka" && value !== "" || type === "dbrows" && !!params?.table || isData(type) && !editor.inputs.has(id)
     || type === "signal" && editor.signals.some(s => s.name === value) || ["alert", "event"].includes(type) && choicesFor(type, editor.monitoring).some(c => c.value === value)
 }
 
@@ -166,7 +173,7 @@ export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
       <Tool icon="trash" label={t("Delete")} onClick={() => editor.remove(id)} />
     </>}>
       {["input", "output"].includes(type) ? <DoorName id={id} type={type} value={data.value} /> : <Field key={id} id={id} type={type} data={data} />}
-      {(["action", "if", "math", "keyvalue", "tojson"].includes(type) || TYPES[type].family === "text") && <SocketFields key={`${id}-sockets`} id={id} type={type} data={data} />}
+      {(["action", "if", "math", "keyvalue", "tojson", "dbread", "dbwrite"].includes(type) || TYPES[type].family === "text") && <SocketFields key={`${id}-sockets`} id={id} type={type} data={data} />}
       {editor.errors.filter(e => e.node === id).map(e => <p key={e.text} className="text-error">{e.text}</p>)}
     </Sheet>
   )
@@ -184,23 +191,23 @@ function Card({ id, type, data, selected }) {
   const family = familyOf(type), isDoor = ["input", "output"].includes(type)
   const isStatic = isData(type) && !hasInput
   const outputs = Object.keys(outputsOf(type, value))
-  const isSignal = ["signal", "alert", "kafka", "failure"].includes(type)
+  const isSignal = ["signal", "alert", "kafka", "dbrows", "failure"].includes(type)
   const canLaunch = launchable(id, type, data, editor)
   const sentBy = output => isStatic ? "data" : type === "button" ? "trigger" : type === "linked" ? outputKind({ id, type, data }, [], output) : "data-trigger"
   const updateInternals = useUpdateNodeInternals()
   const shape = `${collapsed} ${outputs.join()} ${Object.keys(entries).map(name => name + inputs.has(`${id}@${name}`)).join()}`
   useEffect(() => updateInternals(id), [id, shape, updateInternals])
 
-  const name = titleOf(type, value, editor), [role, chosen] = nameOf(type, value, editor)
+  const name = titleOf(type, value, editor), [role, chosen] = nameOf(type, value, editor), use = type.startsWith("db") ? TYPES[type].label : "" // of a database
   const place = (index, count) => ({ position: "absolute", insetInline: 0, top: `${(index + 1) * 100 / (count + 1)}%`, height: 0, padding: 0, minHeight: 0 })
   return (
     <div data-node={id} style={{ "--family": FAMILIES[family].color }}
-      className={`planner-node ${["prompt", "text", "json", "signal"].includes(type) ? "is-wide" : type === "schema" ? "is-schema" : type === "action" ? "has-fields" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
+      className={`planner-node ${["prompt", "text", "json", "signal"].includes(type) ? "is-wide" : type === "schema" ? "is-schema" : ["action", "dbread", "dbwrite"].includes(type) ? "has-fields" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
       <div className={`node-header ${collapsed ? "rounded-b-md" : ""}`} onDoubleClick={() => touch || setData(id, { collapsed: !collapsed })}>
         {!touch && <button className="node-button nodrag" aria-label={collapsed ? t("Expand this node") : t("Collapse this node")} aria-expanded={!collapsed}
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}
         <Icon name={iconOf(type, value)} className="size-3.5 shrink-0 node-glyph" />
-        <span className="truncate flex-1" title={name}>{(isRole(family) || type === "linked") && chosen || role}{!isRole(family) && type !== "linked" && chosen && <span className="node-chosen">{chosen}</span>}</span>
+        <span className="truncate flex-1" title={name}>{use ? baseName(value) : (isRole(family) || type === "linked") && chosen || role}{!isRole(family) && type !== "linked" && chosen && <span className="node-chosen">{chosen}</span>}{use && <span className="node-chosen">{use}</span>}</span>
         {step && !step.off && <a className={`badge badge-xs ${STEPS[step.status][1]}`} title={step.error || t("Last run")}
           href={step.url || undefined} target="_blank" rel="noreferrer">{STEPS[step.status][0]}</a>}
         {canLaunch && !touch && <button className="node-button nodrag" disabled={busy} onClick={() => launch(id, firstOutput(type))} aria-label={t("Run")}
@@ -218,7 +225,7 @@ function Card({ id, type, data, selected }) {
       </div>
       {!collapsed && <div className="py-1.5 space-y-1">
         {outputs.map(output => <Socket key={output} type="source" name={output} kind={sentBy(output)}
-          label={outputsOf(type, value)[output] ?? { agent: t("Answer"), action: actionOf(value)?.passes ? t("Text") : t("Result"), math: t("Result"), bool: "1 / 0", integer: t("Number"), text: t("Text"), button: t("Trigger"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", foreach: t("Item"), collect: formatOf(data) === "json" ? t("List") : t("Text"), split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: t("Lines"), metric: t("Values"), input: "" }[type] ?? t("Data")}>{isDoor && <DoorName id={id} type={type} value={value} />}</Socket>)}
+          label={outputsOf(type, value)[output] ?? { agent: t("Answer"), action: actionOf(value)?.passes ? t("Text") : t("Result"), math: t("Result"), bool: "1 / 0", integer: t("Number"), text: t("Text"), button: t("Trigger"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", foreach: t("Item"), collect: formatOf(data) === "json" ? t("List") : t("Text"), split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: t("Lines"), dbrows: t("Rows"), dbread: t("Rows"), dbwrite: t("Result"), metric: t("Values"), input: "" }[type] ?? t("Data")}>{isDoor && <DoorName id={id} type={type} value={value} />}</Socket>)}
         {isDoor ? null : touch && !["preview", "button"].includes(type) ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
           : <div className="px-3 space-y-1"><Field id={id} type={type} data={data} /></div>}
         {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={isDoor ? "" : title}>{isDoor && <DoorName id={id} type={type} value={value} />}

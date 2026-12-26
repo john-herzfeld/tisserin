@@ -42,6 +42,9 @@ export const TYPES = {
   action: { label: t("Action"), family: "actionable", inputs: ACTIVATED },
   alert: { label: t("Alert"), family: "trigger", inputs: {} },
   kafka: { label: "Kafka", family: "trigger", inputs: {} },
+  dbrows: { label: t("New rows"), family: "trigger", inputs: {} },
+  dbread: { label: t("Read"), family: "source", inputs: TRIGGERED },
+  dbwrite: { label: t("Write"), family: "actionable", inputs: ACTIVATED },
   logs: { label: "Logs", family: "source", inputs: TRIGGERED },
   metric: { label: t("Metric"), family: "source", inputs: TRIGGERED },
   prompt: { label: "Prompt", family: "write", inputs: TRIGGERED },
@@ -90,6 +93,10 @@ function kindBehind(group, door) {
   const kinds = behind(group, door).map(([node, input]) => inputsOf(node)[input]?.[1] ?? "data-trigger")
   return !kinds.length || kinds.includes("data-trigger") ? "data-trigger" : kinds.includes("trigger") ? "trigger" : "data"
 }
+export const isQuery = type => ["dbread", "dbwrite"].includes(type)
+const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\n]*|\/\*[^]*?\*\/|::|(?<![A-Za-z0-9_:]):([A-Za-z_][A-Za-z0-9_]{0,39})/g
+/** The :names of a query, each once, as the server finds them (texts.py). */
+export const placeholders = (sql = "") => [...new Set([...sql.matchAll(SQL)].map(m => m[1]).filter(Boolean))]
 /** The sockets on the left of a node: those of its type, or those of its settings. */
 export function inputsOf({ type, data }) {
   if (type === "keyvalue" && data?.value === "set") return { ...TYPES.keyvalue.inputs, value: [t("Value"), "data"] }
@@ -103,6 +110,7 @@ export function inputsOf({ type, data }) {
     return { "": form ? [t("Text"), "data-trigger"] : ACTIVATED[""],
       ...Object.fromEntries((form?.filter(isTyped) ?? fields.map(name => ({ name, label: fieldName(name) }))).map(f => [SET + f.name, [f.label, "data"]])) }
   }
+  if (isQuery(type)) return { ...TYPES[type].inputs, ...Object.fromEntries(placeholders(data?.params?.sql).map(name => [SET + name, [name, "data"]])) }
   if (type === "linked") {
     const group = groupOf(data?.value)
     return Object.fromEntries(Object.entries(socketsOf("input", group)).map(([id, label]) => [id, [label, kindBehind(group, id)]]))
@@ -117,7 +125,7 @@ export const GRAFANA = "grafana"
 export const FOLDER = "folder:"
 export const outputsOf = (type, value) => ({ note: {}, output: {}, linked: type === "linked" ? socketsOf("output", groupOf(value)) : null, alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, failure: { failed: t("Failed"), recovered: t("Works again") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
 export const firstOutput = (type, value) => Object.keys(outputsOf(type, value))[0]
-export const isData = type => ["prompt", "text", "integer", "json", "schema", "logs", "metric"].includes(type)
+export const isData = type => ["prompt", "text", "integer", "json", "schema", "logs", "metric", "dbread"].includes(type)
 export const appOf = name => name.split(".")[0]
 export const appName = app => settings.actions.find(item => item.app === app)?.appLabel ?? app.charAt(0).toUpperCase() + app.slice(1)
 export const familyOf = type => TYPES[type].family
@@ -172,20 +180,22 @@ const withApp = item => item.form ? item : { ...item, label: `${appName(item.app
 /** What a Trigger, a Source or an Actionable can be: [{ value, type, start, title, detail }]. start: the first value of the node; detail: the group. */
 export function kindsOf(role, { agents, signals, actions }) {
   const kind = (type, title, detail, start = "") => ({ value: type, type, start, title, detail })
+  const bases = (type, list) => list.map(({ slug, name }) => ({ value: `${type}:${slug}`, type, start: slug, title: name, detail: t("Database") }))
   const named = (type, list, group) => list.map(item => ({ value: `${type}:${item.name ?? item.slug}`, type, start: item.name ?? item.slug, title: item.label ?? item.name, detail: group(item), hint: item.topic }))
   const found = {
     trigger: () => [kind("cron", t("Every day, week…"), t("Time"), "0 9 * * *"), kind("date", t("On a date"), t("Time"), morning({ in: 1 })), kind("button", t("Button"), t("By hand")),
       kind("failure", t("Workflow failed"), "Tisserin", ANY),
       ...settings.calendars.length ? [kind("event", t("Calendar event"), t("Time"))] : [],
       ...settings.alerts ? [kind("alert", t("Alert"), "Grafana")] : [], ...settings.kafka ? [kind("kafka", t("Message of a topic"), "Kafka")] : [],
+      ...settings.databases.length ? [kind("dbrows", t("New rows"), t("Database"), settings.databases[0].slug)] : [],
       ...named("signal", signals.filter(s => s.app !== GRAFANA), () => t("Sent by your apps"))],
-    source: () => [...settings.metrics ? [kind("metric", t("Metric"), "Prometheus")] : [], ...settings.logs ? [kind("logs", "Logs", "Loki")] : []],
-    actionable: () => [...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents") })), ...["Tisserin", "Grafana", t("Your apps")].flatMap(group => named("action", actions.filter(a => madeBy(a) === group).map(a => group === t("Your apps") ? withApp(a) : a), () => group))],
+    source: () => [...settings.metrics ? [kind("metric", t("Metric"), "Prometheus")] : [], ...settings.logs ? [kind("logs", "Logs", "Loki")] : [], ...bases("dbread", settings.databases)],
+    actionable: () => [...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents") })), ...["Tisserin", "Grafana", t("Your apps")].flatMap(group => named("action", actions.filter(a => madeBy(a) === group).map(a => group === t("Your apps") ? withApp(a) : a), () => group)), ...bases("dbwrite", settings.databases.filter(d => d.write))],
   }[role]()
   const groups = [...new Set(found.map(k => k.detail))]
   return groups.flatMap(group => found.filter(k => k.detail === group))
 }
-export const kindOf = (type, value) => ["signal", "agent", "action"].includes(type) ? `${type}:${value}` : type
+export const kindOf = (type, value) => ["signal", "agent", "action", "dbread", "dbwrite"].includes(type) ? `${type}:${value}` : type
 
 /** What the add menu offers: [title, items]. */
 export function catalog(tools, inGroup = false) {
@@ -206,10 +216,12 @@ export const ready = tools => ["trigger", "source", "actionable"].flatMap(role =
 
 /** The cables of a node that becomes another: those that still fit, by its first output when theirs is gone. */
 export function become(id, type, value, nodes, edges) {
-  const inputs = inputsOf({ type, data: { value } }), outputs = outputsOf(type, value)
+  // The same query, for another database.
+  const params = isQuery(type) && nodes.find(n => n.id === id)?.data.params.sql ? nodes.find(n => n.id === id).data.params : {}
+  const inputs = inputsOf({ type, data: { value, params } }), outputs = outputsOf(type, value)
   const kept = edges.filter(e => e.target !== id || (e.targetHandle ?? "") in inputs)
     .map(e => e.source !== id || (e.sourceHandle ?? "") in outputs ? e : link({ ...e, sourceHandle: firstOutput(type, value) }))
-  return { nodes: nodes.map(n => n.id === id ? { ...n, type, data: { ...n.data, value, params: {} } } : n), edges: [...new Map(kept.map(e => [e.id, e])).values()] }
+  return { nodes: nodes.map(n => n.id === id ? { ...n, type, data: { ...n.data, value, params } } : n), edges: [...new Map(kept.map(e => [e.id, e])).values()] }
 }
 
 const isStatic = (node, edges) => isData(node.type) && !edges.some(e => e.target === node.id)

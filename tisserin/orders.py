@@ -11,6 +11,10 @@ from .texts import fill
 
 def prepare(task_id: str, run_id: str, node: Node, text: str, context: dict[str, str], brought: dict[str, str]) -> tuple[Task, bool]:
     """The task, and whether it is a light one. brought: the fields that came by a cable. ValueError when something is missing."""
+    if node.type in ("dbread", "dbwrite"):
+        if node.value not in config.DATABASES:
+            raise ValueError(t("no longer configured"))
+        return Task(task_id, node.type, node.value, node.params["sql"], values(node, context, brought), run_id=run_id), node.type == "dbread"
     if node.type in READ:
         query = fill(node.value.strip(), context, quoted=True)
         return Task(task_id, node.type, query, params={"minutes": str(node.minutes())} if node.type == "logs" else {}, run_id=run_id), True
@@ -26,6 +30,14 @@ def prepare(task_id: str, run_id: str, node: Node, text: str, context: dict[str,
             raise ValueError(t("{name}: {value} is not a date and time.", name=name, value=params[name][:50]))
     # The two things Tisserin does in Grafana are about the alert that started the run.
     return Task(task_id, node.type, node.value, text, params, context if target.kind == "grafana" else {}, run_id), target.kind == "kafka"
+
+
+def values(node: Node, context: dict[str, str], brought: dict[str, str]) -> dict[str, str]:
+    """What the :names of a query are worth: brought by a cable, or typed, or else the field of the same name in what started the workflow."""
+    found = {name: brought[name] if name in brought else fill(node.params[name], context) if node.params.get(name, "").strip() else context.get(name) for name in node.names}
+    if missing := [name for name, value in found.items() if value is None]:
+        raise ValueError(t("Missing: {names}", names=", ".join(missing)))
+    return found
 
 
 def settings(target: Target, node: Node, text: str, context: dict[str, str], brought: dict[str, str]) -> dict[str, str]:

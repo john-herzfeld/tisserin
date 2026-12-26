@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
@@ -94,6 +94,43 @@ class Target:
 class Signal:
     """What an application may announce. fields: {name: path in the JSON it sends}."""
     fields: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Database:
+    type: str  # one of DATABASE_TYPES
+    host: str
+    port: int | None
+    name: str
+    user: str = ""
+    password: str = field(default="", repr=False)
+    options: dict[str, str] = field(default_factory=dict)  # for the driver: sslmode…
+    write: bool = False
+
+    @property
+    def address(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{host}:{self.port}" if self.port else host
+
+    @property
+    def place(self) -> str:
+        return f"{self.type}://{self.address}/{self.name}"
+
+
+DATABASE_TYPES = {"postgresql": "PostgreSQL", "mysql": "MySQL", "mariadb": "MariaDB"}
+
+
+def parse_database(name: str, value: str) -> Database:
+    """postgresql://user:password@host:5432/name, then | write when workflows may change it."""
+    address, *rest = (part.strip() for part in value.split(" | "))
+    try:
+        parts = urlsplit(address)
+        kind, port = {"postgres": "postgresql"}.get(parts.scheme, parts.scheme), parts.port
+    except ValueError:
+        kind, parts, port = "", None, None
+    if kind not in DATABASE_TYPES or not parts.hostname or not parts.path.strip("/") or rest not in ([], ["write"]):
+        raise ConfigError(f"{name}: expected postgresql://user:password@host/database, mysql://… or mariadb://…, then | write to allow changes")
+    return Database(kind, parts.hostname, port, unquote(parts.path[1:]), unquote(parts.username or ""), unquote(parts.password or ""), dict(parse_qsl(parts.query)), bool(rest))
 
 
 def parse_topic(name: str, value: str) -> Target:
@@ -305,6 +342,9 @@ def read() -> dict[str, object]:
     for slug, target in CALENDARS.items():
         if target.kind != "http" or "." in slug:
             raise ConfigError(f"TISSERIN_CALENDAR_{slug.upper().replace('-', '_')}: expected https://address | Header: value")
+    DATABASES = {slug: parse_database(name, value) for slug, (name, value) in declared("TISSERIN_DATABASE_").items() if value}
+    if wrong := next((slug for slug in DATABASES if "." in slug), None):
+        raise ConfigError(f"TISSERIN_DATABASE_{wrong.upper().replace('.', '__').replace('-', '_')}: a single _ between words")
     # Topics where tools announce their end: {topic: {field: template}}, besides the usual one.
     ANSWERS = {target.topic: target.fields for target in (parse_topic(name, value) for name, value in declared("TISSERIN_ANSWER_").values())}
 

@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -19,7 +19,7 @@ log = logging.getLogger("tisserin.settings")
 BELL, LOCK = "tisserin_settings", "SELECT pg_advisory_xact_lock(7476)"
 KEY = os.environ.get("TISSERIN_KEY", "").strip()
 CIPHER = Fernet(base64.urlsafe_b64encode(hashlib.sha256(KEY.encode()).digest())) if KEY else None
-TOOLS = {"agents": "TISSERIN_AGENT_", "actions": "TISSERIN_ACTION_", "signals": "TISSERIN_SIGNAL_", "calendars": "TISSERIN_CALENDAR_"}
+TOOLS = {"agents": "TISSERIN_AGENT_", "actions": "TISSERIN_ACTION_", "signals": "TISSERIN_SIGNAL_", "calendars": "TISSERIN_CALENDAR_", "databases": "TISSERIN_DATABASE_"}
 # Each service: its address, its other settings, and its secret, which is only kept for the same address.
 SERVICES = {"grafana": ("GRAFANA_URL", ("GRAFANA_FOLDER", "GRAFANA_GROUP_BY"), "GRAFANA_TOKEN"),
             "loki": ("LOKI_URL", ("LOKI_TENANT", "LOKI_LABEL"), "LOKI_TOKEN"),
@@ -44,7 +44,7 @@ def belongs(name: str, value: str) -> bool:
     """Can this setting be in the database?"""
     if name.startswith((TOOLS["agents"], TOOLS["actions"], TOOLS["calendars"])):
         return not is_command(value)
-    return name in SINGLE or name.startswith(TOOLS["signals"])
+    return name in SINGLE or name.startswith((TOOLS["signals"], TOOLS["databases"]))
 
 
 def hidden(value: str) -> str:
@@ -191,6 +191,12 @@ def cut(value: str) -> dict:
     return {"by": "http", "url": first, "headers": [h.partition(":")[0].strip() for h in rest]}
 
 
+def cut_database(value: str) -> dict:
+    """Without its password."""
+    found = config.parse_database("", value)
+    return {"by": "database", "type": found.type, "address": found.address, "database": found.name, "user": found.user, "hasPassword": bool(found.password), "write": found.write}
+
+
 def place(address: str) -> tuple:
     """Whom a secret is for."""
     try:
@@ -228,6 +234,24 @@ def joined(kind: str, given: dict, before: str = "") -> str:
     return " | ".join(parts)
 
 
+def joined_database(given: dict, before: str) -> str:
+    """Without a password, it keeps the one it had, if the server is the same."""
+    kind, address, old = given.get("type"), given.get("address", "").strip(), config.parse_database("", before) if before else None
+    name, user, password = given.get("database", "").strip(), given.get("user", "").strip(), given.get("password")
+    if kind not in config.DATABASE_TYPES or not re.fullmatch(r"([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?", address):
+        raise Refused(t("Expected an address: db.example.com:5432"))
+    if not name:
+        raise Refused(t("Missing: {names}", names=t("Database")))
+    same = old and place(old.address) == place(address)
+    if password is None:
+        if old and old.password and not same:
+            raise Refused(t("The address changed: type {name} again.", name=t("Password")))
+        password = old.password if old else ""
+    account = quote(user, safe="") + (f":{quote(password, safe='')}" if password else "")
+    options = f"?{urlencode(old.options)}" if same and old.options else ""
+    return f"{kind}://{account}{'@' if account else ''}{address}/{quote(name, safe='')}{options}" + (" | write" if given.get("write") else "")
+
+
 def named(values: dict[str, str], key: str, name: str | None) -> str:
     """TISSERIN_NAMES, with this one changed or taken away."""
     found = {k.strip(): v.strip() for k, _, v in (part.partition("=") for part in values.get(NAMES, "").split(",")) if v.strip()}
@@ -240,7 +264,7 @@ def named(values: dict[str, str], key: str, name: str | None) -> str:
 
 
 def tool(kind: str, slug: str, given: dict | None, new: bool = False) -> dict[str, str | None]:
-    """The settings to change to save an agent, an action, a signal or a calendar; given: None to take it away."""
+    """The settings to change to save an agent, an action, a signal, a calendar or a database; given: None to take it away."""
     values = everything()
     known = declared(kind, values)
     if (slug in known) == new:
@@ -249,13 +273,13 @@ def tool(kind: str, slug: str, given: dict | None, new: bool = False) -> dict[st
     if not all(config.SLUG.fullmatch(p) for p in parts) or len(parts) != (2 if kind in ("actions", "signals") else 1):
         raise Refused(t("Identifier: a-z, 0-9 and -, in two parts such as shop.new-order.") if kind in ("actions", "signals") else t("Identifier: a-z, 0-9 and -."))
     name, before = known.get(slug) or (TOOLS[kind] + slug.upper().replace(".", "__").replace("-", "_"), "")
-    if is_command(before) and kind != "signals":
+    if is_command(before) and kind not in ("signals", "databases"):
         raise Refused(t("Set at deployment."))
     if given is None:
         changes, label = {name: None}, None
     else:
         label = given.get("name", "").strip()
-        changes = {name: joined(kind, given, before)}
+        changes = {name: joined_database(given, before) if kind == "databases" else joined(kind, given, before)}
         if label == config.title(slug.rpartition(".")[2], "\0"):
             label = None
     names = named(values, slug, label)

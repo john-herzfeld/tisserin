@@ -177,6 +177,22 @@ CREATE TABLE IF NOT EXISTS places (
     PRIMARY KEY (topic, partition)
 );
 
+-- The tables whose new rows start a workflow that is on. position: [the last value seen], NULL until the first look.
+-- place: the server it was taken from. fails: looks that failed in a row.
+CREATE TABLE IF NOT EXISTS watches (
+    workflow_id bigint NOT NULL REFERENCES workflows,
+    node_id text NOT NULL,
+    base text NOT NULL,
+    "table" text NOT NULL,
+    "column" text NOT NULL,
+    minutes int NOT NULL,
+    place text NOT NULL DEFAULT '',
+    position jsonb,
+    asked_at timestamptz,
+    fails int NOT NULL DEFAULT 0,
+    PRIMARY KEY (workflow_id, node_id)
+);
+
 -- The events of the calendars, each repetition apart: what is known of them when a calendar does not answer.
 CREATE TABLE IF NOT EXISTS occurrences (
     calendar text NOT NULL,

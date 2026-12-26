@@ -11,3 +11,5 @@ tzdata
 cryptography==51.0.1
 icalendar==7.3.3
 recurring-ical-events==3.10.3
+sqlalchemy==2.1.10
+pymysql==1.2.4

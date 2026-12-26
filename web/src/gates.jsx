@@ -92,7 +92,7 @@ export function SocketField({ id, name, label, params, action }) {
   if (!isSetting(name) || inputs.has(`${id}@${name}`)) return null
   const key = name.startsWith(SET) ? name.slice(SET.length) : name
   const of = key !== name && actionOf(action), field = of?.form?.find(f => f.name === key)
-  const empty = field ? field.firstLine ? t("First line of the text") : field.default ?? "" : of ? known.some(f => f.name === key) ? t("From the start") : of.defaults?.[key] ?? "" : HINTS[name] ?? label
+  const empty = field ? field.firstLine ? t("First line of the text") : field.default ?? "" : of ? known.some(f => f.name === key) ? t("From the start") : of.defaults?.[key] ?? "" : key !== name ? known.some(f => f.name === key) ? t("From the start") : "" : HINTS[name] ?? label
   const { [key]: text = "", ...others } = params
   const Typed = of?.datetimes?.includes(key) ? MomentInput : TextInput
   return <Typed className="input input-sm flex-1 min-w-0 nodrag" aria-label={label} placeholder={empty} value={text}

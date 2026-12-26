@@ -19,7 +19,7 @@ from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import __version__, calendars, config, db, failures, groups, kafka, listeners, monitoring, probes, queues, settings, shared, sso, triggers
+from . import __version__, calendars, config, databases, db, failures, groups, kafka, listeners, monitoring, probes, queues, settings, shared, sso, triggers
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
 from .graph import ENDS, NOW, OUTPUTS, READ, TIMES, Graph, Node, activation_errors, next_time, outer, value_error
 from .i18n import LANG, MESSAGES, t
@@ -348,7 +348,8 @@ def read_config():
     return {"timezone": config.ZONE.key, "address": config.PUBLIC_URL, "agents": [{"slug": slug, "name": config.title(slug)} for slug in config.AGENTS],
             "signals": [{"name": name, "app": name.partition(".")[0], "topic": config.KAFKA_SIGNALS + name if config.KAFKA else "", "fields": [f for f in signal.fields if f not in ("id", "text")]} for name, signal in sorted(config.SIGNALS.items())],
             "actions": [offered(name, target) for name, target in sorted(config.ACTIONS.items())], "pluginProblems": config.PLUGIN_PROBLEMS,
-            "calendars": [{"slug": slug, "name": config.title(slug)} for slug in config.CALENDARS], "alerts": bool(config.GRAFANA), "logs": bool(config.LOKI), "metrics": bool(config.PROMETHEUS), "kafka": bool(config.KAFKA), "logLabel": config.LOKI_LABEL}
+            "calendars": [{"slug": slug, "name": config.title(slug)} for slug in config.CALENDARS],
+            "databases": [{"slug": slug, "name": config.title(slug), "write": base.write} for slug, base in config.DATABASES.items()], "alerts": bool(config.GRAFANA), "logs": bool(config.LOKI), "metrics": bool(config.PROMETHEUS), "kafka": bool(config.KAFKA), "logLabel": config.LOKI_LABEL}
 
 
 @private.get("/workflows")
@@ -381,7 +382,7 @@ def overview(conn) -> dict:
                (SELECT coalesce(jsonb_agg(jsonb_build_object('type', n->>'type', 'value', coalesce(n->>'value', ''))), '[]') FROM jsonb_array_elements(w.graph->'nodes') n
                 WHERE n->>'type' = ANY(%s) AND NOT coalesce((n->>'off')::boolean, false)) AS starts,
                ARRAY(SELECT status FROM (SELECT status, created_at FROM runs r WHERE r.workflow_id = w.id ORDER BY created_at DESC LIMIT 14) x ORDER BY created_at) AS runs
-        FROM workflows w WHERE w.deleted_at IS NULL ORDER BY lower(w.name), w.id""", (["signal", "alert", "kafka", "event", "failure", "button", *TIMES],)).fetchall()
+        FROM workflows w WHERE w.deleted_at IS NULL ORDER BY lower(w.name), w.id""", (["signal", "alert", "kafka", "dbrows", "event", "failure", "button", *TIMES],)).fetchall()
     coming = conn.execute("""SELECT DISTINCT t.workflow_id, w.name, t.next_at FROM triggers t JOIN workflows w ON w.id = t.workflow_id
                              WHERE w.deleted_at IS NULL AND w.enabled AND t.next_at > now() ORDER BY t.next_at, w.name LIMIT 5""").fetchall()
     last = conn.execute(f"SELECT r.id, r.workflow_id, w.name, r.status, r.created_at FROM runs r {kept} ORDER BY r.created_at DESC LIMIT 5").fetchall()
@@ -392,7 +393,7 @@ def overview(conn) -> dict:
                ARRAY(SELECT DISTINCT s.node_id FROM steps s JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n ON n->>'id' = s.node_id
                      WHERE s.run_id = r.id AND s.status = 'failed' AND n->>'type' = ANY(%s)) AS nodes
         FROM (SELECT DISTINCT ON (workflow_id) * FROM runs WHERE created_at > now() - interval '7 days' ORDER BY workflow_id, created_at DESC) r {kept}
-        WHERE r.status = 'failed' ORDER BY r.created_at DESC LIMIT 5""", (["agent", "action", *READ],)).fetchall()
+        WHERE r.status = 'failed' ORDER BY r.created_at DESC LIMIT 5""", (["agent", "action", "dbwrite", *READ],)).fetchall()
     return {"groups": [{"id": g["id"], "name": g["name"], "workflows": g["workflows"]} for g in groups.everything(conn)], "workflows": workflows, "coming": coming, "last": last, "failed": failed}
 
 
@@ -517,22 +518,28 @@ class Header(BaseModel):
 
 
 class Tool(BaseModel):
-    """An agent, an action, a signal or a calendar."""
+    """An agent, an action, a signal, a calendar or a database."""
     name: str = Field("", max_length=80)
     by: Literal["http", "kafka"] = "http"
     url: str = Field("", max_length=5000)
     headers: list[Header] = Field([], max_length=20)
     topic: str = Field("", max_length=250)
     fields: str = Field("", max_length=5000)
+    type: str = Field("", max_length=20)  # of a database, and what follows
+    address: str = Field("", max_length=300)
+    database: str = Field("", max_length=200)
+    user: str = Field("", max_length=200)
+    password: str | None = Field(None, max_length=1000)  # absent: the one it has
+    write: bool = False
     new: bool = False
 
 
-Kind = Literal["agents", "actions", "signals", "calendars"]
+Kind = Literal["agents", "actions", "signals", "calendars", "databases"]
 Slug = Annotated[str, Path(max_length=125)]
 Values = dict[str, str | None]
 
 
-USES = {"agent": "agents", "action": "actions", "signal": "signals", "alert": "signals", "event": "calendars"}
+USES = {"agent": "agents", "action": "actions", "signal": "signals", "alert": "signals", "event": "calendars", "dbrows": "databases", "dbread": "databases", "dbwrite": "databases"}
 
 
 def workflows_using() -> dict[tuple[str, str], list[str]]:
@@ -572,7 +579,7 @@ def read_settings():
 
     def tools(kind: str) -> list[dict]:
         found = [{"slug": slug, "name": config.title(slug.rpartition(".")[2], slug), "used": uses.get((kind, slug), []),
-                  **({"by": "signal", "fields": value} if kind == "signals" else settings.cut(value))} for slug, (_, value) in settings.declared(kind, values).items()]
+                  **({"by": "signal", "fields": value} if kind == "signals" else settings.cut_database(value) if kind == "databases" else settings.cut(value))} for slug, (_, value) in settings.declared(kind, values).items()]
         if kind == "actions":
             found += [{"slug": slug, "name": target.title or config.title(slug.rpartition(".")[2], slug), "used": uses.get((kind, slug), []), "by": "plugin" if slug in config.PLUGINS else "built-in"}
                       for slug, target in config.ACTIONS.items() if slug not in {f["slug"] for f in found}]
@@ -613,7 +620,7 @@ def save_tool(kind: Kind, slug: Slug, tool: Tool, author: Who):
 
 
 @private.post("/settings/{kind}/{slug}/test", status_code=204)
-def try_tool(kind: Literal["agents", "actions", "calendars"], slug: Slug, tool: Tool):
+def try_tool(kind: Literal["agents", "actions", "calendars", "databases"], slug: Slug, tool: Tool):
     changes = attempt(settings.tool, kind, slug, tool.model_dump(), tool.new)
     probe(probes.target, kind, slug, attempt(settings.build, {**settings.everything(), **changes}))
 
@@ -667,6 +674,7 @@ def delete_workflow(workflow_id: int):
         conn.execute("UPDATE workflows SET deleted_at = now(), enabled = false WHERE id = %s", (workflow_id,))
         conn.execute("DELETE FROM triggers WHERE workflow_id = %s", (workflow_id,))
         conn.execute("DELETE FROM held WHERE workflow_id = %s", (workflow_id,))
+        conn.execute("DELETE FROM watches WHERE workflow_id = %s", (workflow_id,))
         cancel(conn, "workflow_id", workflow_id)
 
 
@@ -678,7 +686,7 @@ def start(workflow_id: int, body: Start):
         graph = Graph.model_validate(workflow["graph"])
         node = next((n for n in graph.nodes if n.id == body.node), None)
         if not node or body.output not in OUTPUTS.get(node.type, ("",)) or not (
-                node.type in ("signal", "kafka", "button", *OUTPUTS, *TIMES) or graph.static(node)):
+                node.type in ("signal", "kafka", "dbrows", "button", *OUTPUTS, *TIMES) or graph.static(node)):
             raise refuse(400, t("Only a signal, a time, or data nothing starts can be run."))
         path = graph.reachable(node.id, body.output)
         needed = path | {e.source for e in graph.edges if e.target in path and graph.static(graph.node(e.source))}
@@ -687,10 +695,10 @@ def start(workflow_id: int, body: Start):
             errors.append({"node": node.id, "text": t("Leads to no agent, action or preview.")})
         if node.off:
             errors.append({"node": node.id, "text": t("This node is off.")})
-        replayed = node.type in ("signal", "kafka", *OUTPUTS)
-        signal = None if not replayed or errors else calendars.sample(conn, node) if node.type == "event" else failures.sample(conn, node, body.output) if node.type == "failure" else ask("Kafka", last_signal, node, body.output)
+        replayed = node.type in ("signal", "kafka", "dbrows", *OUTPUTS)
+        signal = None if not replayed or errors else calendars.sample(conn, node) if node.type == "event" else failures.sample(conn, node, body.output) if node.type == "failure" else ask(config.title(node.value) if node.type == "dbrows" else "Kafka", last_signal, node, body.output)
         if replayed and not signal and not errors:
-            errors.append({"node": node.id, "text": t("No such event in the calendar.") if node.type == "event" else t("No message in this topic.") if node.type == "kafka" else t("No failure to replay.") if node.type == "failure" else t("Nothing received in 30 days: nothing to replay.")})
+            errors.append({"node": node.id, "text": t("No such event in the calendar.") if node.type == "event" else t("No message in this topic.") if node.type == "kafka" else t("No row in this table.") if node.type == "dbrows" else t("No failure to replay.") if node.type == "failure" else t("Nothing received in 30 days: nothing to replay.")})
         if errors:
             raise refuse(422, t("Cannot run from this node."), for_editor(errors))
         return {"id": triggers.start(conn, workflow_id, workflow["graph"], node.id, body.output, signal, variables([signal]) if signal else {})}
@@ -710,7 +718,7 @@ def list_runs(workflow_id: int):
                               WINDOW same AS (PARTITION BY run_id, node_id, status)) s
                         JOIN runs r ON r.id = s.run_id
                         JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id
-                        WHERE s.place <= %s AND n.node->>'type' IN ('agent', 'action', 'logs', 'metric', 'union', 'group', 'foreach', 'collect', 'if', 'math', 'bool', 'keyvalue', 'tojson', 'preview', 'split', 'strip', 'replace', 'contains', 'length', 'count')
+                        WHERE s.place <= %s AND n.node->>'type' IN ('agent', 'action', 'logs', 'metric', 'dbread', 'dbwrite', 'dbrows', 'union', 'group', 'foreach', 'collect', 'if', 'math', 'bool', 'keyvalue', 'tojson', 'preview', 'split', 'strip', 'replace', 'contains', 'length', 'count')
                         ORDER BY s.created_at, s.key""", [r["id"] for r in runs], STEPS_SHOWN)
     # How many times each output was taken, for the counts on the cables.
     passed = db.query("""SELECT s.run_id::text, s.node_id, CASE WHEN s.node_id = r.source THEN r.output ELSE s.branch END AS output, count(*) AS n
@@ -745,7 +753,7 @@ def retry_run(run_id: UUID, body: Retry):
         if not conn.execute("""SELECT 1 FROM runs r JOIN workflows w ON w.id = r.workflow_id AND w.deleted_at IS NULL
                                JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = %s AND n.node->>'type' = ANY(%s)
                                WHERE r.id = %s AND r.status IN ('running', 'failed') AND EXISTS (SELECT 1 FROM steps WHERE run_id = r.id AND node_id = %s AND status = 'failed')""",
-                            (body.node, ["agent", "action", *READ], run_id, body.node)).fetchone():
+                            (body.node, ["agent", "action", "dbwrite", *READ], run_id, body.node)).fetchone():
             raise refuse(409, t("Nothing to retry here."))
         queues.post(conn, "retry", {"id": str(run_id), "node": body.node}, f"run:{run_id}")
 
@@ -755,6 +763,9 @@ def last_signal(node: Node, output: str) -> dict | None:
     if node.type == "kafka":
         found = kafka.last_message(node.value)
         return found and triggers.understood(found["message"], node.params)
+    if node.type == "dbrows":
+        found = databases.last_row(config.DATABASES[node.value], node.params["table"], node.params["column"])
+        return found and {"text": found}
     if node.type == "signal":
         found = db.one("SELECT content FROM signals WHERE name = %s ORDER BY received_at DESC LIMIT 1", node.value)
         return found and found["content"]
@@ -805,6 +816,34 @@ def browse_topic(name: str):
     """Its last message, to choose what to read in it; {} when it holds none."""
     check_kafka()
     return ask("Kafka", kafka.last_message, name) or {}
+
+
+def database(slug: str) -> config.Database:
+    if slug not in config.DATABASES:
+        raise refuse(404, t("no longer configured"))
+    return config.DATABASES[slug]
+
+
+@private.get("/databases/{slug}/tables")
+def browse_tables(slug: str):
+    return ask(config.title(slug), databases.tables, database(slug))
+
+
+class Trial(BaseModel):
+    sql: str = Field(max_length=100_000)
+    values: dict[str, str] = {}
+
+
+@private.post("/databases/{slug}/try")
+def try_sql(slug: str, trial: Trial):
+    """What a query reads, to write it without running the workflow."""
+    base = database(slug)
+    if VARIABLE.search(" ".join([trial.sql, *trial.values.values()])):
+        raise refuse(400, t("Replace the {{…}} with a value to test."))
+    try:
+        return {"text": databases.read(base, trial.sql, trial.values)[:5000]}
+    except ValueError as error:
+        raise refuse(400, str(error))
 
 
 def check_kafka() -> None:

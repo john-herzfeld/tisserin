@@ -18,7 +18,7 @@ ROLES = {"web": 2, "engine": 2, "worker": 3}
 
 
 @pytest.mark.parametrize("part, never", [
-    ("app", "engine tools worker orders"), ("engine", "app tools worker kafka monitoring web listeners"), ("worker", "app engine graph orders triggers calendars listeners")])
+    ("app", "engine tools worker orders"), ("engine", "app tools worker kafka monitoring databases web listeners"), ("worker", "app engine graph orders triggers calendars listeners")])
 def test_each_part_knows_only_its_work(part, never):
     code = f"import sys, tisserin.{part}; print([m for m in {never.split()!r} if 'tisserin.' + m in sys.modules] + ['httpx' for _ in 'x' if {part == 'engine'} and 'httpx' in sys.modules])"
     found = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.strip()

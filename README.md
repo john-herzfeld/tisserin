@@ -20,7 +20,7 @@ Open <http://localhost:7474>. The example declares an agent called Echo that rep
 
 Everything is in [.env.example](.env.example). Run `docker compose up -d` after a change.
 
-Or change it in the editor: set `TISSERIN_KEY` (`openssl rand -hex 32`), and the **Settings** tab adds, tries and changes agents, actions, signals, calendars and connections. Every engine and worker follows within seconds, without a restart.
+Or change it in the editor: set `TISSERIN_KEY` (`openssl rand -hex 32`), and the **Settings** tab adds, tries and changes agents, actions, signals, calendars, databases and connections. Every engine and worker follows within seconds, without a restart.
 
 - What the environment holds is copied to the database, encrypted, the first time it is seen. From then on the page decides: a value changed in the environment is ignored, and named in the log.
 - A secret is never shown again, and has to be typed again when its address changes.
@@ -180,13 +180,30 @@ TISSERIN_OIDC_USERS=ana@example.com, @example.org, bob
 
 `TISSERIN_TOKEN` still works next to it, for scripts. Applications need it, or `TISSERIN_WEBHOOK_TOKEN`.
 
+### Databases
+
+```sh
+TISSERIN_DATABASE_SHOP=postgresql://tisserin:password@db.example.com:5432/shop
+TISSERIN_DATABASE_CRM=mysql://tisserin:password@crm.example.com/crm | write
+```
+
+PostgreSQL, MySQL and MariaDB. The nodes are the same for all of them; only the SQL you write is that of your database. In the address, encode the special characters of the password (`@` is `%40`).
+
+- **Read** (a Source) gives the rows as a JSON list. It cannot change anything: the server refuses. 1,000 rows and 30 seconds at most: beyond, the node fails and says so.
+- **Write** (an Actionable) gives the number of rows changed, or the rows of a `RETURNING`. It is only offered with `| write`.
+- **New rows** (a Trigger) looks at a table every minute, or less often, and starts with the rows added since. The table needs a numbered key, or else a date set when a row is added. What was there before the workflow was turned on starts nothing, nor does a row that changes. After three looks that fail, the workflow fails, once.
+
+Each `:name` in a query becomes a field of the node: type its value, or let a cable bring it. Left empty, it takes the field of the same name from what started the workflow. A value never becomes a piece of SQL.
+
+Give Tisserin its own account, with only the rights it needs: **whoever signs in can read all that this account can read.**
+
 ## The nodes
 
 A node does one thing. Richer behaviour comes from connecting several.
 
 | Family | Nodes |
 | --- | --- |
-| Connect | **Trigger** (when: a schedule, a date, a button you press, a calendar event, a signal you declared, an alert, a Kafka message), **Source** (read: a metric, logs), **Actionable** (do: an agent, an email, a plug-in, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
+| Connect | **Trigger** (when: a schedule, a date, a button you press, a calendar event, a signal you declared, an alert, a Kafka message, new rows in a database), **Source** (read: a metric, logs, a database), **Actionable** (do: an agent, an email, a change in a database, a plug-in, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
 | Write | **Prompt**, **Text**, **JSON**, **Schema** (the keys you expect in an answer, as a table; it gives a JSON Schema, that a Union puts with your prompt. **Share this schema…** gives it a name for other workflows: edited once, it changes in all of them, with the Key Values that read a renamed key), **Note** |
 | Flow | **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…, or until a trigger of your choice), **Union** (several texts into one, a line after the other, prompts first), **Preview** (shows what went through in the last run, and lets it go on) |
 | Values | **Integer**, **Math**, **Bool** (when it is triggered: `1` if there is something in its data, `0` if nothing came or it is empty: `null`, `[]`, `{}`; any text is something, `false` too), **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable) |
@@ -220,7 +237,7 @@ Tisserin is three programs that only share a PostgreSQL database. There is one w
 | --- | --- | --- |
 | `web` | The editor, the API, and what arrives: webhooks, answers, Kafka | many people use it |
 | `engine` | Makes the workflows go from node to node. It never talks to the outside | `tisserin_inbox` stays high |
-| `worker` | What the workflows ask for: agents, actions, emails, metrics, logs, calendars. It knows nothing of workflows | `tisserin_tasks{status="waiting"}` stays high |
+| `worker` | What the workflows ask for: agents, actions, emails, metrics, logs, calendars, databases. It knows nothing of workflows | `tisserin_tasks{status="waiting"}` stays high |
 
 ```sh
 docker compose up -d --scale worker=5 --scale engine=2

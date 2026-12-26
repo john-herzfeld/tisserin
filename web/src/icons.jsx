@@ -15,6 +15,7 @@ const PATHS = {
   action: <path d="M13.8 4.6a3.4 3.4 0 0 1-4.6 4L5 12.9A1.35 1.35 0 0 1 3.1 11l4.3-4.2a3.4 3.4 0 0 1 4-4.6L9.4 4.300l.4 1.9 1.9.4z" />,
   mail: <path d="M2 3.5h12v9H2zM2 4.500l6 4.5 6-4.5" />,
   source: <><circle cx="8" cy="8" r="5.5" /><circle cx="8" cy="8" r="1.2" fill="currentColor" /></>,
+  database: <path d="M3 4c0-1.100 2.200-2 5-2s5 .9 5 2-2.200 2-5 2-5-.9-5-2zM3 4v8c0 1.100 2.200 2 5 2s5-.9 5-2V4M3 8c0 1.100 2.200 2 5 2s5-.9 5-2" />,
   logs: <path d="M2.5 3.500h11M2.5 6.500h8M2.5 9.500h11M2.5 12.500h6" />,
   metric: <path d="M2.5 2.500v11h11M5 10l2.5-3 2 1.500L13 4.5" />,
   // What is written
@@ -71,6 +72,6 @@ const PATHS = {
   server: <path d="M2.5 2.500h11V7h-11zM2.5 9h11v4.500h-11zM5 4.800v.1M5 11.200v.1" />,
 }
 /** What a node is about, whatever its family. */
-const OF = { cron: "time", date: "time", event: "calendar", button: "click", failure: "warning", kafka: "message", integer: "number", tojson: "json", if: "branch", foreach: "loop", bool: "toggle", keyvalue: "key", contains: "search", linked: "group", actionable: "action" }
+const OF = { cron: "time", date: "time", event: "calendar", button: "click", failure: "warning", kafka: "message", dbrows: "database", dbread: "database", dbwrite: "database", integer: "number", tojson: "json", if: "branch", foreach: "loop", bool: "toggle", keyvalue: "key", contains: "search", linked: "group", actionable: "action" }
 export const iconOf = (type, value = "") => type === "action" ? settings.actions.find(a => a.name === value)?.icon ?? "action" : OF[type] ?? type
 export const Icon = ({ name, className = "size-4", style }) => <svg className={className} style={style} data-icon={name} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{PATHS[name]}</svg>

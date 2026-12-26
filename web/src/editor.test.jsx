@@ -31,7 +31,7 @@ globalThis.matchMedia = () => touch
 const { act } = await import("react")
 const { createRoot } = await import("react-dom/client")
 const { settings } = await import("./settings.js")
-Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.example", alerts: true, logs: true, metrics: true, kafka: true, calendars: [{ slug: "team", name: "Our team" }], agents: [{ name: "Review <b>", slug: "a1" }],
+Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.example", alerts: true, logs: true, metrics: true, kafka: true, calendars: [{ slug: "team", name: "Our team" }], databases: [{ slug: "shop", name: "Shop", write: true }, { slug: "crm", name: "CRM", write: false }], agents: [{ name: "Review <b>", slug: "a1" }],
   signals: [{ name: "news.briefing", app: "news", topic: "signals.news.briefing", fields: ["reader", "hour"] }],
   actions: [{ name: "news.recent-items", app: "news", label: "Recent items", fields: ["days"] }, { name: "grafana.silence", app: "grafana", label: "Silence", fields: ["hours", "until"], datetimes: ["until"] },
     { name: "grafana.annotate", app: "grafana", label: "Annotate", fields: [] },
@@ -40,7 +40,7 @@ Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.e
       { name: "level", label: "Level", type: "choice", choices: [["low", "low"], ["high", "high"]], default: "low" },
       { name: "title", label: "Title", type: "text", choices: [], default: "", firstLine: true }] }] })
 const { App } = await import("./app.jsx")
-const { arrange, become, cableKind, canConnect, fromFlow, reach, link: cableOf, signature, through, toFlow } = await import("./graph.js")
+const { arrange, become, cableKind, canConnect, fromFlow, placeholders, reach, link: cableOf, signature, through, toFlow } = await import("./graph.js")
 
 const { redo, remember, undo } = await import("./history.js")
 const { routes, unmoved } = await import("./routes.js")
@@ -77,6 +77,8 @@ globalThis.fetch = async (url, { method, body }) => {
   if (path.startsWith("metrics/")) return json(200, path.endsWith("node_load1") ? { host: ["mars", "venus"] } : {})
   if (path === "topics") return json(200, ["bank.events", "orders.events"])
   if (path.startsWith("topics/")) return json(200, path.endsWith("orders.events") ? { message: { order: { id: 42, lines: [{ name: "pen" }] }, id: 7 } } : {})
+  if (path.endsWith("/tables")) return json(200, [{ name: "orders", columns: ["id"] }, { name: "visits", columns: ["came", "left"] }])
+  if (path.startsWith("databases/")) return json(200, { text: "[]" })
   if (path.startsWith("try")) return json(200, { text: "one line" })
   if (path.startsWith("cron")) return json(200, "2026-12-25T08:00:00Z")
   if (path.includes("/steps/")) return json(200, { input: "Go", output: "all good", error: "", url: "" })
@@ -393,7 +395,7 @@ test("what a node is can change: its cables follow when they fit", async () => {
   await mount()
   await click(button("Other"))
   await addNode("Connect", "Actionable")
-  assert.deepEqual([titles(), all(".search-group").map(g => g.textContent)], [["Actionable"], ["Agents", "Grafana", "Your apps"]])
+  assert.deepEqual([titles(), all(".search-group").map(g => g.textContent)], [["Actionable"], ["Agents", "Grafana", "Your apps", "Database"]])
   await click(button("Save"))
   assert.equal(saves()[0].graph.nodes[0].type, "actionable", "a draft can be saved")
   await pick("Review")
@@ -1052,6 +1054,45 @@ test("kafka: a topic, the fields of its last message, then a filter", async () =
   assert.deepEqual(saves()[1].graph.nodes[0].params, { num_ber: "order.id", field: "id" })
 })
 
+test("a query: its :names are sockets, typed or brought by a cable", async () => {
+  assert.deepEqual(placeholders("SELECT ':a', x::int, 'it''s :b', \"c:d\" -- :e\n /* :f */ WHERE t > '12:30' AND a[1:2] = :g AND b = :g OR c=:h_1::int"), ["g", "h_1"])
+  await mount()
+  await click(button("News"))
+  await addRole("Source", "CRM")
+  const node = () => all(".planner-node").at(-1), sockets = () => [...node().querySelectorAll(".socket-label")].map(e => e.textContent)
+  assert.match(node().querySelector(".node-header").textContent, /CRM.*Read/)
+  await type(node().querySelector("textarea"), "SELECT * FROM people WHERE id = :id AND city = :city")
+  assert.deepEqual(sockets(), ["Rows", "Trigger", "id", "city"])
+  await type(node().querySelector("[aria-label=id]"), "4")
+  await click([...node().querySelectorAll("button")].find(b => b.textContent === "Test"))
+  assert.deepEqual(calls.find(([, path]) => path === "databases/crm/try")[2], { sql: "SELECT * FROM people WHERE id = :id AND city = :city", values: { id: "4" } })
+  await click(node().querySelector("[aria-label=Choose]"))
+  await pick("Shop")
+  assert.deepEqual(sockets(), ["Rows", "Trigger", "id", "city"], "the query stays, for another database")
+  await type(node().querySelector("textarea"), "SELECT 1")
+  await addRole("Actionable", "Shop")
+  await click(button("Save"))
+  const [{ graph }] = saves()
+  assert.deepEqual(graph.nodes.slice(-2).map(n => [n.type, n.value, n.params]), [["dbread", "shop", { sql: "SELECT 1" }], ["dbwrite", "shop", {}]])
+  const nodes = [{ id: "a", type: "integer", data: {} }, { id: "w", type: "dbwrite", data: { value: "shop", params: { sql: "DELETE FROM a WHERE id = :id" } } }]
+  const cable = targetHandle => ({ source: "a", target: "w", sourceHandle: null, targetHandle })
+  assert.ok(canConnect(cable("set.id"), nodes, []) && !canConnect(cable("set.other"), nodes, []))
+})
+
+test("new rows: a database, a table, how often", async () => {
+  await mount()
+  await click(button("News"))
+  await addRole("Trigger", "New rows")
+  const choose = async (label, value) => { await act(async () => { const field = all(`.planner-node:last-of-type select[aria-label="${label}"], select[aria-label="${label}"]`).at(-1); field.value = value; field.dispatchEvent(new window.Event("change", { bubbles: true })) }); await settle() }
+  await choose("Table", "visits")
+  await choose("Date", "left")
+  await choose("Interval", "60")
+  await click(button("Save"))
+  assert.deepEqual(saves()[0].graph.nodes.at(-1).params, { table: "visits", column: "left", minutes: "60" })
+  await choose("Table", "orders")
+  assert.equal(all('select[aria-label="Date"]').length, 0, "a number says it all")
+})
+
 test("Grafana down: the editor still works and keeps the choices", async () => {
   server.grafana = json(502, { detail: { message: "Grafana does not answer." } })
   server.workflows[1].graph = { nodes: [{ id: "g", type: "alert", value: "ram" }, { id: "l", type: "logs", value: '{a="b"} | json' }], edges: [] }
@@ -1086,7 +1127,7 @@ test("settings: an agent is changed, its secret stays hidden, and the editor fol
   server.offer = { agents: [{ slug: "guard", name: "Guard" }] }
   server.changes = [{ id: 4, kind: "setting", about: "Agents", name: "guard", author: "ana", created_at: "2026-12-25T08:00:00Z", removed: false, current: true },
     { id: 3, kind: "setting", about: "Agents", name: "guard", author: "", created_at: "2026-12-24T08:00:00Z", removed: false, current: false }]
-  server.settings = { editable: true, actions: [], signals: [], calendars: [], languages: ["en", "fr"],
+  server.settings = { editable: true, actions: [], signals: [], calendars: [], databases: [], languages: ["en", "fr"],
     agents: [{ slug: "guard", name: "Guard", used: ["News"], by: "http", url: "https://a.example/run", headers: ["Authorization"] }, { slug: "local", name: "Local", used: [], by: "command", command: "claude" }],
     services: { grafana: service({ GRAFANA_URL: "https://g.example", GRAFANA_FOLDER: "", GRAFANA_GROUP_BY: "" }, "GRAFANA_TOKEN"), loki: service({ LOKI_URL: "" }), prometheus: service({ PROMETHEUS_URL: "" }), kafka: service({ KAFKA_BOOTSTRAP: "" }), email: service({ SMTP_HOST: "" }) },
     general: { TISSERIN_WORKERS: "4" }, deployment: { version: "1", address: "http://x", accounts: "", users: [], token: true, webhookToken: true, plugins: [], answers: [] } }
@@ -1228,9 +1269,10 @@ test("a group: made from nodes, linked, edited for all, and unlinked", async () 
 
 test("nodes that cannot work here are not offered", async () => {
   const { catalog, kindsOf } = await import("./graph.js")
-  Object.assign(settings, { alerts: false, logs: false, metrics: false, kafka: false })
+  const { databases } = settings
+  Object.assign(settings, { alerts: false, logs: false, metrics: false, kafka: false, databases: [] })
   const tools = { agents: [], signals: [], actions: [] }
   assert.deepEqual(catalog(tools)[0][1].map(i => i.type), ["trigger"])
   assert.deepEqual(kindsOf("trigger", tools).map(k => k.type), ["cron", "date", ...settings.calendars.length ? ["event"] : [], "button", "failure"])
-  Object.assign(settings, { alerts: true, logs: true, metrics: true, kafka: true })
+  Object.assign(settings, { alerts: true, logs: true, metrics: true, kafka: true, databases })
 })

@@ -1,4 +1,4 @@
-"""Doing the tasks, in a worker: a command, an address, a Kafka topic, an email, Grafana, or reading metrics, logs and calendars.
+"""Doing the tasks, in a worker: a command, an address, a Kafka topic, an email, Grafana, a database, or reading metrics, logs and calendars.
 Nothing here knows what a workflow is."""
 import hashlib
 import json
@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 import httpx
 
-from . import config, kafka, mail, monitoring
+from . import config, databases, kafka, mail, monitoring
 from .config import Target
 from .i18n import t
 from .queues import Answer, Task, parse_answer
@@ -66,13 +66,13 @@ class Tools:
     def do(self, task: Task) -> Answer | None:
         """None: the tool will answer later."""
         try:
-            if task.tool in ("logs", "metric", "calendar"):
-                return {"logs": logs, "metric": metric, "calendar": calendar}[task.tool](task)
+            if task.tool in OWN:
+                return OWN[task.tool](task)
             target = (config.AGENTS if task.tool == "agent" else config.ACTIONS).get(task.name)
             if not target:
                 raise ValueError(f"{task.name}: {t('no longer configured')}")
             return {"command": self.command, "http": self.http, "kafka": message, "grafana": grafana, "email": email}[target.kind](task, target)
-        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+        except (httpx.ConnectError, httpx.ConnectTimeout, databases.Unreachable) as error:
             return Answer("unreachable", error=str(error) or type(error).__name__)
         except (ValueError, OSError, httpx.HTTPError, httpx.InvalidURL) as error:
             return Answer("failed", error=str(error) or type(error).__name__)
@@ -199,6 +199,24 @@ def calendar(task: Task) -> Answer:
         return Answer("failed", error=str(error) or type(error).__name__)
     held = hashlib.sha256("\0".join(sorted(objects)).encode("utf-8", "replace")).hexdigest()
     return Answer(result=json.dumps({"held": held} if held == task.params["held"] else {"held": held, "objects": objects}))
+
+
+def query(task: Task) -> Answer:
+    if not (base := config.DATABASES.get(task.name)):
+        raise ValueError(f"{task.name}: {t('no longer configured')}")
+    return Answer(result=(databases.read if task.tool == "dbread" else databases.write)(base, task.text, task.params))
+
+
+def rows(task: Task) -> Answer:
+    """The new rows of a table. When the database does not answer, the next look will do."""
+    try:
+        found = databases.new_rows(config.DATABASES[task.name], task.params["table"], task.params["column"], json.loads(task.params["position"]))
+    except (KeyError, ValueError) as error:
+        return Answer("failed", error=str(error) if isinstance(error, ValueError) else t("no longer configured"))
+    return Answer(result=json.dumps({**task.params, **found}))
+
+
+OWN = {"logs": logs, "metric": metric, "calendar": calendar, "dbread": query, "dbwrite": query, "dbrows": rows}
 
 
 def refusal(text: str) -> str:

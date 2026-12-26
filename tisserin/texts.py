@@ -6,6 +6,8 @@ from .config import VARIABLE
 from .i18n import t
 
 MAX_BYTES = 900_000  # also what a Kafka message can hold
+# What holds a ":" in a query: a string, a name between quotes, a comment, a cast, or a value to give, :name.
+SQL = re.compile(r"""'[^']*'|"[^"]*"|`[^`]*`|--[^\n]*|/\*.*?\*/|::|(?<![A-Za-z0-9_:]):(?P<name>[A-Za-z_][A-Za-z0-9_]{0,39})|:""", re.S)
 NUL = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")
 
 
@@ -36,3 +38,8 @@ def fill(text: str, known: dict[str, str], quoted: bool = False) -> str:
 def clean(body: object) -> object:
     """Without the characters Postgres refuses."""
     return json.loads(NUL.sub(r"\1", json.dumps(body, ensure_ascii=False)).encode("utf-8", "replace"))
+
+
+def placeholders(sql: str) -> list[str]:
+    """The :names of a query, each once. The editor finds the same (graph.js)."""
+    return list(dict.fromkeys(m["name"] for m in SQL.finditer(sql) if m["name"]))
