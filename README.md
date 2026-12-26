@@ -165,7 +165,7 @@ A node does one thing. Richer behaviour comes from connecting several.
 | Family | Nodes |
 | --- | --- |
 | Connect | **Trigger** (when: a schedule, a date, a calendar event, a signal you declared, an alert, a Kafka message), **Source** (read: a metric, logs), **Actionable** (do: an agent, an email, a plug-in, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
-| Write | **Prompt**, **JSON** |
+| Write | **Prompt**, **JSON**, **Schema** (the keys you expect in an answer, as a table; it gives a JSON Schema, that a Union puts with your prompt) |
 | Flow | **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…, or until a trigger of your choice), **Union** (several texts into one), **Preview** (shows what went through in the last run, and lets it go on) |
 | Values | **Math**, **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable) |
 | Text | **Split** (one piece, or all as a JSON list), **Strip** (what surrounds a text), **Replace**, **Contains** (`true` or `false`), **Length** (characters, words or lines), **Count** (how many times a text appears). `\n` and `\t` can be typed for a line break and a tab |

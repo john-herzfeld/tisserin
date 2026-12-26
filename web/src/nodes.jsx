@@ -10,7 +10,9 @@ import { KindField, Picker } from "./pick.jsx"
 import { PreviewField } from "./preview.jsx"
 import { NodeProgress, STEPS } from "./progress.jsx"
 import { parseCron } from "./schedule.js"
+import { keysOf, read } from "./schema.js"
 import { t } from "./settings.js"
+import { SchemaField } from "./table.jsx"
 import { Sheet, useTouch } from "./touch.jsx"
 
 export const Editor = createContext(null)
@@ -40,6 +42,7 @@ function Settings({ id, type, data }) {
     case "date": return <DateField {...typed} />
     case "prompt": return <LongText {...typed} title="Prompt" />
     case "json": return <LongText {...typed} title="JSON" className="font-mono" spellCheck="false" />
+    case "schema": return <SchemaField id={id} value={value} />
     case "kafka": return <KafkaField id={id} data={data} />
     case "logs": return <LogsField id={id} data={data} />
     case "metric": return <MetricField id={id} value={value} />
@@ -106,6 +109,7 @@ function summary(type, { value, params }, editor) {
   if (type === "tojson") return pairsOf(value).map(n => params["key" + n]).filter(Boolean).join(", ")
   if (TYPES[type].family === "text") return [params.separator ?? params.characters ?? params.find, params.with ?? (value === "number" ? params.number : "")].filter(Boolean).join(" → ")
   if (type === "metric") return metricSummary(value)
+  if (type === "schema") return keysOf(read(value) ?? {}).map(([key]) => key).join(", ")
   return ["prompt", "json"].includes(type) ? value : ""
 }
 
@@ -120,7 +124,7 @@ const Tool = ({ icon, label, ...rest }) => <button className="btn btn-ghost btn-
 /** With a finger: all that can be done with the selected node. */
 export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
   const editor = useContext(Editor)
-  const step = editor.steps[id]
+  const step = editor.steps[id]?.step
   return (
     <Sheet title={titleOf(type, data.value, editor)} color={FAMILIES[familyOf(type)].color} close={close} tools={<>
       {launchable(id, type, data, editor) && <Tool icon="run" label={t("Run")} disabled={editor.busy} onClick={() => editor.launch(id, firstOutput(type))} />}
@@ -159,7 +163,7 @@ function Card({ id, type, data, selected }) {
   const place = (index, count) => ({ position: "absolute", insetInline: 0, top: `${(index + 1) * 100 / (count + 1)}%`, height: 0, padding: 0, minHeight: 0 })
   return (
     <div data-node={id} style={{ "--family": FAMILIES[family].color }}
-      className={`planner-node ${["prompt", "json", "signal"].includes(type) ? "is-wide" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
+      className={`planner-node ${["prompt", "json", "signal"].includes(type) ? "is-wide" : type === "schema" ? "is-schema" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
       <div className={`node-header ${collapsed ? "rounded-b-md" : ""}`} onDoubleClick={() => touch || setData(id, { collapsed: !collapsed })}>
         {!touch && <button className="node-button nodrag" aria-label={collapsed ? t("Expand this node") : t("Collapse this node")} aria-expanded={!collapsed}
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}

@@ -291,6 +291,43 @@ test("app: choose a signal, filter it with a node, replay it", async () => {
   assert.deepEqual(calls.findLast(([method]) => method === "POST")[2], { node: nodes[0].id, output: "" })
 })
 
+test("a schema is a table of keys, and keeps what the table does not show", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("Write", "Schema")
+  const cells = label => all(`.schema-line [aria-label="${label}"]`)
+  const saved = async () => { await click(button("Save")); return JSON.parse(saves().at(-1).graph.nodes[0].value) }
+  const add = at => click(all("button").filter(b => b.textContent === "+ Key").at(at))
+  await add(0)
+  await type(cells("Key")[0], "state")
+  await choose(cells("Type")[0], "choice")
+  await type(cells("Choices")[0], "ok, blocked,")
+  assert.equal(cells("Choices")[0].value, "ok, blocked,") // the comma can be typed
+  await add(-1)
+  await type(cells("Key")[1], "state") // taken
+  await type(cells("Key")[1], "tasks")
+  await choose(cells("Type")[1], "list")
+  await add(0)
+  await type(cells("Key")[2], "title")
+  await type(cells("Description")[1], "Short")
+  const item = { type: "object", properties: { title: { type: "string", description: "Short" } }, required: ["title"], additionalProperties: false }
+  assert.deepEqual(await saved(), { type: "object", properties: { state: { type: "string", enum: ["ok", "blocked"] }, tasks: { type: "array", items: item } }, required: ["state", "tasks"], additionalProperties: false })
+  await click(button("Paste JSON"))
+  await type(document.querySelector("[aria-label=JSON]"), "[1]")
+  await click(button("Done"))
+  assert.ok(document.querySelector("[role=dialog] .text-error"))
+  await type(document.querySelector("[aria-label=JSON]"), JSON.stringify({ type: "object", required: ["n"], properties: { n: { type: "integer", minimum: 1 }, x: { anyOf: [] } } }))
+  await click(button("Done"))
+  await type(cells("Description")[0], "How many")
+  assert.deepEqual(cells("Type").map(s => s.value), ["number", "other"])
+  assert.deepEqual(await saved(), { type: "object", required: ["n"], properties: { n: { type: "integer", minimum: 1, description: "How many" }, x: { anyOf: [] } } })
+  await click(button("Paste JSON"))
+  await type(document.querySelector("[aria-label=JSON]"), '{"a": [{"b": true}], "c": 2}')
+  await click(button("Done"))
+  await click(button("Remove c"))
+  assert.deepEqual((await saved()).properties, { a: { type: "array", items: { type: "object", properties: { b: { type: "boolean" } }, required: ["b"], additionalProperties: false } } })
+})
+
 test("what the applications send comes after what Tisserin does itself", async () => {
   await mount()
   await click(button("Other"))

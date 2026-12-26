@@ -18,7 +18,7 @@ from .texts import MAX_BYTES
 TIMES, ACTIONABLE = ("cron", "date"), ("agent", "action")
 ENDS = (*ACTIONABLE, "preview")  # what a workflow may lead to
 READ = ("logs", "metric")  # read elsewhere, when the run needs it
-DATA = ("prompt", "json", *READ)
+DATA = ("prompt", "json", "schema", *READ)
 DRAFTS = ("trigger", "source", "actionable")  # just added in the editor: become another type once chosen
 CONDITIONS = ("is", "is-not", "contains", "contains-not", "greater", "less", "empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")
 ALONE = ("empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")  # these compare with nothing
@@ -44,11 +44,11 @@ SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\.
 class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
-    type: Literal["signal", "alert", "kafka", "cron", "date", "event", "agent", "action", "prompt", "json", "logs", "metric", "union", "foreach", "collect", "if", "math", "keyvalue", "tojson", "preview",
+    type: Literal["signal", "alert", "kafka", "cron", "date", "event", "agent", "action", "prompt", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "keyvalue", "tojson", "preview",
                   "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable"]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
-    # prompt, json: the text; logs: LogQL; metric: PromQL; foreach: how many items at most, empty for no limit; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
+    # prompt, json: the text; schema: a JSON Schema; logs: LogQL; metric: PromQL; foreach: how many items at most, empty for no limit; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
     # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2"; split, strip…: see TEXT, "case" being case sensitive.
     value: str = Field("", max_length=100_000)
     # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes"; event: "before", in minutes; kafka: {field: path in the message};
@@ -207,8 +207,8 @@ class Graph(BaseModel):
         return found
 
 
-ORDER = {"prompt": 0, "union": 1, "json": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
-TITLES = {"json": "JSON", "foreach": "Item", "tojson": "JSON", "keyvalue": "Data", "math": "Result", "signal": "Signal {name}", "alert": "Grafana alert", "kafka": "Message of {name}", "event": "Event", "logs": "Logs {name}",
+ORDER = {"prompt": 0, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "event": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
+TITLES = {"json": "JSON", "schema": "Schema", "foreach": "Item", "tojson": "JSON", "keyvalue": "Data", "math": "Result", "signal": "Signal {name}", "alert": "Grafana alert", "kafka": "Message of {name}", "event": "Event", "logs": "Logs {name}",
           "metric": "Metric {name}", "action": "Result of {name}", "agent": "Output of {name}", "cron": "Date and time", "date": "Date and time",
           "split": "Text", "strip": "Text", "replace": "Text", "contains": "Result", "length": "Number", "count": "Number"}
 
@@ -436,6 +436,14 @@ def structure_errors(graph: Graph) -> list[str]:
     return [t("The workflow loops.")] if left else []
 
 
+def unchosen(schema: object) -> str:
+    """The first key of a schema whose choices are still to be written, or ""."""
+    if not isinstance(schema, dict):
+        return ""
+    keys = schema.get("properties")
+    return next((found for name, of in (keys.items() if isinstance(keys, dict) else ()) if (found := name if isinstance(of, dict) and of.get("enum") == [] else unchosen(of))), "") or unchosen(schema.get("items"))
+
+
 def value_error(node: Node) -> str | None:
     """What is wrong with the value of a node, times aside."""
     value = node.value.strip()
@@ -513,6 +521,15 @@ def value_error(node: Node) -> str | None:
             json.loads(value)
         except ValueError:
             return t("Invalid JSON.")
+    if node.type == "schema":
+        try:
+            found = parsed(value or "{}")
+        except ValueError:
+            return t("Invalid JSON.")
+        if not isinstance(found, dict) or found.get("type") != "object" or not found.get("properties"):
+            return t("Add a key.")
+        if name := unchosen(found):
+            return t("{name}: missing choices.", name=name)
     return None
 
 

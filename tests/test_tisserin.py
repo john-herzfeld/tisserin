@@ -524,6 +524,19 @@ def test_a_field_is_read_again_from_its_cable(client, monkeypatch):
     server.shutdown()
 
 
+def test_a_schema_goes_with_the_prompt(client):
+    name, schema = agent(), json.dumps({"type": "object", "properties": {"state": {"type": "string"}}})
+    nodes = {"c": ("cron", "0 9 * * *"), "p": ("prompt", "Answer with this schema"), "s": ("schema", schema), "u": ("union", ""), "a": ("agent", name)}
+    w = save(client, graph(nodes, "c>u@trigger", "p>u@aggregate", "s>u@aggregate", "u>a"), False).json()
+    start(client, w, "c")
+    text = received(name)[0][0]
+    assert text.startswith("Answer with this schema\n\n") and schema in text
+    wrong = lambda value: value_error(Graph.model_validate(graph({"s": ("schema", value)})).nodes[0])  # noqa: E731
+    assert wrong(schema) is None and all(map(wrong, ("", "{", "[]", '{"type": "object", "properties": {}}')))
+    inside = {"type": "object", "properties": {"l": {"type": "array", "items": {"type": "object", "properties": {"k": {"type": "string", "enum": []}}}}}}
+    assert wrong(json.dumps(inside)).startswith("k:")
+
+
 def test_a_long_loop_is_quick(client):
     chain = {f"m{i}": ("math", "add") for i in range(8)}
     ids = ["p", "e", *chain, "k", "z"]

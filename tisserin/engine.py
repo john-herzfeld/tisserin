@@ -136,7 +136,7 @@ class Progress:
         """A cable starts this node, and brings its data."""
         if node.off:
             self.add(node, parent, "done", output=data, branch="true" if node.type == "if" else "")
-        elif node.type in ("prompt", "json"):
+        elif node.type in ("prompt", "json", "schema"):
             self.add(node, parent, "done", output=node.value)
         elif node.type == "preview":
             self.add(node, parent, "done", output=data)

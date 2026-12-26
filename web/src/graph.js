@@ -43,6 +43,7 @@ export const TYPES = {
   metric: { label: t("Metric"), family: "source", inputs: TRIGGERED },
   prompt: { label: "Prompt", family: "write", inputs: TRIGGERED },
   json: { label: "JSON", family: "write", inputs: TRIGGERED },
+  schema: { label: t("Schema"), family: "write", inputs: TRIGGERED },
   union: { label: t("Union"), family: "flow", inputs: { trigger: [t("Trigger"), "data-trigger"], aggregate: [t("Data"), "data"] } },
   if: { label: t("If"), family: "flow", inputs: { "": [t("Data"), "data-trigger"], value: [t("Value"), "data"] } },
   foreach: { label: t("For Each"), family: "flow", inputs: { "": [t("List"), "data-trigger"] } },
@@ -83,7 +84,7 @@ export const GRAFANA = "grafana"
 export const FOLDER = "folder:"
 export const outputsOf = type => ({ alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
 export const firstOutput = type => Object.keys(outputsOf(type))[0]
-export const isData = type => ["prompt", "json", "logs", "metric"].includes(type)
+export const isData = type => ["prompt", "json", "schema", "logs", "metric"].includes(type)
 export const appOf = name => name.split(".")[0]
 export const appName = app => settings.actions.find(item => item.app === app)?.appLabel ?? app.charAt(0).toUpperCase() + app.slice(1)
 export const familyOf = type => TYPES[type].family
@@ -156,7 +157,7 @@ export function catalog(tools) {
   const role = (type, hint) => kindsOf(type, tools).length ? [{ ...set(type, ""), hint }] : []
   return [
     [t("Connect"), [...role("trigger", t("when…")), ...role("source", t("read…")), ...role("actionable", t("do…"))]],
-    [t("Write"), simple("prompt", "json")],
+    [t("Write"), simple("prompt", "json", "schema")],
     [t("Flow"), [set("if", "is"), set("foreach", ""), set("collect", "items"), ...simple("union", "preview")]],
     [t("Values"), [set("math", "add"), set("keyvalue", "get"), set("tojson", "1")]],
     [t("Text"), [set("split", "first"), set("strip", "both"), set("replace", ""), set("contains", ""), set("length", "characters"), set("count", "")]],

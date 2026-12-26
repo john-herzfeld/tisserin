@@ -53,6 +53,15 @@
 }
 /* Long texts have room, and the field follows their length. */
 .planner-node.is-wide { width: 21rem; }
+.planner-node.is-schema { width: 32rem; }
+.schema-table { font-size: 0.8125rem; }
+.schema-line { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) 5.5rem minmax(0, 1.4fr) 1.25rem; align-items: center; gap: 0.25rem; min-height: 1.8rem; padding-left: calc(var(--depth) * 1rem); border-bottom: 1px solid var(--color-base-300);
+  background: color-mix(in srgb, var(--color-base-200) calc(min(var(--depth), 1) * 100%), transparent); }
+.schema-line input, .schema-line select { width: 100%; min-width: 0; padding: 0.15rem 0.25rem; border-radius: 0.25rem; background: transparent; text-overflow: ellipsis; }
+.schema-line :is(input, select):hover { background: var(--color-base-300); }
+.schema-line :is(input, select):focus { outline: 1px solid var(--color-base-content); background: var(--color-base-100); }
+.schema-line .schema-wide { grid-column: 2 / -1; }
+.schema-add { justify-self: start; padding: 0 0.25rem; font-weight: 600; cursor: pointer; }
 .long-text { width: 100%; min-height: 7rem; max-height: 22rem; field-sizing: content; resize: none; font-size: 0.875rem; line-height: 1.5; }
 .long-text.is-short { min-height: 4rem; }
 .search-results { max-height: 18rem; margin-inline: -0.25rem; overflow-y: auto; font-size: 0.8125rem; }
