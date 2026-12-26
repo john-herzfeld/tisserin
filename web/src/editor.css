@@ -183,15 +183,44 @@ body:has(.planner-full) { overflow: hidden; overscroll-behavior: none; }
 .config-dot { display: inline-block; width: 0.5rem; height: 0.5rem; margin-right: 0.4rem; border-radius: 50%; border: 1.5px solid var(--calm); }
 .config-dot.is-fine { background: var(--color-success); border-color: var(--color-success); }
 .config-dot.is-wrong { background: var(--color-error); border-color: var(--color-error); }
-@media (max-width: 48rem) {
+.config-header { display: grid; grid-template-columns: 9rem minmax(0, 1fr) auto auto; gap: 0.5rem; }
+.config-header > :last-child { grid-column: 4; }
+.config-open { display: grid; place-items: center; padding: 0.5rem 0; color: var(--calm); }
+.config-open::after { content: ""; position: absolute; inset: 0; }
+.config-veil { position: fixed; inset: 0; z-index: 34; background: rgb(0 0 0 / 0.35); }
+/* With a finger: the list of the parts, then lines one touches, then a sheet. */
+@media (pointer: coarse), (max-width: 640px) {
   .config { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
-  .config-nav { display: flex; overflow-x: auto; gap: 0.25rem; }
-  .config-nav > div { display: flex; }
-  .config-nav h2, .config-nav span { display: none; }
-  .config-nav button { white-space: nowrap; }
+  .config-nav { gap: 1.25rem; font-size: 1rem; }
+  .config-nav h2 { font-size: 0.8125rem; margin-bottom: 0.4rem; }
+  .config-nav button { min-height: 3rem; align-items: center; padding: 0.5rem 0.75rem 0.5rem 1rem; border: solid var(--line); border-width: 0 1px 1px; border-radius: 0; background: var(--color-base-100); }
+  .config-nav h2 + button { border-top-width: 1px; border-top-left-radius: var(--radius-box); border-top-right-radius: var(--radius-box); }
+  .config-nav button:last-child { border-bottom-left-radius: var(--radius-box); border-bottom-right-radius: var(--radius-box); }
+  .config-nav span { display: flex; align-items: center; gap: 0.5rem; }
+  .config .card-body { padding: 1rem; }
+  .config-table, .config-table tbody { display: block; }
+  .config-table thead, .config-table .c-none, .config-fixed { display: none; }
+  .config-table tr { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 0.75rem; min-height: 3.5rem; padding-block: 0.5rem; }
+  .config-table tr.is-box, .config-table tr.is-box > td { display: contents; }
+  .config-table td { padding: 0; border: 0; }
+  .config-table tr:not(:first-child, .is-box) { border-top: 1px solid var(--color-base-300); }
+  .config-table .c-name { grid-area: 1 / 1; font-size: 1rem; white-space: normal; overflow-wrap: anywhere; }
+  .config-table .c-more { grid-area: 2 / 1; max-width: none; color: var(--calm); font-size: 0.8125rem; }
+  .config-table .c-side { grid-area: 1 / 2 / span 2; font-size: 0.8125rem; }
+  .config-table .c-act { grid-area: 1 / 3 / span 2; display: flex; align-items: center; gap: 0.5rem; }
+  .config-table .c-act > .btn { position: relative; z-index: 1; --size: 2.25rem; }
+  .config-table tbody tr { border-bottom: 0; }
+  .config-box { background: none; padding: 0; }
+  .config-fields .btn-sm { --size: 2.5rem; }
   .config-fields { grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
-  .config-fields > div { flex-wrap: wrap; }
-  .config-table { table-layout: fixed; }
-  .config-table.is-tools :is(th, tr:not(.is-box) > td):nth-child(2), .config-table.is-services :is(th, tr:not(.is-box) > td):is(:nth-child(2), :nth-child(3)) { display: none; }
-  .config-table td { white-space: normal; }
+  .config-label:not(:first-child) { margin-top: 0.5rem; }
+  .config-label:empty { display: none; }
+  .config-list dt { color: var(--calm); font-size: 0.8125rem; }
+  .config-list dd { font-size: 1rem; }
+  .config-header { grid-template-columns: minmax(0, 1fr) auto; }
+  .config-header > :last-child { grid-area: 1 / 2; }
+  .config-actions { position: sticky; bottom: 0; padding-block: 0.5rem; background: var(--color-base-100); }
+  .config-actions .btn { --size: 2.75rem; font-size: 1rem; }
+  .config .sheet { max-height: 88dvh; }
+  .config .sheet-body { padding-bottom: 0; }
 }
