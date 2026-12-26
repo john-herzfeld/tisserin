@@ -691,7 +691,7 @@ def test_collect_waits_for_some_time(client):
     alert(client, folder="lab", host="mars", status="resolved")
     db.query("UPDATE held SET due_at = due_at - interval '1 hour' WHERE workflow_id = %s", w["id"])
     text = received(name)[0][0]
-    assert text.startswith("Sort\n2 grouped") and text.count("Resolved since") == 1 and "venus" in text
+    assert text.startswith("Sort\n") and "grouped" not in text and "mars" in text and text.count("Resolved since") == 1 and "venus" in text
     assert db.one("SELECT context FROM runs WHERE workflow_id = %s ORDER BY created_at DESC LIMIT 1", w["id"])["context"]["host"] == "mars|venus"
     alert(client, folder="lab", host="mars")
     assert until(lambda: db.query("SELECT 1 FROM held WHERE workflow_id = %s", w["id"]))
@@ -714,7 +714,7 @@ def test_collect_waits_for_a_trigger(client):
     assert name not in REQUESTS and held() == 2
     start(client, w, "c")
     text = received(name)[0][0]
-    assert text.startswith("2 grouped") and "mars" in text and "venus" in text and held() == 0
+    assert "grouped" not in text and "mars" in text and "venus" in text and held() == 0
     # One start on both inputs: what it brings leaves at once.
     both = agent()
     w2 = save(client, graph({"p": ("prompt", "x"), "l": ("json", "[1]"), "k": ("collect", "trigger"), "a": ("agent", both)}, "p>l", "l>k", "l>k@now", "k>a"), False).json()
@@ -1424,7 +1424,7 @@ def test_for_each_and_collect(client):
     links = ["c>p", "p>s", "s>e", "e>i", "i:true>k", "k>z"]
     g = lambda: with_params(graph(nodes, *links), "s", separator=";")
     assert last(g()) == ("done", [("k", '[42, "0042", 7]'), ("z", '[42, "0042", 7]')])
-    assert last(with_params(g(), "k", format="text")) == ("done", [("k", "3 grouped:\n\n42\n\n0042\n\n7"), ("z", "3 grouped:\n\n42\n\n0042\n\n7")])
+    assert last(with_params(g(), "k", format="text")) == ("done", [("k", "42\n0042\n7"), ("z", "42\n0042\n7")])
     # Nothing is left: nothing follows. Too many: nothing starts.
     nodes["p"] = ("prompt", "Ana;Lyon")
     assert last(g()) == ("done", [])

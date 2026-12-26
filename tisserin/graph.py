@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import config, mail
 from .config import SLUG, VARIABLE, ZONE
-from .i18n import said, t
+from .i18n import t
 from .texts import MAX_BYTES
 
 TIMES, ACTIONABLE = ("cron", "date"), ("agent", "action")
@@ -236,10 +236,10 @@ def items(text: str, limit: int | None = None) -> list[str]:
 
 
 def together(texts: list[str], node: Node) -> str:
-    """What a "collect" gives."""
+    """What a "collect" gives: a JSON list, or the texts, one after the other."""
     if node.params.get("format", "json" if node.value == ITEMS else "text") == "json":
         return "[" + ", ".join(map(as_value, texts)) + "]"
-    return texts[0] if len(texts) == 1 else f"{said('{count} grouped', count=len(texts))}:\n\n" + "\n\n".join(texts)
+    return "\n".join(texts)
 
 
 def parsed(text: str) -> object:
