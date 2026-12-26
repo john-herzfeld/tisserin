@@ -349,7 +349,7 @@ class Progress:
     def fields(self, step: dict, node: Node) -> Answer:
         """The fields of an action that come by a cable: they wait in its output until it is sent."""
         found = {e.input.removeprefix(SET): self.brought(step, e) for e in self.graph.inputs(node.id) if not e.fires}
-        return Answer(result=json.dumps({name: value[1] for name, value in found.items() if value}))
+        return Answer(result=json.dumps({name: value[1] if value else "" for name, value in found.items()}))
 
     def to_json(self, step: dict, node: Node) -> Answer:
         """A single object. A pair whose key or value will not come, stopped by an "if" for example, is left out."""

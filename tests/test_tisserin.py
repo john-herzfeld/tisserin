@@ -281,9 +281,17 @@ def test_action_settings(client):
     lost = save(client, with_params(g, "o", project="{{machine}}")).json()
     announce(client, "github.issue", {"issue": {"number": 5}})
     assert "{{machine}}" in runs(client, lost, status="failed")[0]["steps"][0]["error"]
-    empty = save(client, with_params(g, "o")).json()
-    announce(client, "github.issue", {"issue": {"number": 6}})
-    assert "Missing: project" in runs(client, empty, status="failed")[0]["steps"][0]["error"]
+    assert "Missing: project" in save(client, with_params(g, "o")).text
+    # By a cable, for each item. What a cable was to bring is not looked for elsewhere.
+    nodes = {"p": ("prompt", '[{"n": "x", "b": 1}, {"n": "y", "b": 2}]'), "e": ("foreach", ""), "n": ("keyvalue", "get"), "o": ("action", "tickets.create"), "z": ("preview", "")}
+    g = with_params(with_params(graph(nodes, "p>e", "e>n", "e>o", "n>o@set.project", "o>z"), "n", key="n"), "o", project="typed")
+    w = save(client, g, False).json()
+    start(client, w, "p")
+    shown = [client.get(f"/api/runs/{run['id']}/steps/{s['key']}").json()["output"] for run in runs(client, w, status="done") for s in run["steps"] if s["node_id"] == "o"]
+    assert sorted(shown) == ['x/{"n": "x", "b": 1}', 'y/{"n": "y", "b": 2}']
+    lost = save(client, with_params(g, "n", key="gone"), False).json()
+    start(client, lost, "p")
+    assert "Missing: project" in next(s["error"] for s in runs(client, lost, status="failed")[0]["steps"] if s["node_id"] == "o")
 
 
 def test_http_answers(client):

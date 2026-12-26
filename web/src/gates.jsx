@@ -1,11 +1,8 @@
 import { useContext } from "react"
 import { TextInput } from "./fields.jsx"
-import { actionOf, inputsOf, isSetting, pairsOf, SET } from "./graph.js"
+import { actionOf, fieldName, inputsOf, isSetting, pairsOf, SET } from "./graph.js"
 import { Editor } from "./nodes.jsx"
 import { t } from "./settings.js"
-
-/** user_login -> User login */
-export const fieldName = name => name === "text" ? t("Text") : name.replaceAll("_", " ").replace(/^./, c => c.toUpperCase())
 
 const COMPARE = [["is", t("is")], ["is-not", t("is not")], ["contains", t("contains")], ["contains-not", t("does not contain")],
   ["greater", t("is greater than")], ["less", t("is less than")]]
@@ -91,12 +88,13 @@ const HINTS = { separator: t("\\n for a line break"), characters: t("Spaces and 
 
 /** A key, a value or a field typed in its socket, as long as no cable brings it. */
 export function SocketField({ id, name, label, params, action }) {
-  const { inputs, setData } = useContext(Editor)
+  const { inputs, known, setData } = useContext(Editor)
   if (!isSetting(name) || inputs.has(`${id}@${name}`)) return null
   const key = name.startsWith(SET) ? name.slice(SET.length) : name
-  const field = key !== name && actionOf(action)?.form.find(f => f.name === key)
+  const of = key !== name && actionOf(action), field = of?.form?.find(f => f.name === key)
+  const empty = field ? field.firstLine ? t("First line of the text") : field.default ?? "" : of ? known.some(f => f.name === key) ? t("From the start") : of.defaults?.[key] ?? "" : HINTS[name] ?? label
   const { [key]: text = "", ...others } = params
-  return <TextInput className="input input-sm flex-1 min-w-0 nodrag" aria-label={label} placeholder={field ? field.firstLine ? t("First line of the text") : field.default ?? "" : HINTS[name] ?? label} value={text}
+  return <TextInput className="input input-sm flex-1 min-w-0 nodrag" aria-label={label} placeholder={empty} value={text}
     onChange={next => setData(id, { params: next ? { ...others, [key]: next } : others })} />
 }
 
@@ -124,20 +122,11 @@ export function SocketFields({ id, type, data }) {
   </>
 }
 
-/** The settings of an action: the {{names}} its command or address uses. Left empty, a setting takes the field of the same name. */
+/** The fields of an action that are chosen, not typed: the others have their socket. */
 export function ActionSettings({ id, name, params }) {
-  const { actions, known, setData } = useContext(Editor)
-  const { fields, defaults, form } = actions.find(a => a.name === name) ?? {}
-  if (form) return form.filter(f => f.type !== "text").map(f => <ChoiceField key={f.name} field={f} value={params[f.name] ?? f.default ?? ""}
+  const { actions, setData } = useContext(Editor)
+  return actions.find(a => a.name === name)?.form?.filter(f => f.type !== "text").map(f => <ChoiceField key={f.name} field={f} value={params[f.name] ?? f.default ?? ""}
     onChange={value => setData(id, { params: { ...params, [f.name]: value } })} />)
-  return fields?.map(field => <label key={field} className="input input-sm w-full nodrag">
-    <span className="label">{fieldName(field)}</span>
-    <TextInput aria-label={field} placeholder={known.some(f => f.name === field) ? `{{${field}}}` : defaults?.[field] ?? ""}
-      value={params[field] ?? ""} onChange={text => {
-        const { [field]: _, ...others } = params
-        setData(id, { params: text ? { ...others, [field]: text } : others })
-      }} />
-  </label>)
 }
 
 const chosenIn = value => value.split(",").filter(Boolean)

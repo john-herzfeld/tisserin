@@ -20,20 +20,22 @@ def prepare(task_id: str, run_id: str, node: Node, text: str, context: dict[str,
     if target.form is not None:
         text, params = form(target, node, text, context, brought)
     else:
-        params = settings(target, node, text, context)
+        params = settings(target, node, text, context, brought)
     # The two things Tisserin does in Grafana are about the alert that started the run.
     return Task(task_id, node.type, node.value, text, params, context if target.kind == "grafana" else {}, run_id), target.kind == "kafka"
 
 
-def settings(target: Target, node: Node, text: str, context: dict[str, str]) -> dict[str, str]:
+def settings(target: Target, node: Node, text: str, context: dict[str, str], brought: dict[str, str]) -> dict[str, str]:
     if node.type == "agent" and not text.strip():
         raise ValueError(t("No text to send to this agent."))
-    # A setting left empty takes the value of the same name in what started the workflow.
-    given = {name: fill(value, {**context, "text": text}) for name, value in node.params.items() if value.strip()}
-    if missing := [name for name, default in target.settings.items() if default is None and name not in given and name not in context]:
-        raise ValueError(t("Missing: {names}", names=", ".join(missing)))
+    # A setting left empty takes the value of the same name in what started the workflow; not when a cable was to bring it.
+    given = {name: fill(value, {**context, "text": text}) for name, value in node.params.items() if value.strip() and name not in brought}
+    given |= {name: value.strip() for name, value in brought.items() if value.strip()}
     names = config.settings(node.value) if node.type == "action" else target.settings
-    return {name: given.get(name, context.get(name, default or "")) for name, default in names.items()}
+    found = {name: given.get(name, default if name in brought else context.get(name, default)) for name, default in names.items()}
+    if missing := [name for name, value in found.items() if value is None]:
+        raise ValueError(t("Missing: {names}", names=", ".join(missing)))
+    return found
 
 
 def form(target: Target, node: Node, text: str, context: dict[str, str], brought: dict[str, str]) -> tuple[str, dict[str, str]]:

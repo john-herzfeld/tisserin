@@ -1,7 +1,7 @@
+import { fieldName } from "./graph.js"
 import { useContext, useEffect, useState } from "react"
 import { api } from "./api.js"
 import { LongText, TextInput } from "./fields.jsx"
-import { fieldName } from "./gates.jsx"
 import { Editor } from "./nodes.jsx"
 import { Search } from "./pick.jsx"
 import { settings, t } from "./settings.js"

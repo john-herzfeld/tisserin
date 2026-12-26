@@ -1,9 +1,9 @@
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react"
 import { createContext, useContext, useEffect } from "react"
 import { CronField, DateField, LongText, TextInput } from "./fields.jsx"
-import { ActionSettings, AddPair, CollectField, CONDITIONS, DELAYS, EachField, fieldName, formatOf, IfField, LeadField, limitOf, OperationField, OPERATIONS, RemovePair, shownIn, SocketField, SocketFields, TextField } from "./gates.jsx"
+import { ActionSettings, AddPair, CollectField, CONDITIONS, DELAYS, EachField, formatOf, IfField, LeadField, limitOf, OperationField, OPERATIONS, RemovePair, shownIn, SocketField, SocketFields, TextField } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
-import { actionOf, appName, appOf, choicesFor, FAMILIES, familyOf, firstOutput, GRAFANA, inputsOf, isData, isRole, pairsOf, outputsOf, TYPES } from "./graph.js"
+import { actionOf, appName, appOf, choicesFor, FAMILIES, familyOf, fieldName, firstOutput, GRAFANA, inputsOf, isData, isRole, pairsOf, outputsOf, TYPES } from "./graph.js"
 import { Icon } from "./icons.jsx"
 import { KafkaField } from "./kafka.jsx"
 import { KindField, Picker } from "./pick.jsx"
@@ -97,7 +97,7 @@ function summary(type, { value, params }, editor) {
     return mode === "custom" ? value : mode === "minutes" ? `${step} min` : mode === "hours" ? `${step} h`
       : `${{ days: step === 1 ? t("Every day") : t("{n} d", { n: step }), week: t("Week"), month: t("Month") }[mode]}, ${two(hour)}:${two(minute)}`
   }
-  if (type === "action") return (actionOf(value)?.form ?? []).map(f => shownIn(f, params[f.name])).filter(Boolean).join(" · ")
+  if (type === "action") return (actionOf(value)?.form?.map(f => shownIn(f, params[f.name])) ?? Object.values(params)).filter(Boolean).join(" · ")
   if (type === "event") return choicesFor(type, editor.monitoring).find(c => c.value === value)?.note ?? ""
   if (type === "date") return value.replace("T", " ")
   if (type === "foreach") return limitOf(value)
@@ -163,7 +163,7 @@ function Card({ id, type, data, selected }) {
   const place = (index, count) => ({ position: "absolute", insetInline: 0, top: `${(index + 1) * 100 / (count + 1)}%`, height: 0, padding: 0, minHeight: 0 })
   return (
     <div data-node={id} style={{ "--family": FAMILIES[family].color }}
-      className={`planner-node ${["prompt", "json", "signal"].includes(type) ? "is-wide" : type === "schema" ? "is-schema" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
+      className={`planner-node ${["prompt", "json", "signal"].includes(type) ? "is-wide" : type === "schema" ? "is-schema" : type === "action" ? "has-fields" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
       <div className={`node-header ${collapsed ? "rounded-b-md" : ""}`} onDoubleClick={() => touch || setData(id, { collapsed: !collapsed })}>
         {!touch && <button className="node-button nodrag" aria-label={collapsed ? t("Expand this node") : t("Collapse this node")} aria-expanded={!collapsed}
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}

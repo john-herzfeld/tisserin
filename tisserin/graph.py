@@ -32,6 +32,7 @@ TEXT = {"split": (("first", "last", "number", "all"), ("separator", "number")), 
         "contains": (("", "case"), ("find",)), "length": (("characters", "words", "lines"), ()), "count": (("", "case"), ("find",))}
 GATHER = ("union", "collect", "if", "math", "keyvalue", "tojson", *TEXT)  # these wait for all their cables
 OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END)}  # the others have a single one, without a name
+EVENT_FIELDS = ("title", "category", "place", "start", "end", "calendar", "guests", "url", "description")
 SET = "set."  # the socket of a field of an action: "set.subject"
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
 # A cable starts the node it reaches, except on "aggregate", "key", "value", "find"…, which only bring data.
@@ -73,6 +74,11 @@ class Node(BaseModel):
         return self.type == "action" and self.value in config.ACTIONS and config.ACTIONS[self.value].form or {}
 
     @property
+    def fields(self) -> dict[str, str | None]:
+        """Those of an action, with their default."""
+        return config.settings(self.value) if self.type == "action" and self.value in config.ACTIONS else {}
+
+    @property
     def inputs(self) -> tuple[str, ...]:
         """The sockets a cable can reach."""
         if self.type == "tojson":
@@ -86,7 +92,7 @@ class Node(BaseModel):
         if self.type == "keyvalue":
             return ("", "key", "value") if self.value == "set" else ("", "key")
         if self.type == "action":
-            return ("", *(SET + name for name, setting in self.form.items() if setting.type == "text"))
+            return ("", *(SET + name for name in (self.fields if not self.form else [name for name, setting in self.form.items() if setting.type == "text"])))
         if self.type in TEXT:
             return ("", *(name for name in TEXT[self.type][1] if name != "number" or self.value == "number"))
         return INPUTS[self.type]
@@ -533,6 +539,13 @@ def value_error(node: Node) -> str | None:
     return None
 
 
+def given_at_start(graph: Graph) -> set[str] | None:
+    """The fields that the starts of a workflow know. None with an alert: its labels can be anything."""
+    if any(n.type == "alert" for n in graph.nodes):
+        return None
+    return {name for n in graph.nodes for name in (n.params if n.type == "kafka" else EVENT_FIELDS if n.type == "event" else config.SIGNALS[n.value].fields if n.type == "signal" and n.value in config.SIGNALS else ())}
+
+
 def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -> list[dict]:
     """What keeps a workflow from running, node by node. A node that is off is checked as if it were on, its settings aside. known: dates (node, value) accepted earlier, which may be past now."""
     errors = []
@@ -540,7 +553,7 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
     def add(node: Node | None, text: str) -> None:
         errors.append({"node": node and node.id, "text": text})
 
-    sources = graph.sources()
+    sources, given = graph.sources(), given_at_start(graph)
     paths = [graph.reachable(node.id, output) for node, output in sources]
     reached = set().union(*(path for (node, _), path in zip(sources, paths) if node.type != "collect"))
     for _ in graph.nodes:  # a "collect" starts nothing when nothing reaches it
@@ -584,8 +597,8 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
         for name, text in (("separator", t("Missing separator.")), ("number", t("Missing number.")), ("find", t("Missing text to find."))):
             if not node.off and node.type in TEXT and name in node.inputs and not node.params.get(name) and not any(e.input == name for e in inputs):
                 add(node, text)
-        if not node.off and (missing := [setting.label for name, setting in node.form.items() if setting.default is None and not node.params.get(name, "").strip()
-                                         and not any(e.input == SET + name for e in inputs)]):
+        if not node.off and (missing := [node.form[name].label if node.form else name for name, default in node.fields.items() if default is None and not node.params.get(name, "").strip()
+                                         and not any(e.input == SET + name for e in inputs) and (node.form or given is not None and name not in given)]):
             add(node, t("Missing: {names}", names=", ".join(missing)))
         if graph.gathers(node) and node.type != "collect":
             brought = [e for e in inputs if not e.fires]

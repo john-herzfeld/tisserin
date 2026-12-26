@@ -36,7 +36,7 @@ An **agent** gets a text and answers with a text. An **action** does one thing i
 | an address | A `POST` with the JSON below. Headers come after ` \| `. |
 | `kafka:<topic>` | The same JSON, sent to a topic. |
 
-Each `{{name}}` becomes a setting of the node. Left empty, it takes the field of the same name from what started the workflow, then its default if you wrote `{{name=default}}`. In a command, a value is always a single argument, never a piece of shell. **Do not put a `{{name}}` inside `sh -c '…'`**: there it would become code.
+Each `{{name}}` becomes a field of the node: type its value, or let a cable bring it. Left empty, it takes the field of the same name from what started the workflow, then its default if you wrote `{{name=default}}`. In a command, a value is always a single argument, never a piece of shell. **Do not put a `{{name}}` inside `sh -c '…'`**: there it would become code.
 
 A command runs in the [worker](#one-or-many). With Docker, add the programs you need at the end of the [Dockerfile](Dockerfile), then `docker compose up -d --build`:
 

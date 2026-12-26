@@ -347,7 +347,7 @@ test("what a node is can change: its cables follow when they fit", async () => {
   await pick("Review")
   await click(button("Choose"))
   await pick("Recent items")
-  await type(document.querySelector("[aria-label=days]"), "3")
+  await type(document.querySelector("[aria-label=Days]"), "3")
   await click(button("Choose"))
   await pick("Recent items")
   await click(button("Save"))
@@ -418,7 +418,7 @@ test("action: the app is chosen in the menu, the action in the node", async () =
   await mount()
   await click(button("Other"))
   await addRole("Actionable", "Recent items")
-  await type(document.querySelector("[aria-label=days]"), "3")
+  await type(document.querySelector("[aria-label=Days]"), "3")
   await click(button("Save"))
   const [node] = saves()[0].graph.nodes
   assert.deepEqual([node.type, node.value, node.params], ["action", "news.recent-items", { days: "3" }])
@@ -852,7 +852,7 @@ test("alert: the node becomes the one that is found", async () => {
   assert.equal(document.querySelector("[aria-label=Format]").value, "text")
   await addRole("Actionable", "Silence")
   assert.deepEqual(titles().at(-1), "Actionable: Silence")
-  await type(document.querySelector("[aria-label=hours]"), "48")
+  await type(document.querySelector("[aria-label=Hours]"), "48")
   await click(button("Run"))
   assert.deepEqual(saves()[0].graph.nodes.map(n => [n.type, n.value, n.params]),
     [["alert", "folder:machines", {}], ["collect", "360", {}], ["action", "grafana.silence", { hours: "48" }]])

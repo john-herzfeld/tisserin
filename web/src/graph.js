@@ -63,6 +63,8 @@ export const TYPES = {
 /** The conditions that compare with nothing. */
 export const ALONE = ["empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json"]
 export const pairsOf = value => value.split(",").filter(Boolean)
+/** user_login -> User login */
+export const fieldName = name => name === "text" ? t("Text") : name.replaceAll("_", " ").replace(/^./, c => c.toUpperCase())
 export const SET = "set."
 export const actionOf = value => settings.actions.find(a => a.name === value)
 /** The sockets on the left of a node: those of its type, or those of its settings. */
@@ -73,8 +75,11 @@ export function inputsOf({ type, data }) {
   if (type === "if" && ALONE.includes(data?.value)) return { "": TYPES.if.inputs[""] }
   if (type === "math" && data?.value === "round") return { "": TYPES.math.inputs[""], value: [t("Decimals"), "data"] }
   if (type === "tojson" && data) return Object.fromEntries(pairsOf(data.value).flatMap(n => [["key" + n, [t("Key"), "data"]], ["value" + n, [t("Value"), "data-trigger"]]]))
-  if (type === "action") return { "": actionOf(data?.value)?.form ? [t("Text"), "data-trigger"] : ACTIVATED[""],
-    ...Object.fromEntries((actionOf(data?.value)?.form ?? []).filter(f => f.type === "text").map(f => [SET + f.name, [f.label, "data"]])) }
+  if (type === "action") {
+    const { form, fields = [] } = actionOf(data?.value) ?? {}
+    return { "": form ? [t("Text"), "data-trigger"] : ACTIVATED[""],
+      ...Object.fromEntries((form?.filter(f => f.type === "text") ?? fields.map(name => ({ name, label: fieldName(name) }))).map(f => [SET + f.name, [f.label, "data"]])) }
+  }
   return TYPES[type].inputs
 }
 /** A socket that takes one cable, or else what is typed in it. */
