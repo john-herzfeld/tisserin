@@ -48,6 +48,7 @@ class Installation:
             time.sleep(0.2)
             return 200, json.dumps({"data": {"resultType": "vector", "result": [{"metric": {}, "value": [0, "42"]}]}})
         self.asked.append(json.loads(body)["id"])
+        self.path = handler.path
         return 200, json.dumps({"result": json.loads(body)["text"]})
 
     def start(self, role):
@@ -193,3 +194,22 @@ def test_two_webs_read_the_same_topic(tisserin):
     until(lambda: len(tisserin.query("SELECT 1 FROM runs WHERE status = 'done'")) >= 20)
     time.sleep(2)
     assert sorted(int(o) for o, in tisserin.query("SELECT output FROM steps WHERE node_id = 'z'")) == list(range(20))
+
+
+def test_settings_reach_every_process(tisserin):
+    """An agent added in the page of one web is used by engines and workers already started, then changes of address."""
+    one, two = tisserin.webs
+    address = tisserin.env["TISSERIN_AGENT_REMOTE"].removesuffix("/remote")
+    for path in ("first", "second"):
+        saved = one.put("/api/settings/agents/added", json={"url": f"{address}/{path}", "new": path == "first"})
+        assert saved.status_code == 204, saved.text
+        until(lambda: any(a["slug"] == "added" and a["url"].endswith(path) for a in two.get("/api/settings").json()["agents"]))
+        until(lambda: any(a["slug"] == "added" for a in two.get("/api/config").json()["agents"]))
+        time.sleep(1)
+        before = len(tisserin.asked)
+        w = make(two, graph({"a": ("button", ""), "p": ("prompt", "Go"), "b": ("agent", "added")}, "a>p", "p>b"))
+        assert two.post(f"/api/workflows/{w}/runs", json={"node": "a", "output": ""}).status_code == 201
+        until(lambda: len(tisserin.asked) > before)
+        assert tisserin.path == f"/{path}"
+        until(lambda: not tisserin.query("SELECT 1 FROM runs WHERE status = 'running'"))
+        assert not tisserin.query("SELECT 1 FROM runs WHERE status <> 'done'"), tisserin.logs()
