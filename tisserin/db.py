@@ -11,8 +11,9 @@ from psycopg_pool import ConnectionPool
 if not os.environ.get("DATABASE_URL"):
     raise SystemExit("DATABASE_URL is missing: postgresql://user:password@host:5432/database")
 log = logging.getLogger("tisserin.db")
+# max_size stays above the threads of an engine that deal: each needs a second connection for an instant.
 pool = ConnectionPool(
-    os.environ["DATABASE_URL"], min_size=1, max_size=8, open=False,
+    os.environ["DATABASE_URL"], min_size=1, max_size=5, open=False,
     check=ConnectionPool.check_connection, kwargs={"row_factory": dict_row},
 )
 

@@ -1550,3 +1550,9 @@ def test_import(client):
     assert made["graph"] == graph and not made["enabled"] and list(made["layout"]) == ["p"]
     graph["edges"].append({"source": "a", "target": "gone"})
     assert client.post("/api/workflows", json={"name": "Copy", "graph": graph}).status_code == 400
+
+
+def test_every_engine_thread_can_count_its_try():
+    """A thread that deals holds a connection and needs a second one for an instant: one must always be left."""
+    threads = sum(thread.name == "deal" for thread in engine.Engine().threads)
+    assert 0 < threads < db.pool.max_size

@@ -213,7 +213,7 @@ Any of them can stop at any time:
 - When one dies, the others notice in less than a minute. Readings and Kafka messages are done again; a command, a call or an email fails, since it may have done half of its work.
 - A run that brings three engines down is given up, and marked as failed.
 
-Each worker does `TISSERIN_WORKERS` things at a time. Each program holds up to 9 connections to PostgreSQL: with many of them, raise its `max_connections`.
+Each worker does `TISSERIN_WORKERS` things at a time. Each program holds up to 6 connections to PostgreSQL: with many of them, raise its `max_connections`.
 
 ## Without Docker
 
