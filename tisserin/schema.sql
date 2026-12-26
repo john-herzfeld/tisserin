@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS workflows (
     -- All the engine runs, and nothing else: {"nodes": [{id, type, value, params, wait}],
     -- "edges": [{source, output, target, input}]}, without default values. See graph.py.
     graph jsonb NOT NULL DEFAULT '{"nodes": [], "edges": []}',
-    -- For the editor only: {node: {x, y, collapsed}}.
+    -- For the editor only: {node: {x, y, collapsed, width, height}}.
     layout jsonb NOT NULL DEFAULT '{}',
     enabled boolean NOT NULL DEFAULT false,
     -- Goes up at every save: two tabs do not overwrite each other.
@@ -12,6 +12,18 @@ CREATE TABLE IF NOT EXISTS workflows (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     deleted_at timestamptz
+);
+
+-- What the editor draws, when it is not what runs: with notes, or linked groups. See assembled() in graph.py.
+ALTER TABLE workflows ADD COLUMN IF NOT EXISTS drawing jsonb;
+
+-- Nodes to use again, copied or linked. A change goes to all the workflows that link the group.
+CREATE TABLE IF NOT EXISTS groups (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name text NOT NULL,
+    graph jsonb NOT NULL,
+    layout jsonb NOT NULL DEFAULT '{}',
+    version int NOT NULL DEFAULT 1
 );
 
 -- Did its last run fail? Said once, until it works again (failures.py).

@@ -76,6 +76,7 @@
   --family-flow: light-dark(#5d5699, #b1abe6);
   --family-values: light-dark(#8a4a6b, #dba3bf);
   --family-text: light-dark(#4c7038, #a9c98f);
+  --family-group: light-dark(#0f6b68, #7fc9c4);
 }
 :is(.input, .select, .textarea) { border-color: var(--line); background-color: var(--field); }
 .card { border: 1px solid var(--line); }

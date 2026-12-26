@@ -67,6 +67,9 @@ globalThis.fetch = async (url, { method, body }) => {
     server.workflows.push({ id: 9, name: data.name, version: 1, enabled: false, triggers: [], graph: data.graph, layout: data.layout })
     return json(201, server.workflows.at(-1))
   }
+  if (path === "groups" && method === "POST") { server.groups.push({ id: 5, version: 1, workflows: [], ...data }); return json(201, { id: 5 }) }
+  if (path === "groups") return json(200, server.groups)
+  if (path.startsWith("groups/")) { const found = server.groups.find(g => path === `groups/${g.id}`); Object.assign(found, data, { version: found.version + 1 }); return { ...json(204), ok: true } }
   if (path === "grafana") return server.grafana
   if (path === "events") return json(200, server.events)
   if (path === "logs") return json(200, ["web"])
@@ -137,7 +140,7 @@ beforeEach(async () => {
   localStorage.clear()
   calls = []
   const rule = (name, folder, count) => ({ name, title: `Rule ${name}`, folder, count, help: "", firing: [], labels: ["host"] })
-  server = { runs: [], events: { problems: {}, events: [] }, grafana: json(200, [rule("ram", "machines", 2), rule("cpu", "machines", 0), rule("échec", "jobs", 0)]), workflows: [
+  server = { groups: [], runs: [], events: { problems: {}, events: [] }, grafana: json(200, [rule("ram", "machines", 2), rule("cpu", "machines", 0), rule("échec", "jobs", 0)]), workflows: [
     { id: 1, name: "News", version: 3, enabled: false, triggers: [], graph: GRAPH },
     { id: 2, name: "Other", version: 1, enabled: true, triggers: [], graph: { nodes: [], edges: [] } }] }
 })
@@ -1169,6 +1172,58 @@ test("a workflow that fails: which one is watched, from the address in a message
   })
   await click(button("Save"))
   assert.equal(calls.findLast(([m]) => m === "PUT")[2].graph.nodes[0].value, "1")
+})
+
+test("a group: made from nodes, linked, edited for all, and unlinked", async () => {
+  server.workflows[0].graph = { nodes: [...GRAPH.nodes, { id: "b", type: "action", value: "plugin.tickets", params: { team: "ops" } }, { id: "z", type: "agent", value: "a1" }],
+    edges: [...GRAPH.edges, { source: "p", target: "a" }, { source: "a", target: "b" }, { source: "b", target: "z" }] }
+  await mount()
+  await click(button("News"))
+  assert.ok(!button("Group"))
+  await press("Shift")
+  const { groupable, grouped, unfold, detach } = await import("./groups.js")
+  const flow = toFlow(server.workflows[0]), choose = (...ids) => flow.nodes.map(n => ({ ...n, selected: ids.includes(n.id) }))
+  assert.equal(groupable(choose("p", "b"), flow.edges), null, "what is between them would loop")
+  const chosen = groupable(choose("c", "a", "b"), flow.edges)
+  assert.deepEqual(chosen.map(n => n.id), ["a", "b"], "a trigger stays outside")
+  const { content, link } = grouped(flow.nodes, flow.edges, chosen)
+  assert.deepEqual(content.graph.nodes.map(n => [n.type, n.value]), [["agent", "a1"], ["action", "plugin.tickets"], ["input", "Input"], ["output", "Text"]])
+  settings.groups = [{ id: 5, version: 1, name: "Sum up", workflows: [], ...content }]
+  server.groups = settings.groups
+  const linked = link(5)
+  assert.deepEqual(linked.nodes.map(n => n.type), ["cron", "prompt", "agent", "linked"])
+  assert.equal(linked.edges.length, 3)
+  const steps = unfold(linked.nodes, linked.edges)
+  assert.deepEqual([steps.nodes.length, steps.edges.length], [5, 4])
+  assert.ok(steps.edges.every(e => !e.target.includes("undefined")) && steps.edges.filter(e => e.via.length).length === 3)
+  const back = detach(linked.nodes, linked.edges, () => true)
+  assert.deepEqual([back.nodes.map(n => n.type).sort(), back.edges.length], [flow.nodes.map(n => n.type).sort(), 4])
+
+  // In the editor: added linked, then copied; its own tab; a note.
+  await act(async () => root.unmount())
+  await mount()
+  await addNode("Groups", "Sum up")
+  assert.match(all("[data-node]").at(-1).textContent, /Sum up/)
+  assert.equal(all("[data-node]").at(-1).querySelectorAll(".node-held svg").length, 2)
+  await click(button("Unlink: keep a copy"))
+  assert.equal(all("[data-node]").length, 7)
+  await addNode("Write", "Note")
+  await type(document.querySelector(".note textarea"), "Hello\nyou")
+  await click(button("Save"))
+  const note = saves().at(-1).graph.nodes.at(-1), { width, height } = saves().at(-1).layout[note.id]
+  assert.deepEqual([note.type, note.value, width, height], ["note", "Hello\nyou", 320, 96])
+  await click(button("All"))
+  server.home = { groups: server.groups }
+  await click(button("Settings"))
+  await click(button("All"))
+  await click(document.querySelector(".home-line.is-group button"))
+  assert.ok(!document.querySelector("[aria-label=On]") && !button("Export") && !button("Run"))
+  await type(document.querySelector("[aria-label='Name of the group']"), "Sums")
+  await click(button("Save"))
+  const [, path, body] = calls.findLast(([m]) => m === "PUT")
+  assert.deepEqual([path, body.name, body.version], ["groups/5", "Sums", 1])
+  assert.ok(button("Save").disabled)
+  settings.groups = []
 })
 
 test("nodes that cannot work here are not offered", async () => {

@@ -7,7 +7,7 @@ import { settings, t } from "./settings.js"
 
 /** The text being typed stays in the field: read back through the graph, it would come late, and the cursor would jump
     to the end. A change made elsewhere is taken. */
-function useDraft(value, commit) {
+export function useDraft(value, commit) {
   const [draft, setDraft] = useState(value)
   const sent = useRef(value)
   useEffect(() => {

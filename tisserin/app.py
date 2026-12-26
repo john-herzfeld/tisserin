@@ -19,9 +19,9 @@ from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import __version__, calendars, config, db, failures, kafka, listeners, monitoring, probes, queues, settings, shared, sso, triggers
+from . import __version__, calendars, config, db, failures, groups, kafka, listeners, monitoring, probes, queues, settings, shared, sso, triggers
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
-from .graph import ENDS, NOW, OUTPUTS, READ, TIMES, Graph, Node, activation_errors, next_time, structure_errors, value_error
+from .graph import ENDS, NOW, OUTPUTS, READ, TIMES, Graph, Node, activation_errors, next_time, outer, value_error
 from .i18n import LANG, MESSAGES, t
 from .texts import MAX_BYTES, variables
 
@@ -148,6 +148,8 @@ class Place(BaseModel):
     x: float = Field(0, allow_inf_nan=False)
     y: float = Field(0, allow_inf_nan=False)
     collapsed: bool = False
+    width: float | None = Field(None, gt=0, le=5000)  # those of a note
+    height: float | None = Field(None, gt=0, le=5000)
 
 
 class Created(NewWorkflow):
@@ -161,6 +163,13 @@ class Workflow(NewWorkflow):
     enabled: bool
     graph: Graph
     layout: dict[str, Place] | None = None  # absent: the current one is kept
+
+
+class Group(NewWorkflow):
+    """Nodes to use again."""
+    version: int = 0
+    graph: Graph
+    layout: dict[str, Place] = {}
 
 
 class Start(BaseModel):
@@ -183,6 +192,29 @@ def find(conn, workflow_id: int, lock: str = "") -> dict:
     workflow["triggers"] = conn.execute(
         "SELECT node_id, type, value, next_at FROM triggers WHERE workflow_id = %s", (workflow_id,)).fetchall()
     return workflow
+
+
+def drawn(workflow: dict) -> dict:
+    """For the editor: what it draws, instead of what runs."""
+    drawing = workflow.pop("drawing")
+    return {**workflow, "graph": drawing or workflow["graph"]}
+
+
+def places(layout: dict[str, Place], graph: Graph) -> dict:
+    ids = {n.id for n in graph.nodes}
+    return {i: p.model_dump(exclude_none=True) for i, p in layout.items() if i in ids}
+
+
+def put_together(conn, graph: Graph) -> tuple[Graph, dict | None]:
+    try:
+        return groups.put_together(conn, graph)
+    except ValueError as error:
+        raise refuse(400, str(error))
+
+
+def for_editor(errors: list[dict]) -> list[dict]:
+    """What is wrong inside a linked group is said on it."""
+    return list({(e["node"] and outer(e["node"]), e["text"]): {**e, "node": e["node"] and outer(e["node"])} for e in errors}.values())
 
 
 @app.get("/healthz")
@@ -311,7 +343,7 @@ def read_config():
         found = described(name, list(config.settings(name))) | {"defaults": config.settings(name), "datetimes": target.datetimes}
         if target.form is None:
             return found
-        return found | {"label": target.title, "passes": target.passes, "form": [
+        return found | {"label": target.title, "icon": target.icon, "passes": target.passes, "form": [
             {"name": key, "label": s.label, "type": s.type, "choices": list(s.choices.items()), "default": s.default, "firstLine": s.first_line} for key, s in target.form.items()]}
     return {"timezone": config.ZONE.key, "address": config.PUBLIC_URL, "agents": [{"slug": slug, "name": config.title(slug)} for slug in config.AGENTS],
             "signals": [{"name": name, "app": name.partition(".")[0], "topic": config.KAFKA_SIGNALS + name if config.KAFKA else "", "fields": [f for f in signal.fields if f not in ("id", "text")]} for name, signal in sorted(config.SIGNALS.items())],
@@ -361,49 +393,80 @@ def overview(conn) -> dict:
                      WHERE s.run_id = r.id AND s.status = 'failed' AND n->>'type' = ANY(%s)) AS nodes
         FROM (SELECT DISTINCT ON (workflow_id) * FROM runs WHERE created_at > now() - interval '7 days' ORDER BY workflow_id, created_at DESC) r {kept}
         WHERE r.status = 'failed' ORDER BY r.created_at DESC LIMIT 5""", (["agent", "action", *READ],)).fetchall()
-    return {"workflows": workflows, "coming": coming, "last": last, "failed": failed}
+    return {"groups": [{"id": g["id"], "name": g["name"], "workflows": g["workflows"]} for g in groups.everything(conn)], "workflows": workflows, "coming": coming, "last": last, "failed": failed}
 
 
 @private.post("/workflows", status_code=201)
 def create_workflow(new: Created):
     """Always disabled: an imported workflow may name tools that do not exist here."""
-    if errors := structure_errors(new.graph):
-        raise refuse(400, errors[0])
-    ids = {n.id for n in new.graph.nodes}
-    layout = {i: p.model_dump() for i, p in new.layout.items() if i in ids}
     with db.pool.connection() as conn:
-        shared.filled(conn, new.graph)
-        created = conn.execute("INSERT INTO workflows (name, graph, layout) VALUES (%s, %s, %s) RETURNING id",
-                               (new.name, Jsonb(new.graph.stored()), Jsonb(layout))).fetchone()
-        return find(conn, created["id"])
+        graph, drawing = put_together(conn, new.graph)
+        created = conn.execute("INSERT INTO workflows (name, graph, drawing, layout) VALUES (%s, %s, %s, %s) RETURNING id",
+                               (new.name, Jsonb(graph.stored()), drawing and Jsonb(drawing), Jsonb(places(new.layout, new.graph)))).fetchone()
+        return drawn(find(conn, created["id"]))
 
 
 @private.get("/workflows/{workflow_id}")
 def get_workflow(workflow_id: int):
     with db.pool.connection() as conn:
-        return find(conn, workflow_id)
+        return drawn(find(conn, workflow_id))
 
 
 @private.put("/workflows/{workflow_id}")
 def save_workflow(workflow_id: int, new: Workflow):
     """A draft may be incomplete; an enabled workflow must be able to run."""
-    if errors := structure_errors(new.graph):
-        raise refuse(400, errors[0])
     with db.pool.connection() as conn:
-        shared.filled(conn, new.graph)
+        graph, drawing = put_together(conn, new.graph)
         old = find(conn, workflow_id, "FOR UPDATE")
         if old["version"] != new.version:
             raise refuse(409, t("This workflow was saved elsewhere since you opened it."))
         known = {(row["node_id"], row["value"]) for row in old["triggers"]}
-        if new.enabled and (errors := activation_errors(new.graph, known)):
-            raise refuse(422, t("This workflow cannot run yet."), errors)
-        ids = {n.id for n in new.graph.nodes}
-        layout = old["layout"] if new.layout is None else {i: p.model_dump() for i, p in new.layout.items()}
-        layout = {i: place for i, place in layout.items() if i in ids}
-        conn.execute("""UPDATE workflows SET name = %s, graph = %s, layout = %s, enabled = %s, failing = failing AND %s, version = version + 1,
-                        updated_at = now() WHERE id = %s""", (new.name, Jsonb(new.graph.stored()), Jsonb(layout), new.enabled, new.enabled, workflow_id))
-        triggers.sync(conn, workflow_id, new.graph, new.enabled)
-        return find(conn, workflow_id)
+        if new.enabled and (errors := activation_errors(graph, known)):
+            raise refuse(422, t("This workflow cannot run yet."), for_editor(errors))
+        layout = places({i: Place(**p) for i, p in old["layout"].items()} if new.layout is None else new.layout, new.graph)
+        conn.execute("""UPDATE workflows SET name = %s, graph = %s, drawing = %s, layout = %s, enabled = %s, failing = failing AND %s, version = version + 1,
+                        updated_at = now() WHERE id = %s""", (new.name, Jsonb(graph.stored()), drawing and Jsonb(drawing), Jsonb(layout), new.enabled, new.enabled, workflow_id))
+        triggers.sync(conn, workflow_id, graph, new.enabled)
+        return drawn(find(conn, workflow_id))
+
+
+@private.get("/groups")
+def list_groups():
+    with db.pool.connection() as conn:
+        return groups.everything(conn)
+
+
+@private.post("/groups", status_code=201)
+def create_group(new: Group):
+    with db.pool.connection() as conn:
+        try:
+            return {"id": groups.create(conn, new.name, new.graph, places(new.layout, new.graph))}
+        except groups.Refused as error:
+            raise refuse(422, str(error))
+
+
+@private.put("/groups/{group_id}", status_code=204)
+def save_group(group_id: int, new: Group):
+    """For all the workflows that link it."""
+    with db.pool.connection() as conn:
+        old = conn.execute("SELECT version FROM groups WHERE id = %s FOR UPDATE", (group_id,)).fetchone()
+        if not old:
+            raise refuse(404, t("This group no longer exists."))
+        if old["version"] != new.version:
+            raise refuse(409, t("This group was saved elsewhere since you opened it."))
+        try:
+            groups.save(conn, group_id, new.name, new.graph, places(new.layout, new.graph))
+        except groups.Refused as error:
+            raise refuse(422, str(error))
+
+
+@private.delete("/groups/{group_id}", status_code=204)
+def delete_group(group_id: int):
+    with db.pool.connection() as conn:
+        try:
+            groups.remove(conn, group_id)
+        except groups.Refused as error:
+            raise refuse(409, str(error))
 
 
 SchemaName = Annotated[str, Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$")]
@@ -475,7 +538,7 @@ USES = {"agent": "agents", "action": "actions", "signal": "signals", "alert": "s
 def workflows_using() -> dict[tuple[str, str], list[str]]:
     """{(kind, slug): names of the workflows}"""
     found: dict[tuple[str, str], list[str]] = {}
-    for row in db.query("SELECT name, graph FROM workflows WHERE deleted_at IS NULL ORDER BY lower(name)"):
+    for row in db.query("SELECT name, graph FROM workflows WHERE deleted_at IS NULL UNION ALL SELECT name, graph FROM groups ORDER BY name"):
         slugs = {(USES[n["type"]], config.ALERT if n["type"] == "alert" else n.get("value", "").partition("/")[0]) for n in row["graph"]["nodes"] if n["type"] in USES}
         for key in slugs:
             found.setdefault(key, []).append(row["name"])
@@ -629,7 +692,7 @@ def start(workflow_id: int, body: Start):
         if replayed and not signal and not errors:
             errors.append({"node": node.id, "text": t("No such event in the calendar.") if node.type == "event" else t("No message in this topic.") if node.type == "kafka" else t("No failure to replay.") if node.type == "failure" else t("Nothing received in 30 days: nothing to replay.")})
         if errors:
-            raise refuse(422, t("Cannot run from this node."), errors)
+            raise refuse(422, t("Cannot run from this node."), for_editor(errors))
         return {"id": triggers.start(conn, workflow_id, workflow["graph"], node.id, body.output, signal, variables([signal]) if signal else {})}
 
 

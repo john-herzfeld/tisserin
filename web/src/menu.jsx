@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { FAMILIES, familyOf } from "./graph.js"
-import { Icon } from "./icons.jsx"
+import { Icon, iconOf } from "./icons.jsx"
 import { t } from "./settings.js"
 import { isTouch } from "./touch.jsx"
 
@@ -16,7 +16,7 @@ export function AddMenu({ x, y, families, ready, pick, close }) {
   const wanted = plain(query.trim())
   const matches = wanted ? [...shown.flatMap(([title, items]) => items.map(item => ({ ...item, group: title }))), ...ready]
     .filter(item => plain(`${item.label} ${item.group ?? item.hint}`).includes(wanted)) : null
-  const left = Math.max(8, Math.min(x, window.innerWidth - 552))
+  const left = Math.max(8, Math.min(x, window.innerWidth - 632))
   const top = Math.max(8, Math.min(y, window.innerHeight - 440))
 
   const onKeyDown = event => {
@@ -33,8 +33,9 @@ export function AddMenu({ x, y, families, ready, pick, close }) {
     list[(list.indexOf(event.target) + step + list.length) % list.length]?.focus()
   }
   const Item = ({ item }) => (
-    <li role="none"><button role="menuitem" className="flex items-center gap-2 w-full text-left" data-entry="" onClick={() => pick(item)}>
-      <Icon name={familyOf(item.type)} className="size-3.5 shrink-0" style={{ color: FAMILIES[familyOf(item.type)].color }} /><span className="truncate flex-1">{item.label}</span>{item.hint && <small className="opacity-60">{item.hint}</small>}</button></li>)
+    <li role="none" className={item.type === "linked" ? "add-group" : undefined}><button role="menuitem" title={item.type === "linked" ? t("Linked: follows the group") : undefined} className="flex items-center gap-2 w-full text-left" data-entry="" onClick={() => pick(item)}>
+      <Icon name={iconOf(item.type, item.value)} className="size-3.5 shrink-0" style={{ color: FAMILIES[familyOf(item.type)].color }} /><span className="truncate flex-1">{item.label}</span>{item.type === "linked" ? <Icon name="link" className="size-3.5 opacity-60" /> : item.hint && <small className="opacity-60">{item.hint}</small>}</button>
+      {item.type === "linked" && <button role="menuitem" className="add-copy" data-entry="" aria-label={t("Copy {name}", { name: item.label })} title={t("Copy its nodes")} onClick={() => pick({ ...item, copied: true })}><Icon name="duplicate" className="size-3.5" /></button>}</li>)
 
   return <>
     <div className="fixed inset-0 z-40" onPointerDown={close} onContextMenu={event => { event.preventDefault(); close() }} />

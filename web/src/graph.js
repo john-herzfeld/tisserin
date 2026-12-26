@@ -12,6 +12,7 @@ export const FAMILIES = {
   flow: { label: t("Flow"), color: "var(--family-flow)" },
   values: { label: t("Values"), color: "var(--family-values)" },
   text: { label: t("Text"), color: "var(--family-text)" },
+  group: { label: t("Group"), color: "var(--family-group)" },
 }
 /** Their nodes are chosen in the node itself: what a user declares goes there. */
 export const isRole = family => ["trigger", "source", "actionable"].includes(family)
@@ -48,6 +49,10 @@ export const TYPES = {
   integer: { label: t("Integer"), family: "values", inputs: TRIGGERED },
   json: { label: "JSON", family: "write", inputs: TRIGGERED },
   schema: { label: t("Schema"), family: "write", inputs: TRIGGERED },
+  note: { label: t("Note"), family: "write", inputs: {} },
+  linked: { label: t("Group"), family: "group", inputs: {} },
+  input: { label: t("Input"), family: "group", inputs: {} },
+  output: { label: t("Output"), family: "group", inputs: { "": [t("Data"), "data-trigger"] } },
   union: { label: t("Union"), family: "flow", inputs: { trigger: [t("Trigger"), "data-trigger"], aggregate: [t("Data"), "data"] } },
   if: { label: t("If"), family: "flow", inputs: { "": [t("Data"), "data-trigger"], value: [t("Value"), "data"] } },
   foreach: { label: t("For Each"), family: "flow", inputs: { "": [t("List"), "data-trigger"] } },
@@ -74,6 +79,17 @@ export const isTyped = field => ["text", "datetime"].includes(field.type)
 export const fieldName = name => name === "text" ? t("Text") : name.replaceAll("_", " ").replace(/^./, c => c.toUpperCase())
 export const SET = "set."
 export const actionOf = value => settings.actions.find(a => a.name === value)
+export const groupOf = value => settings.groups.find(g => String(g.id) === value)
+/** The sockets of a linked group: { id: label }, from top to bottom. */
+const socketsOf = (type, group) => Object.fromEntries((group?.graph.nodes ?? []).filter(n => n.type === type)
+  .sort((a, b) => (group.layout?.[a.id]?.y ?? 0) - (group.layout?.[b.id]?.y ?? 0)).map(n => [n.id, n.value || TYPES[type].label]))
+/** Where a socket of a linked group leads: [node of the group, its socket]. */
+const behind = (group, door) => group.graph.edges.filter(e => e.source === door).map(e => [group.graph.nodes.find(n => n.id === e.target), e.input ?? ""]).filter(([node]) => node)
+  .map(([node, input]) => [{ type: node.type, data: { value: node.value ?? "", params: node.params ?? {} } }, input])
+function kindBehind(group, door) {
+  const kinds = behind(group, door).map(([node, input]) => inputsOf(node)[input]?.[1] ?? "data-trigger")
+  return !kinds.length || kinds.includes("data-trigger") ? "data-trigger" : kinds.includes("trigger") ? "trigger" : "data"
+}
 /** The sockets on the left of a node: those of its type, or those of its settings. */
 export function inputsOf({ type, data }) {
   if (type === "keyvalue" && data?.value === "set") return { ...TYPES.keyvalue.inputs, value: [t("Value"), "data"] }
@@ -87,15 +103,20 @@ export function inputsOf({ type, data }) {
     return { "": form ? [t("Text"), "data-trigger"] : ACTIVATED[""],
       ...Object.fromEntries((form?.filter(isTyped) ?? fields.map(name => ({ name, label: fieldName(name) }))).map(f => [SET + f.name, [f.label, "data"]])) }
   }
+  if (type === "linked") {
+    const group = groupOf(data?.value)
+    return Object.fromEntries(Object.entries(socketsOf("input", group)).map(([id, label]) => [id, [label, kindBehind(group, id)]]))
+  }
   return TYPES[type].inputs
 }
 /** A socket that takes one cable, or else what is typed in it. */
 export const isSetting = handle => !["", "trigger", "aggregate", "now"].includes(handle ?? "")
+const isSingle = ({ type, data }, handle) => type === "linked" ? !!groupOf(data.value) && behind(groupOf(data.value), handle).some(([, input]) => isSetting(input)) : isSetting(handle)
 
 export const GRAFANA = "grafana"
 export const FOLDER = "folder:"
-export const outputsOf = type => ({ alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, failure: { failed: t("Failed"), recovered: t("Works again") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
-export const firstOutput = type => Object.keys(outputsOf(type))[0]
+export const outputsOf = (type, value) => ({ note: {}, output: {}, linked: type === "linked" ? socketsOf("output", groupOf(value)) : null, alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, failure: { failed: t("Failed"), recovered: t("Works again") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
+export const firstOutput = (type, value) => Object.keys(outputsOf(type, value))[0]
 export const isData = type => ["prompt", "text", "integer", "json", "schema", "logs", "metric"].includes(type)
 export const appOf = name => name.split(".")[0]
 export const appName = app => settings.actions.find(item => item.app === app)?.appLabel ?? app.charAt(0).toUpperCase() + app.slice(1)
@@ -167,16 +188,17 @@ export function kindsOf(role, { agents, signals, actions }) {
 export const kindOf = (type, value) => ["signal", "agent", "action"].includes(type) ? `${type}:${value}` : type
 
 /** What the add menu offers: [title, items]. */
-export function catalog(tools) {
+export function catalog(tools, inGroup = false) {
   const simple = (...types) => types.map(type => ({ type, value: "", label: TYPES[type].label }))
   const set = (type, value) => ({ type, value, label: TYPES[type].label })
-  const role = (type, hint) => kindsOf(type, tools).length ? [{ ...set(type, ""), hint }] : []
+  const role = (type, hint) => !(inGroup && type === "trigger") && kindsOf(type, tools).length ? [{ ...set(type, ""), hint }] : []
   return [
     [t("Connect"), [...role("trigger", t("when…")), ...role("source", t("read…")), ...role("actionable", t("do…"))]],
-    [t("Write"), simple("prompt", "text", "json", "schema")],
+    [t("Write"), simple("prompt", "text", "json", "schema", "note")],
     [t("Flow"), [set("if", "is"), set("foreach", ""), set("collect", "items"), ...simple("union", "preview")]],
     [t("Values"), [set("integer", "0"), set("math", "add"), set("bool", ""), set("keyvalue", "get"), set("tojson", "1")]],
     [t("Text"), [set("split", "first"), set("strip", "both"), set("replace", ""), set("contains", ""), set("length", "characters"), set("count", "")]],
+    [inGroup ? t("Group") : t("Groups"), inGroup ? simple("input", "output") : settings.groups.map(g => ({ type: "linked", value: String(g.id), label: g.name }))],
   ]
 }
 /** What a search also finds: a node with its choice already made. */
@@ -184,19 +206,25 @@ export const ready = tools => ["trigger", "source", "actionable"].flatMap(role =
 
 /** The cables of a node that becomes another: those that still fit, by its first output when theirs is gone. */
 export function become(id, type, value, nodes, edges) {
-  const inputs = inputsOf({ type, data: { value } }), outputs = outputsOf(type)
+  const inputs = inputsOf({ type, data: { value } }), outputs = outputsOf(type, value)
   const kept = edges.filter(e => e.target !== id || (e.targetHandle ?? "") in inputs)
-    .map(e => e.source !== id || (e.sourceHandle ?? "") in outputs ? e : link({ ...e, sourceHandle: firstOutput(type) }))
+    .map(e => e.source !== id || (e.sourceHandle ?? "") in outputs ? e : link({ ...e, sourceHandle: firstOutput(type, value) }))
   return { nodes: nodes.map(n => n.id === id ? { ...n, type, data: { ...n.data, value, params: {} } } : n), edges: [...new Map(kept.map(e => [e.id, e])).values()] }
 }
 
 const isStatic = (node, edges) => isData(node.type) && !edges.some(e => e.target === node.id)
-export const outputKind = (node, edges) => isStatic(node, edges) ? "data" : "data-trigger"
+/** An output of a linked group carries only data when nothing starts what is behind it. */
+export function outputKind(node, edges, handle) {
+  const group = node.type === "linked" && groupOf(node.data.value)
+  if (!group) return isStatic(node, edges) ? "data" : "data-trigger"
+  const { nodes, edges: held } = toFlow(group), before = held.filter(e => e.target === handle).map(e => nodes.find(n => n.id === e.source))
+  return before.length && before.every(n => isStatic(n, held)) ? "data" : "data-trigger"
+}
 
 export function cableKind(edge, nodes, edges) {
   const [source, target] = [edge.source, edge.target].map(id => nodes.find(n => n.id === id))
   if (!source || !target) return "data"
-  const sent = outputKind(source, edges)
+  const sent = outputKind(source, edges, edge.sourceHandle)
   const accepted = inputsOf(target)[edge.targetHandle ?? ""]?.[1]
   return sent === "data" || !accepted ? "data" : accepted
 }
@@ -236,11 +264,13 @@ export function arrange(nodes, edges, sizeOf = () => ({})) {
   return places
 }
 
+export const NOTE = { width: 320, height: 96 }
 export function toFlow({ graph, layout = {} }) {
-  const places = { ...arrange(graph.nodes, graph.edges), ...layout }
+  const places = { ...arrange(graph.nodes.filter(n => n.type !== "note"), graph.edges), ...layout }
   return {
     nodes: graph.nodes.map(({ id, type, ...rest }) => (
-      { id, type, position: { x: places[id].x, y: places[id].y }, data: { ...clean(rest), collapsed: places[id].collapsed ?? false } })),
+      { id, type, position: { x: places[id]?.x ?? 0, y: places[id]?.y ?? -160 }, data: { ...clean(rest), collapsed: places[id]?.collapsed ?? false },
+        ...type === "note" && { width: places[id]?.width ?? NOTE.width, height: places[id]?.height ?? NOTE.height, zIndex: -1 } })), // behind the nodes it may surround
     edges: graph.edges.map(({ source, output, target, input }) => link({ source, target, sourceHandle: output, targetHandle: input })),
   }
 }
@@ -263,8 +293,8 @@ export const fromFlow = (nodes, edges) => ({
     edges: edges.map(({ source, sourceHandle, target, targetHandle }) => (
       { source, output: sourceHandle ?? "", target, input: targetHandle ?? "" })),
   },
-  layout: Object.fromEntries(nodes.map(({ id, position, data }) => (
-    [id, { x: Math.round(position.x), y: Math.round(position.y), collapsed: data.collapsed ?? false }]))),
+  layout: Object.fromEntries(nodes.map(({ id, type, position, data, width, height }) => (
+    [id, { x: Math.round(position.x), y: Math.round(position.y), collapsed: data.collapsed ?? false, ...type === "note" && { width: Math.round(width), height: Math.round(height) } }]))),
 })
 
 // The order of the keys sent by the server does not count, nor the default values it omits.
@@ -291,8 +321,8 @@ export function canConnect(cable, nodes, edges) {
   const [source, target] = [cable.source, cable.target].map(id => nodes.find(n => n.id === id))
   if (!source || !target) return false
   return (cable.targetHandle ?? "") in inputsOf(target)
-    && (cable.sourceHandle ?? "") in outputsOf(source.type)
-    && !edges.some(e => e.id === link(cable).id || isSetting(cable.targetHandle) && e.target === cable.target && e.targetHandle === cable.targetHandle)
+    && (cable.sourceHandle ?? "") in outputsOf(source.type, source.data?.value)
+    && !edges.some(e => e.id === link(cable).id || isSingle(target, cable.targetHandle) && e.target === cable.target && e.targetHandle === cable.targetHandle)
     && !leadsTo(edges, target.id, source.id)
 }
 
@@ -300,18 +330,18 @@ export function canConnect(cable, nodes, edges) {
 export function cableTo(from, node, nodes, edges) {
   if (from.type === "source") {
     const source = nodes.find(n => n.id === from.node)
-    const input = node.type === "union" ? isStatic(source, edges) ? "aggregate" : "trigger" : node.type === "tojson" ? "value1" : ""
+    const input = node.type === "union" ? isStatic(source, edges) ? "aggregate" : "trigger" : node.type === "tojson" ? "value1" : node.type === "linked" ? Object.keys(inputsOf(node))[0] : ""
     return input in inputsOf(node) ? link({ source: from.node, sourceHandle: from.handle, target: node.id, targetHandle: input }) : null
   }
-  return link({ source: node.id, sourceHandle: firstOutput(node.type), target: from.node, targetHandle: from.handle })
+  return link({ source: node.id, sourceHandle: firstOutput(node.type, node.data?.value), target: from.node, targetHandle: from.handle })
 }
 
 /** The cables once a node is put on one of them, which then goes through it; null when it does not fit, or is already linked. */
 export function through(edge, node, nodes, edges) {
-  if (edge.source === node.id || edge.target === node.id || edges.some(e => e.source === node.id || e.target === node.id && !isSetting(e.targetHandle))) return null
+  if (edge.source === node.id || edge.target === node.id || edges.some(e => e.source === node.id || e.target === node.id && !isSingle(node, e.targetHandle))) return null
   const others = edges.filter(e => e.id !== edge.id)
   const before = cableTo({ type: "source", node: edge.source, handle: edge.sourceHandle }, node, nodes, others)
   if (!before || !canConnect(before, nodes, others)) return null
-  const after = link({ source: node.id, sourceHandle: firstOutput(node.type), target: edge.target, targetHandle: edge.targetHandle })
+  const after = link({ source: node.id, sourceHandle: firstOutput(node.type, node.data?.value), target: edge.target, targetHandle: edge.targetHandle })
   return canConnect(after, nodes, [...others, before]) ? [...others, before, after] : null
 }

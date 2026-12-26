@@ -5,7 +5,7 @@ import json
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from .graph import ACTIONABLE, Graph, Node, value_error
+from .graph import ACTIONABLE, INSIDE, Graph, Node, value_error
 from . import config, db
 from .i18n import t
 
@@ -115,13 +115,21 @@ def applied(graph: Graph, name: str, old: object, new: Schema) -> dict:
 
 
 def using(conn, name: str, lock: str = "") -> list[dict]:
-    return conn.execute(f"SELECT id, name, version, graph FROM workflows WHERE deleted_at IS NULL AND graph->'nodes' @> %s ORDER BY lower(name), id {lock}",
+    return conn.execute(f"SELECT id, name, version, graph, drawing FROM workflows WHERE deleted_at IS NULL AND graph->'nodes' @> %s ORDER BY lower(name), id {lock}",
                         (Jsonb([{"type": "schema", "params": {NAME: name}}]),)).fetchall()
+
+
+def groups_using(conn, name: str) -> list[dict]:
+    return conn.execute("SELECT id, name, graph FROM groups WHERE graph->'nodes' @> %s ORDER BY lower(name), id", (Jsonb([{"type": "schema", "params": {NAME: name}}]),)).fetchall()
+
+
+def redraw(graph: dict | None, changes: dict[str, dict]) -> dict | None:
+    return graph and {**graph, "nodes": [{**n, **changes.get(n["id"], {})} for n in graph["nodes"]]}
 
 
 def everything(conn) -> list[dict]:
     rows = conn.execute("SELECT name, content, version FROM schemas ORDER BY lower(name), name").fetchall()
-    return [{**row, "workflows": [w["name"] for w in using(conn, row["name"])]} for row in rows]
+    return [{**row, "workflows": [w["name"] for w in (*using(conn, row["name"]), *groups_using(conn, row["name"]))]} for row in rows]
 
 
 def change(conn, name: str, new: Schema, keep: bool, author: str = "") -> list[dict]:
@@ -131,16 +139,27 @@ def change(conn, name: str, new: Schema, keep: bool, author: str = "") -> list[d
     old = conn.execute("SELECT content, version FROM schemas WHERE name = %s", (name,)).fetchone()
     if (old["version"] if old else 0) != new.version:
         raise Unknown(name)
-    found = []
+    found, held = [], {}  # held: {number of a group: {its node: what changes}}, seen from the workflows that link it
+    for group in groups_using(conn, name) if old else []:
+        held[str(group["id"])] = applied(Graph.model_validate(group["graph"]), name, json.loads(old["content"]), new)["nodes"]
     for row in using(conn, name, "FOR UPDATE" if keep else "") if old else []:
         graph = Graph.model_validate(row["graph"])
         effect = applied(graph, name, json.loads(old["content"]), new)
         # Only a renamed key makes the copies open elsewhere out of date: the schema itself is put again at every save.
         version = row["version"] + bool(effect["renamed"])
         if keep:
-            conn.execute("UPDATE workflows SET graph = %s, version = %s, updated_at = now() WHERE id = %s", (Jsonb(graph.stored()), version, row["id"]))
+            linked = {n["id"]: n["value"] for n in (row["drawing"] or {"nodes": []})["nodes"] if n["type"] == "linked"}
+            for node_id, change in effect["nodes"].items():
+                link, _, node = node_id.partition(INSIDE)
+                if link in linked and node:
+                    held.setdefault(linked[link], {})[node] = change
+            drawing = redraw(row["drawing"], effect["nodes"])
+            conn.execute("UPDATE workflows SET graph = %s, drawing = %s, version = %s, updated_at = now() WHERE id = %s", (Jsonb(graph.stored()), drawing and Jsonb(drawing), version, row["id"]))
         found.append({"id": row["id"], "name": row["name"], "version": version, **effect})
     if keep:
+        for group_id, changes in held.items():
+            before = conn.execute("SELECT graph FROM groups WHERE id = %s", (group_id,)).fetchone()["graph"]
+            conn.execute("UPDATE groups SET graph = %s, version = version + %s WHERE id = %s", (Jsonb(redraw(before, changes)), int(any("params" in c for c in changes.values())), group_id))
         conn.execute("""INSERT INTO schemas (name, content) VALUES (%s, %s)
                         ON CONFLICT (name) DO UPDATE SET content = EXCLUDED.content, version = schemas.version + 1""", (name, new.content))
         conn.execute("INSERT INTO changes (kind, name, content, author) VALUES ('schema', %s, %s, %s)", (name, new.content, author))
@@ -150,7 +169,7 @@ def change(conn, name: str, new: Schema, keep: bool, author: str = "") -> list[d
 def remove(conn, name: str, author: str = "") -> None:
     """ValueError when a workflow uses it."""
     conn.execute(LOCK)
-    if used := using(conn, name):
+    if used := [*using(conn, name), *groups_using(conn, name)]:
         raise ValueError(t("Used by {names}.", names=", ".join(w["name"] for w in used)))
     if conn.execute("DELETE FROM schemas WHERE name = %s", (name,)).rowcount:
         conn.execute("INSERT INTO changes (kind, name, author) VALUES ('schema', %s, %s)", (name, author))

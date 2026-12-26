@@ -10,10 +10,10 @@ function subject(before, after) {
   if (after.nodes.length < before.nodes.length || after.edges.length < before.edges.length) return "remove"
   if (after.edges.length > before.edges.length) return "link"
   const changed = after.nodes.filter(n => old.get(n.id).data !== n.data).map(n => n.id)
-  return changed.length ? `set ${changed}` : after.nodes.some(n => old.get(n.id).position !== n.position) ? "move" : "link"
+  return changed.length ? `set ${changed}` : after.nodes.some(n => old.get(n.id).position !== n.position || old.get(n.id).width !== n.width || old.get(n.id).height !== n.height) ? "move" : "link"
 }
 const PAUSE = { add: 0, link: 0, remove: 100 } // a node and its cables are removed one after the other
-const isDragged = tab => tab.nodes.some(n => n.dragging)
+const isDragged = tab => tab.nodes.some(n => n.dragging || n.resizing)
 
 /** The tab after a change, with what is needed to come back. joined: this change ends the one before. */
 export function remember(before, after, joined = false, now = Date.now()) {

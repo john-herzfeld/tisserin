@@ -38,7 +38,7 @@ export function SchemaField({ id, data: { value, params } }) {
       <input autoFocus required name="name" pattern={NAME} title={t("Letters, digits, - and _")} className="input input-sm flex-1 min-w-0" aria-label={t("Name of the schema")} placeholder={t("Name")} spellCheck="false" onChange={() => setFailure("")} />
       <button type="button" className="btn btn-sm btn-ghost" onClick={() => { setMode(""); setFailure("") }}>{t("Cancel")}</button><button className="btn btn-sm btn-primary">{t("Share")}</button>
     </form> : <div className="flex gap-1">
-      <button className="select select-sm flex-1 min-w-0 nodrag" aria-label={t("Shared schema")} aria-expanded="false" onClick={() => setMode("list")}><span className="truncate">{name ?? t("Not shared")}</span></button>
+      <button className="select select-sm flex-1 min-w-0 nodrag" aria-label={t("Shared schema")} aria-expanded="false" onClick={() => setMode("list")}>{name && <Icon name="link" className="size-3.5 shrink-0" />}<span className="truncate">{name ?? t("Not shared")}</span></button>
       {name && <button className="btn btn-sm btn-ghost nodrag" disabled={!shared} onClick={() => setMode("edit")}>{t("Edit")}</button>}
     </div>}
     {failure && mode === "name" && <p className="text-error text-sm">{failure}</p>}

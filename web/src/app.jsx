@@ -1,20 +1,21 @@
-import { Background, BackgroundVariant, Controls, Panel, ReactFlow, SelectionMode } from "@xyflow/react"
+import { Background, BackgroundVariant, Controls, NodeToolbar, Panel, Position, ReactFlow, SelectionMode } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import "./editor.css"
 import { createPortal } from "react-dom"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
 import { cableUnder, edgeTypes } from "./cable.jsx"
-import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, fromFlow, inputsOf, link, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
+import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, firstOutput, fromFlow, groupOf, inputsOf, link, NOTE, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
 import { canRedo, canUndo, redo, remember, undo } from "./history.js"
-import { Icon } from "./icons.jsx"
+import { detach, groupable, grouped, isWithin, loadGroups, newId, unfold } from "./groups.js"
+import { Icon, iconOf } from "./icons.jsx"
 import { AddMenu } from "./menu.jsx"
 import { Editor, NodeSheet, nodeTypes } from "./nodes.jsx"
 import { LineProgress, progressOf, STEPS } from "./progress.jsx"
 import { exported, parseExport } from "./transfer.js"
 import { settings, t } from "./settings.js"
 import { Configure } from "./configure.jsx"
-import { Home } from "./home.jsx"
+import { Home, Uses } from "./home.jsx"
 import { Sheet, useTouch } from "./touch.jsx"
 
 const RUNS = { running: [t("Running"), "badge-info"], done: [t("Done"), "badge-success"],
@@ -24,8 +25,6 @@ const INSIDE = ["union", "filter", "group", "foreach", "collect", "if", "math", 
 const OUTSIDE = ["agent", "action", "logs", "metric"] // may work the next time
 const STORE = "tisserin", SETTINGS = "settings"
 const isTyping = target => target instanceof Element && target.closest("input, textarea, select")
-// Not randomUUID, which browsers only offer over https or on localhost.
-const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(4)), byte => byte.toString(16).padStart(2, "0")).join("")
 
 const Badge = ({ of: [label, color] }) => <span className={`badge badge-sm ${color}`}>{label}</span>
 
@@ -39,7 +38,9 @@ function savedState(workflow) {
 }
 // A new workflow only exists on the screen until it is saved, and an empty one is not saved.
 const newTab = () => openTab({ id: `new-${newId()}`, name: t("New workflow"), version: 0, enabled: false, triggers: [], graph: { nodes: [], edges: [] }, layout: {} })
-const isNew = tab => typeof tab.id !== "number"
+/** A group is edited like a workflow, except that nothing runs it from there. */
+const groupTab = group => ({ ...openTab({ ...group, id: `group-${group.id}`, enabled: false, triggers: [] }), group: group.id })
+const isNew = tab => typeof tab.id !== "number" && !tab.group
 const isDirty = tab => signature(tab.name, tab) !== tab.saved && !(isNew(tab) && !tab.nodes.length)
 const canSave = tab => tab.nodes.length > 0 && !!tab.name.trim()
 
@@ -64,10 +65,30 @@ function connected(edges, id, nodes, change) {
 function remembered() {
   try {
     const { open, active } = JSON.parse(localStorage.getItem(STORE))
-    return { open: open.filter(Number.isInteger), active }
+    return { open: open.filter(id => Number.isInteger(id) || /^group-\d+$/.test(id)), active }
   } catch {
     return { open: [], active: null }
   }
+}
+
+/** Above the nodes chosen: what can be done with them together. */
+function GroupBar({ nodes, save, busy }) {
+  const [naming, setNaming] = useState(false), key = nodes.map(n => n.id).join()
+  useEffect(() => setNaming(false), [key])
+  return <NodeToolbar nodeId={nodes.map(n => n.id)} isVisible position={Position.Top} offset={14}>
+    {naming ? <form className="group-bar" onKeyDown={event => event.key === "Escape" && setNaming(false)} onSubmit={event => { event.preventDefault(); save(event.target.elements.namedItem("name").value.trim()) }}>
+      <input autoFocus required name="name" pattern=".*\S.*" maxLength="80" className="input input-sm w-52" aria-label={t("Name of the group")} placeholder={t("Name of the group")} />
+      <button className="btn btn-sm btn-primary" disabled={busy}>{t("Save")}</button>
+    </form> : <div className="group-bar"><button className="btn btn-sm btn-ghost" title={t("Save them to use them elsewhere")} onClick={() => setNaming(true)}><Icon name="group" />{t("Group")}</button></div>}
+  </NodeToolbar>
+}
+
+async function fetchTab(id) {
+  if (typeof id === "number") return openTab(await api(`workflows/${id}`))
+  await loadGroups()
+  const group = groupOf(id.slice("group-".length))
+  if (!group) throw new Error(t("This group no longer exists."))
+  return groupTab(group)
 }
 
 /** What a step answered. */
@@ -117,9 +138,9 @@ function Runs({ runs, cancel, retry }) {
             <td><Badge of={RUNS[run.status]} /></td>
             <td><div className="flex flex-wrap items-center gap-x-4 gap-y-1">{[...Map.groupBy(run.steps, s => s.node_id)].filter(([, steps]) => !INSIDE.includes(steps[0].type) || steps.some(s => s.status === "failed")).map(([node, steps]) => {
               const progress = progressOf(steps), group = `${run.id} ${node}`, isOpen = opened === group
-              if (progress.total === 1) return <span key={node} className="inline-flex items-center gap-2">{one(run, steps[0], name(steps[0]))}{again(run, node, steps[0], progress.failed)}</span>
+              if (progress.total === 1) return <span key={node} className="inline-flex items-center gap-2">{one(run, steps[0], <><Icon name={iconOf(steps[0].type, steps[0].value)} className="size-3.5 inline mr-1" />{name(steps[0])}</>)}{again(run, node, steps[0], progress.failed)}</span>
               return <span key={node} className={isOpen ? "w-full" : ""}>
-                <span className="inline-flex items-center gap-2"><button className="link" aria-expanded={isOpen} onClick={() => setOpened(isOpen ? null : group)}>{name(steps[0])}</button><LineProgress of={progress} />{again(run, node, steps[0], progress.failed)}</span>
+                <span className="inline-flex items-center gap-2"><button className="link" aria-expanded={isOpen} onClick={() => setOpened(isOpen ? null : group)}><Icon name={iconOf(steps[0].type, steps[0].value)} className="size-3.5 inline mr-1" />{name(steps[0])}</button><LineProgress of={progress} />{again(run, node, steps[0], progress.failed)}</span>
                 {isOpen && <span className="flex flex-wrap gap-x-4 gap-y-1 py-1">{steps.map(s => one(run, s, s.key.split("~").slice(1).join("~") || name(s)))}</span>}</span>
             })}</div></td>
             <td>{run.status === "running" && <button className="btn btn-xs" onClick={() => cancel(run.id)}>{t("Cancel")}</button>}</td>
@@ -167,8 +188,8 @@ export function App() {
   const loadHome = useCallback(() => api("home").then(found => { setHome(found); setLost("") }, error => setLost(error.message)), [])
   const open = useCallback(id => attempt(async () => {
     if (!tabs.some(t => t.id === id)) {
-      const workflow = await api(`workflows/${id}`)
-      setTabs(all => all.some(t => t.id === id) ? all : [...all, openTab(workflow)])
+      const found = await fetchTab(id)
+      setTabs(all => all.some(t => t.id === id) ? all : [...all, found])
     }
     setActive(id)
   }), [attempt, tabs])
@@ -179,8 +200,10 @@ export function App() {
   useEffect(() => {
     (async () => {
       const before = remembered()
-      const found = await Promise.all(before.open.map(id => api(`workflows/${id}`).catch(() => null)))
-      const reopened = found.filter(Boolean).map(openTab)
+      await loadGroups().catch(() => {})
+      setOffer(n => n + 1)
+      const found = await Promise.all(before.open.map(id => fetchTab(id).catch(() => null)))
+      const reopened = found.filter(Boolean)
       setTabs(reopened)
       if (reopened.some(t => t.id === before.active)) setActive(before.active)
       setReady(true)
@@ -244,8 +267,28 @@ export function App() {
     return () => removeEventListener("beforeunload", warn)
   }, [anyDirty])
 
+  const readGroups = useCallback(async () => { await loadGroups(); setOffer(n => n + 1) }, [])
+  /** In all the workflows that link it: those that are open, and have nothing to save, are read again. */
+  const saveGroup = async target => {
+    setBusy(true)
+    try {
+      const number = target.group
+      await api(`groups/${number}`, "PUT", { name: target.name.trim(), version: target.version, ...fromFlow(target.nodes, target.edges) })
+      await readGroups()
+      const { version, saved } = groupTab(groupOf(String(number)))
+      patch(target.id, { version, saved, errors: [], notice: null })
+      const stale = tabs.filter(one => !one.group && !isNew(one) && !isDirty(one) && one.nodes.some(n => n.type === "linked" && n.data.value === String(number)))
+      const again = await Promise.all(stale.map(one => fetchTab(one.id).catch(() => null)))
+      setTabs(all => all.map(one => { const found = again.find(a => a?.id === one.id); return found && !isDirty(one) ? { ...one, ...found } : one }))
+    } catch (error) {
+      patch(target.id, { errors: [], notice: { text: error.message, conflict: error.status === 409 } })
+    } finally {
+      setBusy(false)
+    }
+  }
   /** Saves what is on the screen, and gives its number; undefined when it is refused. Editing can go on meanwhile. */
   const save = useCallback(async (target, enabled = target.enabled) => {
+    if (target.group) return saveGroupRef.current(target)
     setBusy(true)
     let { id, version } = target
     const content = { name: target.name.trim(), ...fromFlow(target.nodes, target.edges) }
@@ -269,6 +312,20 @@ export function App() {
     }
   }, [patch])
 
+  const saveGroupRef = useRef(saveGroup)
+  saveGroupRef.current = saveGroup
+  /** The nodes chosen become a group, and its link takes their place. */
+  const group = async (chosen, name) => {
+    setBusy(true)
+    await attempt(async () => {
+      const { content, link } = grouped(tab.nodes, tab.edges, chosen)
+      const { id } = await api("groups", "POST", { name, ...content })
+      await readGroups()
+      patch(tab.id, link(id))
+    })
+    setBusy(false)
+  }
+
   const insert = content => attempt(async () => {
     const workflow = await api("workflows", "POST", await content())
     setTabs(all => [...all, openTab(workflow)])
@@ -287,13 +344,14 @@ export function App() {
     if (active === target.id) setActive(null)
   }
   const destroy = target => confirm(t("Delete “{name}”?", { name: target.name })) && attempt(async () => {
-    if (!isNew(target)) await api(`workflows/${target.id}`, "DELETE")
+    if (target.group) { await api(`groups/${target.group}`, "DELETE"); await readGroups() }
+    else if (!isNew(target)) await api(`workflows/${target.id}`, "DELETE")
     setTabs(all => all.filter(t => t.id !== target.id))
     setActive(null)
   })
   const reload = target => attempt(async () => {
-    const workflow = await api(`workflows/${target.id}`)
-    patch(target.id, openTab(workflow))
+    patch(target.id, await fetchTab(target.id))
+    setOffer(n => n + 1)
   })
   const retry = (id, node) => attempt(async () => {
     await api(`runs/${id}/retry`, "POST", { node })
@@ -332,10 +390,10 @@ export function App() {
     }
   }
   const openMenu = (x, y, from = null) => setMenu({ x, y, from })
-  const families = useMemo(() => catalog(settings), [offer])
-  const made = useMemo(() => readyMade(settings), [offer])
+  const families = useMemo(() => catalog(settings, !!tab?.group), [offer, !!tab?.group])
+  const made = useMemo(() => readyMade(settings).filter(item => !tab?.group || TYPES[item.type].family !== "trigger"), [offer, !!tab?.group])
   // A cable dropped on nothing only offers what it can link.
-  const fits = ({ type }) => menu?.from?.type !== "source" || Object.keys(TYPES[type].inputs).length > 0
+  const fits = ({ type, value }) => !menu?.from || (menu.from.type === "source" ? type === "tojson" || Object.keys(inputsOf({ type, data: { value } })).length > 0 : firstOutput(type, value) !== undefined)
   const offered = families.map(([title, items]) => [title, items.filter(fits)])
   const add = item => {
     const { x, y, from } = menu
@@ -345,7 +403,8 @@ export function App() {
     const position = last ? { x: last.position.x + 340, y: last.position.y } : flow.current?.screenToFlowPosition({ x, y }) ?? { x: 0, y: 0 }
     if (touch) flow.current?.setCenter(position.x + 144, position.y + 220, { zoom: 0.8, duration: 200 })
     patch(tab.id, t => {
-      const node = { id: newId(), type: item.type, data: { value: item.value, params: {}, wait: true, off: false, collapsed: false }, selected: true, position }
+      const node = { id: newId(), type: item.type, data: { value: item.value, params: {}, wait: true, off: false, collapsed: false }, selected: true, position, ...item.type === "note" && { ...NOTE, zIndex: -1 } }
+      if (item.copied) return detach([...t.nodes, node], t.edges, n => n.id === node.id)
       const nodes = [...t.nodes.map(n => ({ ...n, selected: false })), node]
       const cable = from && cableTo(from, node, nodes, t.edges)
       return { nodes, edges: cable && canConnect(cable, nodes, t.edges) ? [...t.edges, cable] : t.edges }
@@ -356,7 +415,7 @@ export function App() {
     if (!copies.size) return {}
     return {
       nodes: [...t.nodes.map(n => ({ ...n, selected: false })), ...t.nodes.filter(n => copies.has(n.id)).map(n => ({
-        id: copies.get(n.id), type: n.type, data: structuredClone(n.data), selected: true, position: { x: n.position.x + 40, y: n.position.y + 40 } }))],
+        id: copies.get(n.id), type: n.type, data: structuredClone(n.data), ...n.type === "note" && { width: n.width, height: n.height, zIndex: -1 }, selected: true, position: { x: n.position.x + 40, y: n.position.y + 40 } }))],
       edges: [...t.edges, ...t.edges.filter(e => copies.has(e.source) && copies.has(e.target)).map(e =>
         link({ ...e, source: copies.get(e.source), target: copies.get(e.target) }))] }
   }), [patch])
@@ -364,8 +423,12 @@ export function App() {
   /** All the nodes from left to right. */
   const tidy = () => {
     patch(tab.id, t => {
-      const places = arrange(t.nodes, t.edges, id => t.nodes.find(n => n.id === id).measured)
-      return { nodes: t.nodes.map(n => ({ ...n, position: places[n.id] })) }
+      const placed = t.nodes.filter(n => n.type !== "note"), places = arrange(placed, t.edges, id => t.nodes.find(n => n.id === id).measured)
+      // A note follows the node it is next to.
+      const far = (a, b) => Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y)
+      const followed = note => { const near = placed.reduce((a, b) => a && far(a, note) <= far(b, note) ? a : b, null)
+        return near ? { x: note.position.x + places[near.id].x - near.position.x, y: note.position.y + places[near.id].y - near.position.y } : note.position }
+      return { nodes: t.nodes.map(n => ({ ...n, position: places[n.id] ?? followed(n) })) }
     })
     setTimeout(() => flow.current?.fitView({ maxZoom: 1, padding: 0.1 }), 50)
   }
@@ -395,7 +458,7 @@ export function App() {
       if (event.key.toLowerCase() !== "m" || !tab || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return
       patch(tab.id, t => {
         const off = t.nodes.some(n => n.selected && !n.data.off)
-        return { nodes: t.nodes.map(n => n.selected ? { ...n, data: { ...n.data, off } } : n) }
+        return { nodes: t.nodes.map(n => n.selected && n.type !== "note" ? { ...n, data: { ...n.data, off } } : n) }
       })
     }
     addEventListener("keydown", onKey)
@@ -413,15 +476,18 @@ export function App() {
   // An empty graph has nothing to fit: without a first view, the first node added would jump to the center.
   if (tab && !tab.nodes.length) views.current[tab.id] ??= { x: 0, y: 0, zoom: 1 }
   // What a node or a cable shows comes from the last run that could reach it.
-  const { reached, lastFor } = useMemo(() => {
-    const known = {}, reached = id => known[id] ??= reach(id, tab.nodes, tab.edges)
-    return { reached, lastFor: id => runs.find(r => r.steps.some(s => s.node_id === id) || reached(r.source).nodes.has(id)) }
-  }, [tab?.nodes, tab?.edges, runs])
+  const { passed, lastFor } = useMemo(() => {
+    const flat = tab && unfold(tab.nodes, tab.edges) // the nodes of a run are those the groups hold
+    const known = {}, reached = id => known[id] ??= reach(id, flat.nodes, flat.edges)
+    const passed = (id, cables = flat.edges.filter(e => e.via.includes(id)), run = runs.find(r => cables.some(c => reached(r.source).cables.has(c.id)))) =>
+      [...new Set(cables.map(c => `${c.source}:${c.sourceHandle ?? ""}`))].reduce((sum, from) => sum + (run?.passed?.[from] ?? 0), 0)
+    return { passed, lastFor: id => runs.find(r => r.steps.some(s => isWithin(s.node_id, id)) || [...reached(r.source).nodes].some(n => isWithin(n, id))) }
+  }, [tab?.nodes, tab?.edges, runs, offer])
   const editor = useMemo(() => tab && {
-    own: tab.id, agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, schemas, saveSchema, busy, launch,
+    own: tab.id, inGroup: !!tab.group, openGroup: value => open(`group-${value}`), unlink: id => patch(tab.id, t => detach(t.nodes, t.edges, n => n.id === id)), agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, schemas, saveSchema, busy, launch,
     known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), settings.signals, monitoring.rules), errors: tab.errors,
-    lastFor, steps: Object.fromEntries(tab.nodes.map(n => [n.id, progressOf(lastFor(n.id)?.steps.filter(s => s.node_id === n.id) ?? [])])),
-    counts: Object.fromEntries(tab.edges.map(e => [e.id, runs.find(r => reached(r.source).cables.has(e.id))?.passed?.[`${e.source}:${e.sourceHandle ?? ""}`] ?? 0])),
+    lastFor, steps: Object.fromEntries(tab.nodes.map(n => [n.id, progressOf(lastFor(n.id)?.steps.filter(s => isWithin(s.node_id, n.id)) ?? [])])),
+    counts: Object.fromEntries(tab.edges.map(e => [e.id, passed(e.id)])),
     inputs: new Set(tab.edges.flatMap(e => [e.target, `${e.target}@${e.targetHandle ?? ""}`])),
     setValue: (id, value) => patch(tab.id, t => ({
       // Another action does not have the same settings.
@@ -434,7 +500,7 @@ export function App() {
     cut: id => patch(tab.id, t => ({ edges: t.edges.filter(e => e.id !== id) })),
     remove: id => patch(tab.id, t => ({
       nodes: t.nodes.filter(n => n.id !== id), edges: t.edges.filter(e => e.source !== id && e.target !== id) })),
-  }, [tab, runs, busy, monitoring, schemas, offer])
+  }, [tab, runs, busy, monitoring, schemas, offer, open])
 
   const unselect = () => patch(tab.id, t => ({ nodes: t.nodes.map(n => ({ ...n, selected: false })), edges: t.edges.map(e => ({ ...e, selected: false })) }))
   const openAdd = () => {
@@ -445,6 +511,7 @@ export function App() {
   const shown = useMemo(() => touch ? tab?.nodes.map(n => ({ ...n, draggable: n.selected ?? false })) : tab?.nodes, [touch, tab?.nodes])
   const chosen = touch && tab ? tab.nodes.filter(n => n.selected) : []
   const start = touch && tab?.nodes.length ? [tab.nodes.reduce((a, b) => b.position.x < a.position.x ? b : a)] : undefined
+  const together = !touch && tab && !tab.group ? groupable(tab.nodes, tab.edges) : null, uses = tab?.group ? groupOf(String(tab.group))?.workflows ?? [] : []
   const general = tab?.errors.filter(e => !e.node) ?? []
   const next = tab?.triggers.map(t => t.next_at).filter(Boolean).sort((a, b) => new Date(a) - new Date(b))[0]
   return (
@@ -452,8 +519,8 @@ export function App() {
       {!(touch && tab) && <div role="tablist" className="tabs tabs-border overflow-x-auto flex-nowrap">
         <button role="tab" className={`tab ${active === null ? "tab-active" : ""}`} aria-selected={active === null} onClick={() => setActive(null)}>{t("All")}</button>
         {tabs.map(one => <div key={one.id} className={`tab gap-2 flex-nowrap whitespace-nowrap ${one.id === active ? "tab-active" : ""}`}>
-          <button role="tab" aria-selected={one.id === active} onClick={() => setActive(one.id)}>
-            {one.name || t("Unnamed")}{isDirty(one) && <span title={t("Unsaved changes")}> •</span>}</button>
+          <button role="tab" aria-selected={one.id === active} onClick={() => setActive(one.id)} className="inline-flex items-center gap-1.5">
+            <Icon name={one.group ? "group" : "workflow"} className="size-3.5 opacity-60" />{one.name || t("Unnamed")}{isDirty(one) && <span title={t("Unsaved changes")}> •</span>}</button>
           <button className="btn btn-ghost btn-xs btn-circle" aria-label={t("Close {name}", { name: one.name })} onClick={() => close(one)}>✕</button>
         </div>)}
         <button className="tab" aria-label={t("Create a workflow")} title={t("New workflow")} onClick={create}>+</button>
@@ -463,20 +530,20 @@ export function App() {
       {active === SETTINGS ? <Configure schemas={schemas} saveSchema={saveSchema} loadSchemas={loadSchemas} changed={reconfigure} /> : !tab ? <Home found={home} problem={lost} busy={busy} open={open} create={create} load={load} turn={turn} retry={retryAll} /> : <>
         <div className={touch ? "flex items-center gap-1.5" : "flex flex-wrap items-center gap-2"}>
           {touch && <button className="btn btn-ghost btn-square" aria-label={t("Back")} onClick={() => setActive(null)}>‹</button>}
-          <input className={touch ? "input flex-1 min-w-0" : "input input-sm w-64"} aria-label={t("Name of the workflow")} maxLength="80" value={tab.name}
+          <input className={touch ? "input flex-1 min-w-0" : "input input-sm w-64"} aria-label={tab.group ? t("Name of the group") : t("Name of the workflow")} maxLength="80" value={tab.name}
             onChange={event => patch(tab.id, { name: event.target.value })} />
           {touch ? <button className="btn btn-square" aria-label={t("Add")} onClick={openAdd}>+</button>
-            : <><button className="btn btn-sm" title={t("Shift+A")} onClick={openAdd}>{t("Add")}</button>
-              <button className="btn btn-sm btn-ghost" title={t("All the nodes from left to right")} disabled={!tab.nodes.length} onClick={tidy}>{t("Tidy up")}</button>
+            : <><button className="btn btn-sm" title={t("Shift+A")} onClick={openAdd}><Icon name="add" />{t("Add")}</button>
+              <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Tidy up")} title={t("Tidy up")} disabled={!tab.nodes.length} onClick={tidy}><Icon name="tidy" /></button>
               <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Undo")} title={t("Undo (Ctrl+Z)")} disabled={!canUndo(tab)} onClick={() => step(tab.id, undo)}><Icon name="undo" /></button>
               <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Redo")} title={t("Redo (Ctrl+Shift+Z)")} disabled={!canRedo(tab)} onClick={() => step(tab.id, redo)}><Icon name="redo" /></button><span className="flex-1" /></>}
-          <label className="label">
+          {tab.group ? <Uses names={uses} /> : <label className="label">
             <input type="checkbox" className="toggle toggle-success toggle-sm" checked={tab.enabled} disabled={busy || !canSave(tab)}
-              aria-label={t("On")} onChange={() => save(tab, !tab.enabled)} />{!touch && t("On")}</label>
+              aria-label={t("On")} onChange={() => save(tab, !tab.enabled)} />{!touch && t("On")}</label>}
           <button className={`btn btn-primary ${touch ? "btn-square" : "btn-sm"}`} aria-label={t("Save")} title={tab.nodes.length ? undefined : t("An empty workflow is not saved")} disabled={busy || !canSave(tab) || !isDirty(tab)} onClick={() => save(tab)}>{touch ? "✓" : t("Save")}</button>
           {touch ? <button className="btn btn-ghost btn-square" aria-label={t("More")} onClick={() => { unselect(); setMore(true) }}>⋮</button>
-            : <><button className="btn btn-sm btn-ghost" onClick={() => exported(tab)}>{t("Export")}</button>
-              <button className="btn btn-sm btn-ghost" onClick={() => destroy(tab)}>{t("Delete")}</button></>}
+            : <>{!tab.group && <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Export")} title={t("Export")} onClick={() => exported(tab)}><Icon name="download" /></button>}
+              <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Delete")} title={t("Delete")} disabled={uses.length > 0} onClick={() => destroy(tab)}><Icon name="trash" /></button></>}
         </div>
         {tab.notice && <div role="alert" className="alert alert-warning">
           <span>{tab.notice.text} {general.map(e => e.text).join(" ")}</span>
@@ -524,9 +591,10 @@ export function App() {
               <Background id="fine" variant={BackgroundVariant.Lines} gap={24} />
               <Background id="wide" className="grid-wide" variant={BackgroundVariant.Lines} gap={120} />
               {!touch && <Panel position="bottom-right" className="title-block"><table><tbody>
-                <tr><td>{t("Workflow")}<b>{tab.name}</b></td><td>{t("Next")}<b>{next ? when(next) : "—"}</b></td><td>{t("Last run")}<b>{runs[0] ? RUNS[runs[0].status][0] : "—"}</b></td></tr>
+                {!tab.group && <tr><td>{t("Workflow")}<b>{tab.name}</b></td><td>{t("Next")}<b>{next ? when(next) : "—"}</b></td><td>{t("Last run")}<b>{runs[0] ? RUNS[runs[0].status][0] : "—"}</b></td></tr>}
                 <tr>{Object.entries(CABLES).map(([kind, label]) => <td key={kind} className={`cable-${kind}`}><svg aria-hidden="true"><line x1="0" y1="3" x2="28" y2="3" /></svg>{label}</td>)}</tr>
               </tbody></table></Panel>}
+              {together && <GroupBar nodes={together} busy={busy} save={name => group(together, name)} />}
               <Controls showInteractive={false} showZoom={!touch} fitViewOptions={{ maxZoom: 1, padding: "24px" }} />
             </ReactFlow>
           </Editor.Provider>
@@ -536,17 +604,17 @@ export function App() {
         </Editor.Provider>}
         {touch && more && <Sheet title={tab.name} close={() => setMore(false)}>
           {next && <p>{t("Next: {time}", { time: when(next) })}</p>}
-          <Runs runs={runs} cancel={cancel} retry={retry} />
+          {!tab.group && <Runs runs={runs} cancel={cancel} retry={retry} />}
           <div className="join w-full">
             <button className="btn join-item flex-1" disabled={!canUndo(tab)} onClick={() => step(tab.id, undo)}><Icon name="undo" />{t("Undo")}</button>
             <button className="btn join-item flex-1" disabled={!canRedo(tab)} onClick={() => step(tab.id, redo)}><Icon name="redo" />{t("Redo")}</button>
           </div>
-          <button className="btn w-full" disabled={!tab.nodes.length} onClick={() => { setMore(false); tidy() }}>{t("Tidy up")}</button>
-          <button className="btn w-full" onClick={() => exported(tab)}>{t("Export")}</button>
-          <button className="btn btn-error btn-outline w-full" onClick={() => destroy(tab)}>{t("Delete the workflow")}</button>
+          <button className="btn w-full" disabled={!tab.nodes.length} onClick={() => { setMore(false); tidy() }}><Icon name="tidy" />{t("Tidy up")}</button>
+          {!tab.group && <button className="btn w-full" onClick={() => exported(tab)}><Icon name="download" />{t("Export")}</button>}
+          <button className="btn btn-error btn-outline w-full" disabled={uses.length > 0} onClick={() => destroy(tab)}><Icon name="trash" />{tab.group ? t("Delete the group") : t("Delete the workflow")}</button>
         </Sheet>}
         {menu && <AddMenu x={menu.x} y={menu.y} families={offered} ready={made.filter(fits)} pick={add} close={() => setMenu(null)} />}
-        {!touch && <Runs runs={runs} cancel={cancel} retry={retry} />}
+        {!touch && !tab.group && <Runs runs={runs} cancel={cancel} retry={retry} />}
       </>}
     </div>
   )

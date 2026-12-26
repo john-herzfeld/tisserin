@@ -75,6 +75,7 @@ output: text
 
 - **fields**: a `text` or `datetime` field is typed in the node or brought by a cable; `choice` and `checkboxes` take their `choices`. A field must be set, unless it has a `default` or is `optional: true`. With `empty: first line`, a field left empty takes the first line of the text, which then leaves the text.
 - **call**: a `url`, with `method` (POST, PUT or PATCH), `headers` and `json`; without `json`, the tool receives [the usual one](#what-a-tool-receives-over-http). Or a `command`, with `env`. `{{name}}` is a field, `{{text}}` the text that arrives, `{{id}}` and `{{at}}` the step and the time. Checkboxes alone in a value make a list.
+- **icon**: how the node looks: `action`, `mail`, `message`, `alert`, `calendar`, `note` or `search`.
 - **output**: `answer`, what the tool answers, or `text`, to let the text go on.
 - `${TOKEN}` is `TISSERIN_PLUGIN_TICKETS_TOKEN` in `.env`. A plug-in reads no other variable, so a file can be shared, and one you were given cannot take your other secrets. Still read it first: it receives the text of your workflows, and a command runs in your workers.
 
@@ -114,6 +115,15 @@ The same event sent twice starts nothing the second time: it is known by its `id
 Each one adds its choices when its address is set: **Alert** in a Trigger finds the rules that exist in Grafana, **Metric** in a Source the metrics that exist in Prometheus, **Logs** what writes in Loki.
 
 For alerts to arrive, add a contact point of type *Webhook* in Grafana with the address `https://<tisserin>/api/alerts`, and *Bearer* / your token as authorization. Alertmanager can use the same address.
+
+### Notes and groups
+
+A **Note** is a text on the graph, or a frame around some nodes: it changes nothing to a run. Select nodes and press **Group** to use them elsewhere; a trigger stays outside. Groups are in the add menu:
+
+- **linked**, it is a single node that follows the group: a change goes to every workflow that links it, and runs in progress end as they began. A change that would stop a workflow that is on is refused. *Unlink* puts its nodes instead, for good;
+- **copied**, its nodes are yours, and follow nothing.
+
+The settings of a linked group are the same everywhere. What changes from one workflow to another comes through an **Input**; **Output** gives what leaves. A group holds neither a trigger nor another group.
 
 ### Failures
 
@@ -177,10 +187,11 @@ A node does one thing. Richer behaviour comes from connecting several.
 | Family | Nodes |
 | --- | --- |
 | Connect | **Trigger** (when: a schedule, a date, a button you press, a calendar event, a signal you declared, an alert, a Kafka message), **Source** (read: a metric, logs), **Actionable** (do: an agent, an email, a plug-in, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
-| Write | **Prompt**, **Text**, **JSON**, **Schema** (the keys you expect in an answer, as a table; it gives a JSON Schema, that a Union puts with your prompt. **Share this schema…** gives it a name for other workflows: edited once, it changes in all of them, with the Key Values that read a renamed key) |
+| Write | **Prompt**, **Text**, **JSON**, **Schema** (the keys you expect in an answer, as a table; it gives a JSON Schema, that a Union puts with your prompt. **Share this schema…** gives it a name for other workflows: edited once, it changes in all of them, with the Key Values that read a renamed key), **Note** |
 | Flow | **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…, or until a trigger of your choice), **Union** (several texts into one, a line after the other, prompts first), **Preview** (shows what went through in the last run, and lets it go on) |
 | Values | **Integer**, **Math**, **Bool** (when it is triggered: `1` if there is something in its data, `0` if nothing came or it is empty: `null`, `[]`, `{}`; any text is something, `false` too), **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable) |
 | Text | **Split** (one piece, or all as a JSON list), **Strip** (what surrounds a text), **Replace**, **Contains** (`true` or `false`), **Length** (characters, words or lines), **Count** (how many times a text appears). `\n` and `\t` can be typed for a line break and a tab |
+| Groups | Your [groups of nodes](#notes-and-groups), linked or copied |
 
 Three kinds of cable: *data trigger* starts a node and brings it data, *trigger* only starts it, *data* only brings data. A node starts once for each cable that reaches it; use a **Union** to wait for several. A cable used several times in the last run says so: ×15.
 

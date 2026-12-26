@@ -1,6 +1,7 @@
 import { Fragment, useContext, useState } from "react"
 import { choicesFor, kindOf, kindsOf } from "./graph.js"
 import { Editor } from "./nodes.jsx"
+import { Icon, iconOf } from "./icons.jsx"
 import { settings, t } from "./settings.js"
 import { isTouch } from "./touch.jsx"
 import { copyAddress } from "./transfer.js"
@@ -28,7 +29,7 @@ export function Search({ label, choices, pick, cancel, empty, grouped }) {
       {found.map((choice, i) => <Fragment key={choice.value}>{grouped && choice.detail !== found[i - 1]?.detail && <li role="presentation" className="search-group">{choice.detail}</li>}<li role="option" aria-selected={i === at} title={choice.hint} className={choice.className}
         ref={element => { if (i === at && at) element?.scrollIntoView?.({ block: "nearest" }) }}
         onMouseEnter={() => setAt(i)} onClick={() => pick(choice.value)}>
-        <span className="flex-1">{choice.title}</span>{choice.note && <span className="opacity-70 whitespace-nowrap">{choice.note}</span>}<Count count={choice.count} /></li></Fragment>)}
+        {choice.icon && <Icon name={choice.icon} className="size-3.5 shrink-0 opacity-70" />}<span className="flex-1">{choice.title}</span>{choice.note && <span className="opacity-70 whitespace-nowrap">{choice.note}</span>}<Count count={choice.count} /></li></Fragment>)}
       {!found.length && <li className="opacity-70">{choices.length ? t("No result") : empty}</li>}
     </ul>
   </>
@@ -39,7 +40,7 @@ export function KindField({ id, type, value, role }) {
   const editor = useContext(Editor)
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
-  const kinds = kindsOf(role, editor)
+  const kinds = kindsOf(role, editor).filter(k => role !== "trigger" || !editor.inGroup).map(k => ({ ...k, icon: iconOf(k.type, k.start) }))
   const chosen = kinds.find(k => k.value === kindOf(type, value))
   if (type === role || open) return <Search grouped label={t("Choose")} choices={kinds} cancel={() => setOpen(false)} empty={t("None configured")} pick={next => {
     const kind = kinds.find(k => k.value === next)

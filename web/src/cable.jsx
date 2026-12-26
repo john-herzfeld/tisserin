@@ -11,8 +11,8 @@ let known = { of: "", ways: {}, places: {}, boxes: [] }
 function find(nodeLookup, edges) {
   const boxes = [], sockets = {}
   let dragged = false
-  for (const [id, { measured, dragging, internals: { positionAbsolute: { x, y }, handleBounds } }] of nodeLookup) {
-    if (!measured?.width || !handleBounds) continue
+  for (const [id, { type, measured, dragging, internals: { positionAbsolute: { x, y }, handleBounds } }] of nodeLookup) {
+    if (type === "note" || !measured?.width || !handleBounds) continue
     dragged ||= dragging
     boxes.push({ id, x, y, width: measured.width, height: measured.height })
     for (const h of handleBounds.source ?? []) sockets[`${id}:${h.id ?? ""}`] = [x + h.x + h.width, y + h.y + h.height / 2]

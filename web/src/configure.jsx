@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { api, when } from "./api.js"
+import { Uses } from "./home.jsx"
 import { Icon } from "./icons.jsx"
 import { settings, t } from "./settings.js"
 import { SharedSchema } from "./shared.jsx"
@@ -19,10 +20,10 @@ const SERVICES = { // title, what it brings, { setting: [label, what is used whe
   email: ["Email", "SMTP", { SMTP_HOST: [t("Server"), "smtp.example.com"], SMTP_PORT: ["Port", "587"], SMTP_USERNAME: [t("User"), ""], SMTP_FROM: [t("From"), "Tisserin <tisserin@example.com>"], SMTP_ALLOWED: [t("Allowed recipients"), t("All")] }] }
 const GENERAL = { TISSERIN_TIMEZONE: t("Time zone"), TISSERIN_DATA_LANG: t("Language of the texts written"), TISSERIN_TIMEOUT_MINUTES: t("Longest answer (minutes)"),
   TISSERIN_KEEP_DAYS: t("Runs kept (days)"), TISSERIN_WORKERS: t("Steps at once, for each worker"), TISSERIN_CALENDARS_SECONDS: t("Calendars read every (seconds)"), TISSERIN_NAMES: t("Names shown") }
+const ICONS = { general: "settings", agents: "agent", actions: "action", signals: "signal", calendars: "calendar", schemas: "schema", connections: "service", history: "history", deployment: "server" }
 const NAMED = Object.fromEntries(Object.values(SERVICES).flatMap(([title, , fields]) => Object.entries(fields).map(([key, [label]]) => [key, `${title}: ${label}`])))
 const what = name => GENERAL[name] ?? NAMED[name] ?? ({ SMTP_PASSWORD: `Email: ${t("Password")}` }[name] ?? name.replace(/^(\w)(\w+)_TOKEN$/, (_, a, b) => `${a}${b.toLowerCase()}: Token`))
 
-const Uses = ({ names }) => names.length ? <span className="inline-flex items-center gap-1.5" title={names.join("\n")} aria-label={`${t("Workflows that use it")}: ${names.length}`}><Icon name="workflow" />{names.length}</span> : "—"
 const Head = ({ title, note, children }) => <>
   <div className="flex items-center justify-between gap-2"><h1 className="card-title">{title}</h1>{children}</div>
   {note && <p className="text-sm opacity-70">{note}</p>}</>
@@ -262,7 +263,7 @@ export function Configure({ schemas, saveSchema, loadSchemas, changed }) {
   const Part = own[part] ?? Tools
   return <div className="config">
     {(!touch || !part) && <nav className="config-nav" aria-label={t("Settings")}>{groups.map(([title, items]) => <div key={title}>{title && <h2>{title}</h2>}
-      {items.map(([key, label, count]) => <button key={key} aria-current={part === key ? "page" : undefined} onClick={() => setPart(key)}>{label}<span>{count}{touch && <Icon name="next" />}</span></button>)}</div>)}</nav>}
+      {items.map(([key, label, count]) => <button key={key} aria-current={part === key ? "page" : undefined} onClick={() => setPart(key)}><Icon name={ICONS[key]} className="size-4 shrink-0" /><b>{label}</b><span>{count}{touch && <Icon name="next" />}</span></button>)}</div>)}</nav>}
     {touch && part && <button className="btn btn-ghost btn-sm justify-self-start -mx-2" onClick={() => setPart(null)}><Icon name="back" />{t("Settings")}</button>}
     {part && <div className="card bg-base-100 shadow-sm min-w-0"><div className="card-body">
       {!found.editable && <div role="alert" className="alert">{t("Set TISSERIN_KEY to change the settings here.")}</div>}

@@ -31,6 +31,8 @@ START, END, CATEGORY = "start", "end", "category:"
 # The nodes that work on a text: what "value" can be, and their sockets besides the text itself.
 TEXT = {"split": (("first", "last", "number", "all"), ("separator", "number")), "strip": (("both", "start", "end"), ("characters",)), "replace": (("",), ("find", "with")),
         "contains": (("", "case"), ("find",)), "length": (("characters", "words", "lines"), ()), "count": (("", "case"), ("find",))}
+DRAWN = ("note", "linked", "input", "output")  # for the editor: none of them is left in what the engine runs, see assembled()
+DOORS = ("input", "output")  # of a group: what its cables go through
 GATHER = ("union", "collect", "if", "math", "bool", "keyvalue", "tojson", *TEXT)  # these wait for all their cables
 OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END), "failure": (FAILED, RECOVERED)}  # the others have a single one, without a name
 FAILURE_FIELDS = ("workflow", "step", "error", "url")
@@ -38,7 +40,7 @@ EVENT_FIELDS = ("title", "category", "place", "start", "end", "calendar", "guest
 SET = "set."  # the socket of a field of an action: "set.subject"
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
 # A cable starts the node it reaches, except on "aggregate", "key", "value", "find"…, which only bring data.
-INPUTS = {**{kind: () for kind in (*TIMES, "button", "event", "failure", "signal", "alert", "kafka")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
+INPUTS = {**{kind: () for kind in (*TIMES, "button", "event", "failure", "signal", "alert", "kafka", "note", "linked", "input")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable", "output")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
 ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with|set\..+")
 SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\..+")  # sockets that take one cable
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
@@ -48,12 +50,13 @@ class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
     type: Literal["signal", "alert", "kafka", "cron", "date", "button", "event", "failure", "agent", "action", "prompt", "text", "integer", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview",
-                  "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable"]
+                  "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable", *DRAWN]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # failure: the number of a workflow, or "any";
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
     # prompt, text, json: the text; integer: the number; button: nothing; schema: a JSON Schema; logs: LogQL; metric: PromQL; foreach: how many items at most, empty for no limit; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
     # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2"; split, strip…: see TEXT, "case" being case sensitive.
+    # note: its text; linked: the number of a group; input, output: the name of a socket of the group they are in.
     value: str = Field("", max_length=100_000)
     # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes"; event: "before", in minutes; kafka: {field: path in the message};
     # keyvalue: "key", "value"; tojson: "key1", "value1"…, when no cable brings them; split, strip…: see TEXT; collect: "format", json or text; schema: "schema", the name of the shared one it follows; action: its settings. {{name}} is a field of what started the run.
@@ -102,7 +105,7 @@ class Node(BaseModel):
 
     @property
     def outputs(self) -> tuple[str, ...]:
-        return BRANCHES if self.type == "if" else OUTPUTS.get(self.type, ("",))
+        return () if self.type in ("note", "linked", "output") else BRANCHES if self.type == "if" else OUTPUTS.get(self.type, ("",))
 
     @property
     def calendar(self) -> str:
@@ -425,6 +428,77 @@ def next_time(kind: str, value: str, after: datetime | None = None) -> datetime 
         raise ValueError(str(error)) from error
 
 
+def loops(nodes: set[str], edges: list[Edge]) -> bool:
+    left = set(nodes)
+    while ready := {n for n in left if not any(e.source in left for e in edges if e.target == n)}:
+        left -= ready
+    return bool(left)
+
+
+INSIDE = "--"  # between the id of a linked group and that of a node it holds
+
+
+def inside(linked: str, node_id: str) -> str:
+    return f"{linked}{INSIDE}{node_id}"
+
+
+def outer(node_id: str) -> str:
+    """The node of the editor: the linked group, for what it holds."""
+    return node_id.partition(INSIDE)[0]
+
+
+def lost(drawing: Graph, linked: str, content: Graph) -> list[Edge]:
+    """The cables of a linked group that has not, or no longer, their socket."""
+    doors = {(n.type, n.id) for n in content.nodes if n.type in DOORS}
+    return [e for e in drawing.edges if e.target == linked and ("input", e.input) not in doors or e.source == linked and ("output", e.output) not in doors]
+
+
+def assembled(drawing: Graph, groups: dict[str, Graph]) -> Graph:
+    """What the engine runs: without the notes, and with the nodes of a group in place of its link. ValueError when it cannot be."""
+    if not any(n.type in DRAWN for n in drawing.nodes):
+        return drawing
+    ids, linked = {n.id for n in drawing.nodes}, {n.id: n for n in drawing.nodes if n.type == "linked"}
+    notes = {n.id for n in drawing.nodes if n.type == "note"}
+    if len(ids) != len(drawing.nodes):
+        raise ValueError(t("Two nodes have the same id."))
+    if any(e.source not in ids - notes or e.target not in ids - notes for e in drawing.edges):
+        raise ValueError(t("A cable leads to a missing node."))
+    if loops(ids, drawing.edges):
+        raise ValueError(t("The workflow loops."))
+    if any(n.type in DOORS for n in drawing.nodes):
+        raise ValueError(t("Only a group has inputs and outputs."))
+    nodes, doors, edges = [n for n in drawing.nodes if n.id not in notes and n.id not in linked], [], []
+    for node in linked.values():
+        if not (content := groups.get(node.value)):
+            raise ValueError(t("This group no longer exists."))
+        if lost(drawing, node.id, content):
+            raise ValueError(t("A cable leads to a missing node."))
+        for held in content.nodes:
+            if held.type in DOORS:
+                doors.append(inside(node.id, held.id))
+            elif held.type != "note":
+                nodes.append(held.model_copy(update={"id": inside(node.id, held.id), "off": held.off or node.off}))
+        edges += [e.model_copy(update={"source": inside(node.id, e.source), "target": inside(node.id, e.target)}) for e in content.edges]
+    for edge in drawing.edges:
+        edges.append(edge.model_copy(update={**({"source": inside(edge.source, edge.output), "output": ""} if edge.source in linked else {}),
+                                             **({"target": inside(edge.target, edge.input), "input": ""} if edge.target in linked else {})}))
+    for door in doors:  # what comes to it goes to where it leads
+        into = [e for e in edges if e.target == door]
+        edges = [new for e in edges if e.target != door for new in ([Edge(source=i.source, output=i.output, target=e.target, input=e.input) for i in into] if e.source == door else [e])]
+    if any(len(n.id) > 40 for n in nodes):
+        raise ValueError(t("The id of a node is too long."))
+    return Graph(nodes=nodes, edges=list({(e.source, e.output, e.target, e.input): e for e in edges}.values()))
+
+
+def group_error(content: Graph) -> str | None:
+    """Refused in a group, even unused."""
+    if any(n.type in ("linked", "trigger") or n.type not in (*DRAWN, *DRAFTS) and not INPUTS.get(n.type, ("",)) for n in content.nodes):
+        return t("A group holds neither a trigger nor another group.")
+    if any(INSIDE in n.id for n in content.nodes):
+        return t("The id of a node is too long.")
+    return next(iter(structure_errors(content)), None)
+
+
 def structure_errors(graph: Graph) -> list[str]:
     """Refused even for a draft: the editor makes nothing of the kind."""
     nodes = {n.id: n for n in graph.nodes}
@@ -443,10 +517,7 @@ def structure_errors(graph: Graph) -> list[str]:
     if len(set(single)) != len(single):
         return [t("A key or a value takes a single cable.")]
     # Aggregates count too: a union cannot wait for what it starts.
-    left = set(nodes)
-    while ready := {n for n in left if not any(e.source in left for e in graph.edges if e.target == n)}:
-        left -= ready
-    return [t("The workflow loops.")] if left else []
+    return [t("The workflow loops.")] if loops(set(nodes), graph.edges) else []
 
 
 def unchosen(schema: object) -> str:

@@ -1,8 +1,11 @@
 import { fromFlow } from "./graph.js"
+import { detach } from "./groups.js"
 import { t } from "./settings.js"
 
-/** Downloads what is on the screen. It holds texts and names of tools, no secret: those stay in the environment. */
-export function exported({ name, nodes, edges }) {
+/** Downloads what is on the screen. It holds texts and names of tools, no secret: those stay in the environment.
+    The groups it links do not exist elsewhere: their nodes are written instead. */
+export function exported({ name, ...drawn }) {
+  const { nodes, edges } = detach(drawn.nodes, drawn.edges, () => true)
   const content = JSON.stringify({ tisserin: 1, name, ...fromFlow(nodes, edges) }, null, 2)
   const link = document.createElement("a")
   link.href = URL.createObjectURL(new Blob([content], { type: "application/json" }))

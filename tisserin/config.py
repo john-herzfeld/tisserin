@@ -52,6 +52,9 @@ class Setting:
     first_line: bool = False  # left empty, it takes the first line of the text, which leaves the text
 
 
+ICONS = ("action", "mail", "message", "alert", "calendar", "note", "search")  # those of web/src/icons.jsx a plug-in can take
+
+
 @dataclass(frozen=True)
 class Target:
     """Where an agent or an action runs: a command, an address, a Kafka topic, or something built in."""
@@ -63,6 +66,7 @@ class Target:
     fields: dict[str, str] = field(default_factory=dict)  # kafka: what to send, when it is not the usual JSON
     # Plug-ins, and what is built in the same way.
     title: str = ""
+    icon: str = "action"  # one of ICONS
     form: dict[str, Setting] | None = None
     method: str = "POST"
     body: object = None  # http: the JSON to send, when it is not the usual one
@@ -224,19 +228,21 @@ def parse_plugin(slug: str, text: str) -> Target:
             return {str(key): filled(value) for key, value in found.items()}
         return [filled(value) for value in found] if isinstance(found, list) else re.sub(r"\$\{(\w+)\}", secret, found) if isinstance(found, str) else found
     try:
-        found = only(yaml.safe_load(text), {"name", "fields", "call", "output"}, "the file")
+        found = only(yaml.safe_load(text), {"name", "icon", "fields", "call", "output"}, "the file")
     except yaml.YAMLError as error:
         raise ValueError(" ".join(str(error).split())) from error
     fields = found.get("fields") or {}
     if not isinstance(found.get("name"), str) or not isinstance(fields, dict):
         raise ValueError("expected a name, fields and a call")
     form = {str(name): parse_setting(str(name), given) for name, given in fields.items()}
+    if (icon := found.get("icon", "action")) not in ICONS:
+        raise ValueError(f"icon: one of {', '.join(ICONS)}")
     if len(form) > 20 or sum(setting.first_line for setting in form.values()) > 1:
         raise ValueError("20 fields at most, and a single one that takes the first line")
     if found.get("output", "answer") not in ("answer", "text"):
         raise ValueError("output is answer or text")
     call = only(found.get("call"), {"url", "method", "headers", "json", "command", "env"}, "call")
-    known = {"title": found["name"].strip(), "form": form, "passes": found.get("output") == "text"}
+    known = {"title": found["name"].strip(), "icon": icon, "form": form, "passes": found.get("output") == "text"}
     if used := {m[1] for m in VARIABLE.finditer(str([call.get(k) for k in ("url", "json", "command")]))} - set(form) - GIVEN:
         raise ValueError(f"{', '.join(sorted(used))}: not in fields")
     if any(VARIABLE.search(str(call.get(name))) for name in ("headers", "env")):
@@ -340,7 +346,7 @@ def read() -> dict[str, object]:
     if SMTP:
         if "@" not in SMTP_FROM:
             raise ConfigError("SMTP_FROM: needed with SMTP_HOST, such as Tisserin <tisserin@example.com>")
-        ACTIONS["tisserin.email"] = Target("email", title="Email", passes=True, form={
+        ACTIONS["tisserin.email"] = Target("email", title="Email", icon="mail", passes=True, form={
             "to": Setting("To"), "subject": Setting("Subject", default="", first_line=True)})
     PLUGINS, PLUGIN_PROBLEMS = read_plugins(Path(env("TISSERIN_PLUGINS", "plugins")))
     ACTIONS |= PLUGINS

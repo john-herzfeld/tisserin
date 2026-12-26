@@ -1157,6 +1157,88 @@ def test_a_workflow_that_fails_is_said_once(client):
     assert [e["text"] for e in activation_errors(Graph.model_validate(graph({"f": ("failure", ""), "a": ("agent", name)}, "f:failed>a")))] == ["Choose a workflow."]
 
 
+def group(client, name, g, status=201):
+    answer = client.post("/api/groups", json={"name": name, "graph": g})
+    assert answer.status_code == status, answer.text
+    return answer.json()["id"] if status == 201 else answer.json()["detail"]["message"]
+
+
+def saved_group(client, number, g, status=204):
+    now = next(x for x in client.get("/api/groups").json() if x["id"] == number)
+    answer = client.put(f"/api/groups/{number}", json={"name": now["name"], "version": now["version"], "graph": g})
+    assert answer.status_code == status, answer.text
+    return "" if status == 204 else answer.json()["detail"]["message"]
+
+
+def test_a_linked_group_is_shared(client):
+    """What it holds runs in every workflow that links it, and a change goes to all of them."""
+    name, then = agent(), agent()
+    held = graph({"in": ("input", "Report"), "a": ("agent", name), "note": ("note", "Here"), "out": ("output", "")}, "in>a", "a>out")
+    number = group(client, "Sum up", held)
+    around = lambda *more: graph({"b": ("button", ""), "p": ("prompt", "Go"), "n": ("note", "Mine"), "g": ("linked", str(number)), "z": ("agent", then)}, "b>p", "p>g@in", "g:out>z", *more)  # noqa: E731
+    one, two = (save(client, around(), name=n).json() for n in ("One", "Two"))
+    assert {n["type"] for n in one["graph"]["nodes"]} == {"button", "prompt", "note", "linked", "agent"}, "the editor gets what it draws"
+    assert next(g for g in client.get("/api/groups").json() if g["id"] == number)["workflows"] == ["One", "Two"]
+
+    def run(w, by, count):
+        assert client.post(f"/api/workflows/{w['id']}/runs", json={"node": "b"}).status_code == 201
+        until(lambda: len(REQUESTS.get(by, [])) == count)
+        finish(client, id=REQUESTS[by][-1]["id"], status="done", result="short")
+    run(one, name, 1)
+    assert REQUESTS[name][0]["text"] == "Go" and REQUESTS[name][0]["id"].endswith(":g--a")
+    assert received(then)[0][0] == "short"
+
+    other = agent()
+    changed = graph({"in": ("input", "Report"), "a": ("agent", other), "out": ("output", "")}, "in>a", "a>out")
+    saved_group(client, number, changed)
+    run(two, other, 1)
+    run(one, other, 2)
+    assert client.get(f"/api/workflows/{one['id']}").json()["version"] == one["version"], "an open tab can still be saved"
+
+    assert "One" in saved_group(client, number, graph({"in": ("input", "Report"), "a": ("agent", other)}, "in>a"), 422)
+    assert "One: " in saved_group(client, number, graph({"in": ("input", "Report"), "a": ("agent", "gone"), "out": ("output", "")}, "in>a", "a>out"), 422)
+    assert client.delete(f"/api/groups/{number}").status_code == 409
+    for w in (one, two):
+        client.put(f"/api/workflows/{w['id']}", json={"name": w["name"], "version": w["version"], "enabled": False, "graph": around()})
+    saved_group(client, number, graph({"in": ("input", "Report"), "a": ("agent", other)}, "in>a"))
+    now = client.get(f"/api/workflows/{one['id']}").json()
+    assert len(now["graph"]["edges"]) == 2 and now["version"] == one["version"] + 2, "off: the cable without a socket is gone"
+    for w in (one, two):
+        client.delete(f"/api/workflows/{w['id']}")
+    assert client.delete(f"/api/groups/{number}").status_code == 204
+
+
+def test_what_a_group_refuses(client):
+    assert "trigger" in group(client, "X", graph({"b": ("button", ""), "a": ("agent", "echo")}, "b>a"), 422)
+    assert "group" in group(client, "X", graph({"g": ("linked", "1")}), 422)
+    number = str(group(client, "Two agents", graph({"i": ("input", ""), "a": ("agent", "echo"), "b": ("agent", "gone"), "o": ("output", "")}, "i>a", "a>b", "b>o")))
+    w = graph({"c": ("button", ""), "p": ("prompt", "Go"), "g": ("linked", number)}, "c>p", "p>g@i")
+    assert (refused := save(client, w)).status_code == 422 and [e["node"] for e in refused.json()["detail"]["errors"]] == ["g"], "said on the link"
+    assert save(client, graph({"p": ("prompt", "Go"), "g": ("linked", number)}, "p>g@x"), False).status_code == 400
+    assert save(client, graph({"p": ("prompt", "Go"), "i": ("input", "")}), False).status_code == 400
+    assert save(client, graph({"g": ("linked", "999999")}), False).status_code == 400
+    assert save(client, graph({"g": ("linked", number), "a": ("agent", "echo")}, "g:o>a", "a>g@i"), False).status_code == 400, "a loop"
+    layout = {"n": {"x": 1, "y": 2, "width": 300, "height": 90}}
+    made = client.post("/api/workflows", json={"name": "Noted", "graph": graph({"n": ("note", "Hello")}), "layout": layout}).json()
+    assert made["graph"]["nodes"][0]["value"] == "Hello" and made["layout"]["n"]["width"] == 300
+
+
+def test_a_shared_schema_in_a_group(client):
+    schema = lambda key: json.dumps({"type": "object", "properties": {key: {"type": "string"}}})  # noqa: E731
+    name = f"s{uuid.uuid4().hex[:6]}"
+    assert client.put(f"/api/schemas/{name}", json={"content": schema("end")}).status_code == 200
+    held = with_params(graph({"i": ("input", ""), "s": ("schema", schema("end")), "u": ("union", ""), "a": ("agent", "echo"), "o": ("output", "")}, "i>u@trigger", "s>u@aggregate", "u>a", "a>o"), "s", schema=name)
+    number = group(client, "Asks", held)
+    w = save(client, with_params(graph({"c": ("button", ""), "p": ("prompt", "Go"), "g": ("linked", str(number)), "k": ("keyvalue", "get"), "z": ("agent", "echo")}, "c>p", "p>g@i", "g:o>k", "k>z"), "k", key="end")).json()
+    [effect] = client.put(f"/api/schemas/{name}", json={"content": schema("until"), "version": 1, "renamed": [{"path": ["end"], "name": "until"}]}).json()
+    assert effect["renamed"] == ["until"]
+    now = client.get(f"/api/workflows/{w['id']}").json()
+    assert next(n for n in now["graph"]["nodes"] if n["id"] == "k")["params"] == {"key": "until"}
+    kept = next(g for g in client.get("/api/groups").json() if g["id"] == number)["graph"]
+    assert "until" in next(n for n in kept["nodes"] if n["id"] == "s")["value"]
+    assert client.delete(f"/api/schemas/{name}").status_code == 409
+
+
 def off(g, *nodes):
     for node in g["nodes"]:
         node["off"] = node["id"] in nodes

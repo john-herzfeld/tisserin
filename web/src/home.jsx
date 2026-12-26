@@ -1,7 +1,7 @@
 import { when } from "./api.js"
 import { weekday } from "./fields.jsx"
 import { FOLDER } from "./graph.js"
-import { Icon } from "./icons.jsx"
+import { Icon, iconOf } from "./icons.jsx"
 import { local, parseCron } from "./schedule.js"
 import { settings, t } from "./settings.js"
 
@@ -33,8 +33,12 @@ function startOf({ type, value }) {
   return t("By hand")
 }
 function startsOf(starts) {
-  const byItself = starts.filter(s => s.type !== "button"), found = [...new Set((byItself.length ? byItself : [{ type: "button" }]).map(startOf))]
-  return [found.slice(0, STARTS).join(", "), found.length > STARTS && `+${found.length - STARTS}`].filter(Boolean).join(" ")
+  const byItself = starts.filter(s => s.type !== "button")
+  return [...new Map((byItself.length ? byItself : [{ type: "button", value: "" }]).map(s => [startOf(s), iconOf(s.type)]))]
+}
+function Starts({ of }) {
+  const found = startsOf(of)
+  return <small className="home-starts" title={found.map(([text]) => text).join(", ")}>{found.slice(0, STARTS).map(([text, icon]) => <span key={text}><Icon name={icon} className="size-3.5 shrink-0" />{text}</span>)}{found.length > STARTS && `+${found.length - STARTS}`}</small>
 }
 
 /** The moment in the configured time zone: { day: "2026-12-26", time: "09:00", ahead: days from today }. */
@@ -63,15 +67,18 @@ function Health({ health: { database, engines, workers, places, busy, waiting, i
 const Bars = ({ runs }) => <span className="home-bars" role="img" aria-label={`${t("Last runs")}: ${runs.map(s => STATUS[s]).join(", ") || t("None")}`}>
   {[...Array(BARS - runs.length).fill("none"), ...runs].map((status, i) => <i key={i} className={`is-${status}`} title={STATUS[status]} />)}</span>
 
+/** How many workflows use something, and which. */
+export const Uses = ({ names }) => names.length ? <span className="inline-flex items-center gap-1.5" title={names.join("\n")} aria-label={`${t("Workflows that use it")}: ${names.length}`}><Icon name="workflow" />{names.length}</span> : "—"
+
 /** The first page: what is wrong, the health, the workflows, what comes and what ran. */
 export function Home({ found, problem, busy, open, create, load, turn, retry }) {
-  const { health, workflows = [], failed = [], coming = [], last = [] } = found ?? {}
+  const { health, workflows = [], failed = [], groups = [], coming = [], last = [] } = found ?? {}
   const days = Map.groupBy(coming.map(c => ({ ...c, at: moment(c.next_at) })), c => c.at.day)
   const Name = ({ of, className = "" }) => <button className={`home-open truncate ${className}`} title={of.name} onClick={() => open(of.workflow_id ?? of.id)}>{of.name}</button>
   return <div className="home">
     <div className="flex items-center gap-2">
       <h1 className="text-xl font-semibold flex-1">Workflows</h1>
-      <label className="btn btn-sm btn-ghost">{t("Import")}
+      <label className="btn btn-sm btn-ghost"><Icon name="upload" />{t("Import")}
         <input type="file" accept=".json,application/json" className="sr-only" aria-label={t("Import")} onChange={event => {
           const [file] = event.target.files
           event.target.value = "" // the same file can be chosen again
@@ -87,13 +94,15 @@ export function Home({ found, problem, busy, open, create, load, turn, retry }) 
       {run.nodes.length > 0 && <button className="btn btn-sm" title={t("Only what failed, with the same input")} disabled={busy} onClick={() => retry(run)}>{t("Retry")}</button>}</div>)}
     {health && <Health health={health} />}
     {!found ? !problem && <p>{t("Loading…")}</p> : health.database !== null && <div className="home-parts">
-      <div className="home-box">{!workflows.length ? <p className="p-4">{t("No workflow")}</p> : workflows.map(w => <div key={w.id} className={`home-line ${w.enabled ? "" : "is-off"}`}>
+      <div className="grid gap-5 min-w-0"><div className="home-box">{!workflows.length ? <p className="p-4">{t("No workflow")}</p> : workflows.map(w => <div key={w.id} className={`home-line ${w.enabled ? "" : "is-off"}`}>
         <span className="home-icon"><Icon name="workflow" /></span>
-        <span className="home-name"><Name of={w} className="font-semibold" /><small className="truncate" title={startsOf(w.starts)}>{startsOf(w.starts)}</small></span>
+        <span className="home-name"><Name of={w} className="font-semibold" /><Starts of={w.starts} /></span>
         <Bars runs={w.runs} />
         <span className="home-next" title={w.next_at ? when(w.next_at) : undefined}>{w.next_at ? soon(w.next_at) : "—"}</span>
         <input type="checkbox" className="toggle toggle-success toggle-sm" aria-label={t("{name}: on", { name: w.name })} checked={w.enabled} disabled={busy} onChange={() => turn(w)} />
       </div>)}</div>
+      {groups.length > 0 && <section><h2 className="font-semibold mb-2">{t("Groups")}</h2><div className="home-box">{groups.map(g => <div key={g.id} className="home-line is-group">
+        <span className="home-icon is-group"><Icon name="group" /></span><button className="home-open truncate font-semibold" onClick={() => open(`group-${g.id}`)}>{g.name}</button><Uses names={g.workflows} /></div>)}</div></section>}</div>
       <div className="home-side">
         <section className="home-box"><h2>{t("Coming up")}</h2>{!coming.length ? <p className="home-note">{t("Nothing planned")}</p>
           : [...days].map(([day, items]) => <div key={day}><h3>{dayOf(items[0].at, "long")}</h3><ul>{items.map((c, i) => <li key={i}><time>{c.at.time}</time><Name of={c} /></li>)}</ul></div>)}</section>
