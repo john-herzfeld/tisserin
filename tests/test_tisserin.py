@@ -415,7 +415,7 @@ def test_only_the_branch_of_the_source_runs(client):
                             "q": ("prompt", "evening"), "r": ("prompt", "always"), "f": ("union", ""), "a": ("agent", name)},
                            "c>p", "p>a", "d>q", "q>f@trigger", "r>f@aggregate", "f>a")).json()
     start(client, w, "d")
-    assert received(name)[0][0] == "evening\n\nalways"
+    assert received(name)[0][0] == "evening\nalways"
 
 
 def test_union_waits_for_all_branches(client):

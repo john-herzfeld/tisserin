@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 import httpx
 
-from . import config, databases, failures, kafka, mail, monitoring
+from . import config, databases, kafka, mail, monitoring
 from .config import Target
 from .i18n import t
 from .queues import Answer, Task, parse_answer
@@ -150,6 +150,7 @@ def message(task: Task, target: Target) -> None:
 
 
 def retry(task: Task, _: Target) -> Answer:
+    from . import failures  # only here: the rest of a worker knows nothing of workflows
     failures.retry(task.context.get("run", ""))
     return Answer()
 
