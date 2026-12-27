@@ -15,6 +15,7 @@
   "Untitled": "Sans titre",
   "{alert} silenced for {hours} h": "{alert} en sourdine pour {hours} h",
   "{workflow} failed": "{workflow} a échoué",
+  "{workflow} succeeded": "{workflow} a réussi",
   "{workflow} works again": "{workflow} remarche",
   "… and {count} more series": "… et {count} autres séries"
 }

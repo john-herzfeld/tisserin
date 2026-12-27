@@ -129,12 +129,12 @@ export function CronField({ value, onChange }) {
   </>
 }
 
-/** The workflow whose failures are waited for. */
+/** The workflow whose end is waited for. */
 export function FailureField({ value, onChange, own, workflows }) {
   const others = workflows.filter(w => w.id !== own)
   return <select className="select select-sm w-full nodrag" aria-label={t("Workflow")} value={value} onChange={event => onChange(event.target.value)}>
     <option value={ANY}>{t("Any workflow")}</option>
-    {others.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+    {others.map(w => <option key={w.id} value={w.id}>{w.name} · #{w.id}</option>)}
     {value !== ANY && !others.some(w => String(w.id) === value) && <option value={value}>{t("Removed")}</option>}
   </select>
 }

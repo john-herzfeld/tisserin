@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 
 
-from tisserin import app as web, config, db, engine, mail, monitoring, queues, sso, triggers
+from tisserin import app as web, config, db, engine, failures, mail, monitoring, queues, sso, triggers
 from tisserin.__main__ import main
 from tisserin.config import ZONE, Target
 from tisserin.graph import holds_something, Graph, Node, activation_errors, as_value, calculate, key_value, meets, next_time, structure_errors, value_error, rework
@@ -1166,6 +1166,57 @@ def test_a_workflow_that_fails_is_said_once(client):
     answer = client.post(f"/api/workflows/{one['id']}/runs", json={"node": "f", "output": "failed"})
     assert answer.status_code == 201 and until(lambda: len(first(one)) == 3 and first(one)[-1]).startswith("Daily failed")
     assert [e["text"] for e in activation_errors(Graph.model_validate(graph({"f": ("failure", ""), "a": ("agent", name)}, "f:failed>a")))] == ["Choose a workflow."]
+
+
+def test_a_workflow_starts_when_another_ends(client):
+    """At every end, or every success, with its result; and what an agent repaired is done again, once."""
+    name, next_one, repairer = agent(), agent(), agent()
+    watched = save(client, graph({"b": ("button", ""), "p": ("prompt", "Go"), "a": ("agent", name), "z": ("preview", "")}, "b>p", "p>a", "a>z"), name="Daily").json()
+    number = str(watched["id"])
+    after = with_params(graph({"f": ("failure", number), "t": ("action", "tickets.create"), "a": ("agent", next_one)}, "f:succeeded>a", "f:finished>t"), "t", project="{{workflow}}-{{status}}")
+    chained = save(client, after, name="Chained").json()
+    repair = save(client, graph({"f": ("failure", number), "a": ("agent", repairer), "r": ("action", "tisserin.retry"), "z": ("preview", "")}, "f:failed>a", "a>r", "r>z"), name="Repair").json()
+    status = lambda w: [r["status"] for r in db.query("SELECT status FROM runs WHERE workflow_id = %s ORDER BY created_at", w["id"])]  # noqa: E731
+    starts = lambda w: [r["output"] for r in db.query("SELECT output FROM runs WHERE workflow_id = %s ORDER BY created_at, output", w["id"])]  # noqa: E731
+    go = lambda: client.post(f"/api/workflows/{number}/runs", json={"node": "b", "output": ""}).status_code  # noqa: E731
+
+    assert go() == 201
+    finish(client, id=received(name)[0][1], result="All is well")
+    text, step = received(next_one)[0]
+    assert text == "All is well" and sorted(starts(chained)) == ["finished", "succeeded"] and not starts(repair)
+    finish(client, id=step, result="ok")
+
+    go()
+    broken = received(name, 2)[1][1]
+    finish(client, id=broken, error="disk full")
+    text, step = received(repairer)[0]
+    assert text.startswith("Daily failed\nOn ") and "disk full" in text
+    finish(client, id=step, result="Disk emptied")
+    assert received(name, 3)[2] == ("Go", broken), "the same step, in the same run"
+    assert outputs(client, runs(client, repair, 1, "done")[0])[-1] == "Disk emptied", "the report goes on"
+    finish(client, id=broken, result="Better")
+    assert received(next_one, 2)[1][0] == "Better"
+    until(lambda: status(watched) == ["done", "done"])
+
+    # Repaired, but it fails again: nothing starts over, and the same run is not done a third time.
+    go()
+    broken = received(name, 4)[3][1]
+    finish(client, id=broken, error="disk full")
+    finish(client, id=received(repairer, 2)[1][1], result="Tried")
+    received(name, 5)
+    finish(client, id=broken, error="disk full")
+    until(lambda: status(watched)[-1] == "failed")
+    settled()
+    assert len(starts(repair)) == 2
+    with pytest.raises(ValueError, match="already done once"):
+        failures.retry(broken.split(":")[0])
+    with pytest.raises(ValueError):
+        failures.retry("")
+
+    problems = lambda g: [e["text"] for e in activation_errors(Graph.model_validate(g))]  # noqa: E731
+    assert "Needs a Workflow trigger." in problems(graph({"b": ("button", ""), "p": ("prompt", "x"), "r": ("action", "tisserin.retry")}, "b>p", "p>r"))
+    assert save(client, graph({"f": ("failure", "any"), "a": ("agent", name)}, "f:succeeded>a")).status_code == 400
+    assert client.post(f"/api/workflows/{chained['id']}/runs", json={"node": "f", "output": "succeeded"}).status_code == 201
 
 
 def group(client, name, g, status=201):

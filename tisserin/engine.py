@@ -12,7 +12,7 @@ from psycopg import InterfaceError, OperationalError
 
 from . import calendars, config, db, failures, orders, queues, watches
 from .config import ALERT
-from .graph import ANY, FAILED, FIELDS, FIRING, MAX_HELD, NOW, ON_TRIGGER, READ, RECOVERED, RESOLVED, SET, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, holds_something, items, key_value, meets, merge, next_time, rework, timestamp, together
+from .graph import ANY, FAILED, FIELDS, FINISHED, FIRING, MAX_HELD, NOW, ON_TRIGGER, READ, RECOVERED, RESOLVED, SET, SUCCEEDED, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, holds_something, items, key_value, meets, merge, next_time, rework, timestamp, together
 from .i18n import said, t
 from .queues import Answer, parse_answer
 from .service import Service
@@ -428,7 +428,7 @@ class Progress:
 
 
 def ended(conn, run_id: str, workflow_id: int, status: str) -> None:
-    """For the workflows that wait for a failure. Dealt with apart: this run may still go on, or not be kept."""
+    """For the workflows that wait for the end of another. Dealt with apart: this run may still go on, or not be kept."""
     queues.post(conn, "ended", {"id": run_id, "workflow_id": workflow_id, "status": status}, f"workflow:{workflow_id}")
 
 
@@ -624,17 +624,18 @@ def on_signal(conn, content: dict) -> None:
 
 
 def on_ended(conn, content: dict) -> None:
-    """A run is over. A workflow that fails, or works again, starts those that wait for that; never itself, nor what led to it."""
+    """A run is over: it starts the workflows that wait for that; never its own, nor what led to it. A failure is said once, until it works again."""
     run = conn.execute("SELECT ancestors FROM runs WHERE id = %s", (content["id"],)).fetchone()
-    if not run or not failures.changed(conn, content["workflow_id"], content["status"]):
+    if not run or not conn.execute("SELECT 1 FROM workflows WHERE id = %s AND enabled AND deleted_at IS NULL", (content["workflow_id"],)).fetchone():
         return
-    output, ancestors = FAILED if content["status"] == "failed" else RECOVERED, [*run["ancestors"], content["workflow_id"]]
-    found = conn.execute("""SELECT t.workflow_id, t.node_id, w.graph FROM triggers t JOIN workflows w ON w.id = t.workflow_id
-                            WHERE t.type = 'failure' AND t.value = %s AND t.workflow_id <> ALL(%s::bigint[])""", (output, ancestors)).fetchall()
-    message = failures.message(conn, content["id"], output) if found else None
-    for trigger in found if message else []:
+    failed, ancestors = content["status"] == "failed", [*run["ancestors"], content["workflow_id"]]
+    outputs = [FINISHED] + [SUCCEEDED] * (not failed) + [FAILED if failed else RECOVERED] * failures.changed(conn, content["workflow_id"], content["status"])
+    found = conn.execute("""SELECT t.workflow_id, t.node_id, t.value, w.graph FROM triggers t JOIN workflows w ON w.id = t.workflow_id
+                            WHERE t.type = 'failure' AND t.value = ANY(%s) AND t.workflow_id <> ALL(%s::bigint[])""", (outputs, ancestors)).fetchall()
+    for trigger in found:
         if Graph.model_validate(trigger["graph"]).node(trigger["node_id"]).value in (ANY, str(content["workflow_id"])):
-            start_run(conn, trigger["workflow_id"], trigger["graph"], trigger["node_id"], signal=output, output=message["text"], context=variables([message]), ancestors=ancestors)
+            message = failures.message(conn, content["id"], trigger["value"])
+            start_run(conn, trigger["workflow_id"], trigger["graph"], trigger["node_id"], signal=trigger["value"], output=message["text"], context=variables([message]), ancestors=ancestors)
 
 
 DEAL = {"ended": on_ended, "run": on_run, "retry": on_retry, "launch": on_launch, "answer": on_answer, "later": on_later, "finished": on_finished, "topic": on_topic, "message": on_message, "signal": on_signal}

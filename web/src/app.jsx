@@ -5,7 +5,7 @@ import { createPortal } from "react-dom"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
 import { cableUnder, edgeTypes } from "./cable.jsx"
-import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, firstOutput, fromFlow, groupOf, inputsOf, isQuery, link, NOTE, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
+import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, firstOutput, fromFlow, groupOf, inputsOf, isQuery, link, NOTE, outputsOf, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
 import { drafts, dropDraft, keepDraft, withDraft } from "./drafts.js"
 import { canRedo, canUndo, redo, remember, undo } from "./history.js"
 import { detach, groupable, grouped, isWithin, loadGroups, newId, unfold } from "./groups.js"
@@ -61,8 +61,8 @@ function follow(tab, name, content, effect) {
 function connected(edges, id, nodes, change) {
   const node = nodes.find(n => n.id === id)
   if (!node || change.value === undefined && !(isQuery(node.type) && change.params)) return edges
-  const inputs = inputsOf({ ...node, data: { ...node.data, ...change } })
-  return edges.filter(e => e.target !== id || (e.targetHandle ?? "") in inputs)
+  const inputs = inputsOf({ ...node, data: { ...node.data, ...change } }), outputs = outputsOf(node.type, change.value ?? node.data.value)
+  return edges.filter(e => (e.target !== id || (e.targetHandle ?? "") in inputs) && (e.source !== id || (e.sourceHandle ?? "") in outputs))
 }
 
 function remembered() {
@@ -554,6 +554,8 @@ export function App() {
   }, [shape, runs, offer])
   const editor = useMemo(() => tab && {
     own: tab.id, inGroup: !!tab.group, openGroup: value => openRef.current(`group-${value}`), unlink: id => patch(tab.id, t => detach(t.nodes, t.edges, n => n.id === id)), agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, schemas, saveSchema, busy, launch: (...args) => launchRef.current(...args),
+    // By the first of its outputs that leads somewhere.
+    leaves: (id, type, value) => Object.keys(outputsOf(type, value)).find(o => tab.edges.some(e => e.source === id && (e.sourceHandle ?? "") === o)) ?? firstOutput(type, value),
     known, errors,
     lastFor, steps: Object.fromEntries(tab.nodes.map(n => [n.id, progressOf(lastFor(n.id)?.steps.filter(s => isWithin(s.node_id, n.id)) ?? [])])),
     counts: Object.fromEntries(tab.edges.map(e => [e.id, passed(e.id)])),

@@ -28,8 +28,8 @@ def prepare(task_id: str, run_id: str, node: Node, text: str, context: dict[str,
     for name in target.datetimes:
         if params.get(name) and not config.is_moment(params[name]):
             raise ValueError(t("{name}: {value} is not a date and time.", name=name, value=params[name][:50]))
-    # The two things Tisserin does in Grafana are about the alert that started the run.
-    return Task(task_id, node.type, node.value, text, params, context if target.kind == "grafana" else {}, run_id), target.kind == "kafka"
+    # What Tisserin does in Grafana is about the alert that started the run, and a retry about the run that did.
+    return Task(task_id, node.type, node.value, text, params, context if target.kind in ("grafana", "retry") else {}, run_id), target.kind == "kafka"
 
 
 def values(node: Node, context: dict[str, str], brought: dict[str, str]) -> dict[str, str]:

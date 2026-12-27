@@ -685,7 +685,7 @@ def start(workflow_id: int, body: Start):
         workflow = find(conn, workflow_id)
         graph = Graph.model_validate(workflow["graph"])
         node = next((n for n in graph.nodes if n.id == body.node), None)
-        if not node or body.output not in OUTPUTS.get(node.type, ("",)) or not (
+        if not node or body.output not in node.outputs or not (
                 node.type in ("signal", "kafka", "dbrows", "button", *OUTPUTS, *TIMES) or graph.static(node)):
             raise refuse(400, t("Only a signal, a time, or data nothing starts can be run."))
         path = graph.reachable(node.id, body.output)
@@ -698,7 +698,7 @@ def start(workflow_id: int, body: Start):
         replayed = node.type in ("signal", "kafka", "dbrows", *OUTPUTS)
         signal = None if not replayed or errors else calendars.sample(conn, node) if node.type == "event" else failures.sample(conn, node, body.output) if node.type == "failure" else ask(config.title(node.value) if node.type == "dbrows" else "Kafka", last_signal, node, body.output)
         if replayed and not signal and not errors:
-            errors.append({"node": node.id, "text": t("No such event in the calendar.") if node.type == "event" else t("No message in this topic.") if node.type == "kafka" else t("No row in this table.") if node.type == "dbrows" else t("No failure to replay.") if node.type == "failure" else t("Nothing received in 30 days: nothing to replay.")})
+            errors.append({"node": node.id, "text": t("No such event in the calendar.") if node.type == "event" else t("No message in this topic.") if node.type == "kafka" else t("No row in this table.") if node.type == "dbrows" else t("No run to replay.") if node.type == "failure" else t("Nothing received in 30 days: nothing to replay.")})
         if errors:
             raise refuse(422, t("Cannot run from this node."), for_editor(errors))
         return {"id": triggers.start(conn, workflow_id, workflow["graph"], node.id, body.output, signal, variables([signal]) if signal else {})}
@@ -750,12 +750,9 @@ def cancel_run(run_id: UUID):
 def retry_run(run_id: UUID, body: Retry):
     """Does again what failed at a node, in the same run: what succeeded is not touched."""
     with db.pool.connection() as conn:
-        if not conn.execute("""SELECT 1 FROM runs r JOIN workflows w ON w.id = r.workflow_id AND w.deleted_at IS NULL
-                               JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = %s AND n.node->>'type' = ANY(%s)
-                               WHERE r.id = %s AND r.status IN ('running', 'failed') AND EXISTS (SELECT 1 FROM steps WHERE run_id = r.id AND node_id = %s AND status = 'failed')""",
-                            (body.node, ["agent", "action", "dbwrite", *READ], run_id, body.node)).fetchone():
+        if body.node not in failures.to_retry(conn, str(run_id)):
             raise refuse(409, t("Nothing to retry here."))
-        queues.post(conn, "retry", {"id": str(run_id), "node": body.node}, f"run:{run_id}")
+        failures.ask_again(conn, str(run_id), body.node)
 
 
 def last_signal(node: Node, output: str) -> dict | None:

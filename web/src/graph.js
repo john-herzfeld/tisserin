@@ -37,7 +37,7 @@ export const TYPES = {
   date: { label: t("Date"), family: "trigger", inputs: {} },
   button: { label: t("Button"), family: "trigger", inputs: {} },
   event: { label: t("Event"), family: "trigger", inputs: {} },
-  failure: { label: t("Workflow failed"), family: "trigger", inputs: {} },
+  failure: { label: t("Workflow"), family: "trigger", inputs: {} },
   agent: { label: t("Agent"), family: "actionable", inputs: ACTIVATED },
   action: { label: t("Action"), family: "actionable", inputs: ACTIVATED },
   alert: { label: t("Alert"), family: "trigger", inputs: {} },
@@ -123,7 +123,7 @@ const isSingle = ({ type, data }, handle) => type === "linked" ? !!groupOf(data.
 
 export const GRAFANA = "grafana"
 export const FOLDER = "folder:"
-export const outputsOf = (type, value) => ({ note: {}, output: {}, linked: type === "linked" ? socketsOf("output", groupOf(value)) : null, alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, failure: { failed: t("Failed"), recovered: t("Works again") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
+export const outputsOf = (type, value) => ({ note: {}, output: {}, linked: type === "linked" ? socketsOf("output", groupOf(value)) : null, alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, failure: { ...value !== ANY && { finished: t("Finished"), succeeded: t("Succeeded") }, failed: t("Failed"), recovered: t("Works again") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
 export const firstOutput = (type, value) => Object.keys(outputsOf(type, value))[0]
 export const isData = type => ["prompt", "text", "integer", "json", "schema", "logs", "metric", "dbread"].includes(type)
 export const appOf = name => name.split(".")[0]
@@ -132,7 +132,7 @@ export const familyOf = type => TYPES[type].family
 
 const CATEGORY = "category:"
 const EVENT_FIELDS = ["title", "category", "place", "start", "end", "calendar", "guests", "url", "description"]
-const FAILURE_FIELDS = ["workflow", "step", "error", "url"]
+const FAILURE_FIELDS = ["workflow", "status", "step", "error", "url", "run"]
 export const ANY = "any" // workflow
 /** The next time among events; "" when all are past. */
 const nextOf = events => { const at = events.map(e => e.at).filter(at => new Date(at) > Date.now()).sort((a, b) => new Date(a) - new Date(b))[0]; return at ? when(at) : "" }
@@ -174,7 +174,7 @@ export function variables(nodes, signals, rules) {
   return [...new Map(found.map(field => [field.name, field])).values()]
 }
 
-const madeBy = ({ app, name }) => name === "tisserin.email" ? "Tisserin" : app === GRAFANA ? "Grafana" : t("Your apps")
+const madeBy = ({ app, name }) => app === "tisserin" ? "Tisserin" : app === GRAFANA ? "Grafana" : t("Your apps")
 /** What was declared says which application it is of; a plug-in has its own title. */
 const withApp = item => item.form ? item : { ...item, label: `${appName(item.app)} · ${item.label}` }
 /** What a Trigger, a Source or an Actionable can be: [{ value, type, start, title, detail }]. start: the first value of the node; detail: the group. */
@@ -184,7 +184,7 @@ export function kindsOf(role, { agents, signals, actions }) {
   const named = (type, list, group) => list.map(item => ({ value: `${type}:${item.name ?? item.slug}`, type, start: item.name ?? item.slug, title: item.label ?? item.name, detail: group(item), hint: item.topic }))
   const found = {
     trigger: () => [kind("cron", t("Every day, week…"), t("Time"), "0 9 * * *"), kind("date", t("On a date"), t("Time"), morning({ in: 1 })), kind("button", t("Button"), t("By hand")),
-      kind("failure", t("Workflow failed"), "Tisserin", ANY),
+      kind("failure", t("Workflow"), "Tisserin", ANY),
       ...settings.calendars.length ? [kind("event", t("Calendar event"), t("Time"))] : [],
       ...settings.alerts ? [kind("alert", t("Alert"), "Grafana")] : [], ...settings.kafka ? [kind("kafka", t("Message of a topic"), "Kafka")] : [],
       ...settings.databases.length ? [kind("dbrows", t("New rows"), t("Database"), settings.databases[0].slug)] : [],

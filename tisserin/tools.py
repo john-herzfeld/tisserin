@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 
 import httpx
 
-from . import config, databases, kafka, mail, monitoring
+from . import config, databases, failures, kafka, mail, monitoring
 from .config import Target
 from .i18n import t
 from .queues import Answer, Task, parse_answer
@@ -71,7 +71,7 @@ class Tools:
             target = (config.AGENTS if task.tool == "agent" else config.ACTIONS).get(task.name)
             if not target:
                 raise ValueError(f"{task.name}: {t('no longer configured')}")
-            return {"command": self.command, "http": self.http, "kafka": message, "grafana": grafana, "email": email}[target.kind](task, target)
+            return {"command": self.command, "http": self.http, "kafka": message, "grafana": grafana, "email": email, "retry": retry}[target.kind](task, target)
         except (httpx.ConnectError, httpx.ConnectTimeout, databases.Unreachable) as error:
             return Answer("unreachable", error=str(error) or type(error).__name__)
         except (ValueError, OSError, httpx.HTTPError, httpx.InvalidURL) as error:
@@ -147,6 +147,11 @@ def message(task: Task, target: Target) -> None:
         return Answer("unreachable", error=f"{task.name}: {error}")
     except ValueError as error:
         raise ValueError(f"{task.name}: {error}") from error
+
+
+def retry(task: Task, _: Target) -> Answer:
+    failures.retry(task.context.get("run", ""))
+    return Answer()
 
 
 def grafana(task: Task, _: Target) -> Answer:

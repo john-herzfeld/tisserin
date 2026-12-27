@@ -125,9 +125,13 @@ A **Note** is a text on the graph, or a frame around some nodes: it changes noth
 
 The settings of a linked group are the same everywhere. What changes from one workflow to another comes through an **Input**; **Output** gives what leaves. A group holds neither a trigger nor another group.
 
-### Failures
+### When a workflow ends
 
-A **Trigger** set to *Workflow failed* watches one workflow, or all of them. *Failed* leaves at the first failure, *Works again* at the first run that succeeds after it: ten failures in a row send one message. The next node gets a text ready to be sent, and `{{workflow}}`, `{{step}}`, `{{error}}` and `{{url}}`. Only enabled workflows are watched, and a workflow never watches itself. If the engine, the workers or the database stop, nothing can leave: watch `/metrics` from elsewhere.
+A **Trigger** set to *Workflow* waits for the end of another workflow. *Finished* leaves at every end, *Succeeded* when all went well: the next node gets the last result, or the error. *Failed* leaves at the first failure, *Works again* at the first run that succeeds after it: ten failures in a row send one message, ready to be sent. Set to *Any workflow*, it only has these two. The next nodes know `{{workflow}}`, `{{status}}` (`succeeded` or `failed`), `{{step}}`, `{{error}}`, `{{url}}` and `{{run}}`.
+
+**Retry the run**, an Actionable, does again what failed in the run that started this workflow, which then goes on from there: *Workflow failed → an agent repairs → Retry the run*. It does it once for each run, so that nothing goes round in circles. A step that had done half of its work, a mail already sent for example, may do it twice.
+
+Only enabled workflows are watched, and a workflow never watches itself. If the engine, the workers or the database stop, nothing can leave: watch `/metrics` from elsewhere.
 
 ### Kafka
 

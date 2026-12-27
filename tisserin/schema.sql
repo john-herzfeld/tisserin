@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS runs (
     finished_at timestamptz,
     UNIQUE (workflow_id, source, event)
 );
+-- Done again by a workflow: once only, whatever happens next.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS retried boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS runs_workflow ON runs (workflow_id, created_at DESC);
 
 -- What the "collect" nodes hold until they leave. content: {text, context, ancestors, ended}.

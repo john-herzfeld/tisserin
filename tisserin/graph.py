@@ -27,7 +27,7 @@ ITEMS = "items"
 ON_TRIGGER, NOW, MAX_HELD = "trigger", "now", 1000  # a "collect" that waits for a cable on its input "now"
 MATH = {"add": operator.add, "subtract": operator.sub, "multiply": operator.mul, "divide": operator.truediv, "min": min, "max": max, "round": None}
 FIRING, RESOLVED, FOLDER = "firing", "resolved", "folder:"
-ANY, FAILED, RECOVERED = "any", "failed", "recovered"  # a "failure": which workflow, and its outputs
+ANY, FINISHED, SUCCEEDED, FAILED, RECOVERED = "any", "finished", "succeeded", "failed", "recovered"  # a "failure", shown as Workflow: which one, and its outputs
 START, END, CATEGORY = "start", "end", "category:"
 # The nodes that work on a text: what "value" can be, and their sockets besides the text itself.
 TEXT = {"split": (("first", "last", "number", "all"), ("separator", "number")), "strip": (("both", "start", "end"), ("characters",)), "replace": (("",), ("find", "with")),
@@ -35,8 +35,9 @@ TEXT = {"split": (("first", "last", "number", "all"), ("separator", "number")), 
 DRAWN = ("note", "linked", "input", "output")  # for the editor: none of them is left in what the engine runs, see assembled()
 DOORS = ("input", "output")  # of a group: what its cables go through
 GATHER = ("union", "collect", "if", "math", "bool", "keyvalue", "tojson", *TEXT)  # these wait for all their cables
-OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END), "failure": (FAILED, RECOVERED)}  # the others have a single one, without a name
-FAILURE_FIELDS = ("workflow", "step", "error", "url")
+OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END), "failure": (FINISHED, SUCCEEDED, FAILED, RECOVERED)}  # the others have a single one, without a name
+FAILURE_FIELDS = ("workflow", "status", "step", "error", "url", "run")
+RETRY = "tisserin.retry"  # the action that does again what failed in the run that started this one
 EVENT_FIELDS = ("title", "category", "place", "start", "end", "calendar", "guests", "url", "description")
 SET = "set."  # the socket of a field of an action: "set.subject"
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
@@ -117,6 +118,8 @@ class Node(BaseModel):
 
     @property
     def outputs(self) -> tuple[str, ...]:
+        if self.type == "failure" and self.value == ANY:
+            return FAILED, RECOVERED  # every run of every workflow would be too much
         return () if self.type in ("note", "linked", "output") else BRANCHES if self.type == "if" else OUTPUTS.get(self.type, ("",))
 
     @property
@@ -144,7 +147,7 @@ class Node(BaseModel):
 class Edge(BaseModel):
     source: str
     target: str
-    output: str = ""  # "firing" or "resolved", for an alert; "start" or "end", for an event; "failed" or "recovered", for a failure; "true" or "false", for an if
+    output: str = ""  # "firing" or "resolved", for an alert; "start" or "end", for an event; "finished", "succeeded", "failed" or "recovered", for a failure; "true" or "false", for an if
     input: str = ""  # "trigger" or "aggregate", for a union; "key", "value1"…: see Node.inputs
 
     @property
@@ -673,6 +676,8 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
     for _ in graph.nodes:  # a "collect" starts nothing when nothing reaches it
         reached = reached.union(*(path for (node, _), path in zip(sources, paths) if node.type == "collect" and node.id in reached))
     for node in graph.nodes:
+        if node.type == "action" and node.value == RETRY and not node.off and not any(n.type == "failure" for n in graph.nodes):
+            add(node, t("Needs a Workflow trigger."))
         if node.type in DRAFTS and not node.off:
             add(node, value_error(node))
             continue

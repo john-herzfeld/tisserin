@@ -378,6 +378,8 @@ def read() -> dict[str, object]:
     if GRAFANA:
         ACTIONS = {"grafana.annotate": Target("grafana"), "grafana.silence": Target("grafana"), **ACTIONS}
 
+    ACTIONS["tisserin.retry"] = Target("retry", title="Retry the run", icon="redo", passes=True, form={})
+
     DATA_LANG = env("TISSERIN_DATA_LANG", env("TISSERIN_LANG", "en")).lower()
     i18n.read("TISSERIN_DATA_LANG", DATA_LANG)  # refused when there is no such language
     SMTP, SMTP_PORT = env("SMTP_HOST"), number("SMTP_PORT", 587)

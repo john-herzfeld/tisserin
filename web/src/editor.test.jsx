@@ -1303,13 +1303,15 @@ test("a workflow that fails: which one is watched, from the address in a message
   assert.match(node.textContent, /Failed.*Works again/s)
   await click(node)
   const choice = document.querySelector("select[aria-label=Workflow]")
-  assert.deepEqual([...choice.options].map(o => o.textContent), ["Any workflow", "News"], "never itself")
+  assert.deepEqual([...choice.options].map(o => o.textContent), ["Any workflow", "News · #1"], "never itself")
+  assert.ok(!/Finished|Succeeded/.test(node.textContent), "not for every run of every workflow")
   await act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set.call(choice, "1")
     choice.dispatchEvent(new window.Event("change", { bubbles: true }))
   })
   await click(button("Save"))
   assert.equal(calls.findLast(([m]) => m === "PUT")[2].graph.nodes[0].value, "1")
+  assert.match(node.textContent, /Finished.*Succeeded.*Failed.*Works again/s)
 })
 
 test("a group: made from nodes, linked, edited for all, and unlinked", async () => {

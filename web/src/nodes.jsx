@@ -113,7 +113,7 @@ function rhythm(value) {
 function nameOf(type, value, { agents, actions, monitoring }) {
   const app = (list, item = list.find(i => i.name === value)) => item ? appOf(value) === GRAFANA || item.form ? item.label : `${appName(appOf(value))}, ${item.label}` : value
   const listed = () => choicesFor(type, monitoring).find(c => c.value === value)?.title ?? value
-  const chosen = { cron: () => rhythm(value), date: () => t("On a date"), button: () => t("Button"), signal: () => value, action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
+  const chosen = { failure: () => t("Workflow"), cron: () => rhythm(value), date: () => t("On a date"), button: () => t("Button"), signal: () => value, action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
     alert: () => [t("Alert"), listed()], event: () => [t("Event"), listed()], kafka: () => ["Kafka", value], logs: () => ["Logs", logsName(value)], metric: () => [t("Metric"), metricName(value)], linked: () => groupOf(value)?.name ?? t("Removed"),
     dbrows: () => [baseName(value), t("New rows")], dbread: () => [baseName(value), t("Read")], dbwrite: () => [baseName(value), t("Write")],
     math: () => OPERATIONS.math.find(([key]) => key === value)?.[1], keyvalue: () => OPERATIONS.keyvalue.find(([key]) => key === value)?.[1] }[type]?.()
@@ -165,7 +165,7 @@ export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
   const step = editor.steps[id]?.step
   return (
     <Sheet title={titleOf(type, data.value, editor)} color={FAMILIES[familyOf(type)].color} close={close} tools={<>
-      {launchable(id, type, data, editor) && <Tool icon="run" label={t("Run")} disabled={editor.busy} onClick={() => editor.launch(id, firstOutput(type))} />}
+      {launchable(id, type, data, editor) && <Tool icon="run" label={t("Run")} disabled={editor.busy} onClick={() => editor.launch(id, editor.leaves(id, type, data.value))} />}
       {step?.url && <a className="btn btn-ghost btn-square btn-sm" href={step.url} target="_blank" rel="noreferrer" aria-label={t("Open")}><Icon name="open" /></a>}
       {type === "linked" && <><Tool icon="pen" label={t("Edit the group")} onClick={() => editor.openGroup(data.value)} /><Tool icon="unlink" label={t("Unlink: keep a copy")} onClick={() => editor.unlink(id)} /></>}
       {type !== "note" && <Tool icon="power" label={data.off ? t("Turn on") : t("Turn off")} onClick={() => editor.setData(id, { off: !data.off })} />}
@@ -210,7 +210,7 @@ function Card({ id, type, data, selected }) {
         <span className="truncate flex-1" title={name}>{use ? baseName(value) : (isRole(family) || type === "linked") && chosen || role}{!isRole(family) && type !== "linked" && chosen && <span className="node-chosen">{chosen}</span>}{use && <span className="node-chosen">{use}</span>}</span>
         {step && !step.off && <a className={`badge badge-xs ${STEPS[step.status][1]}`} title={step.error || t("Last run")}
           href={step.url || undefined} target="_blank" rel="noreferrer">{STEPS[step.status][0]}</a>}
-        {canLaunch && !touch && <button className="node-button nodrag" disabled={busy} onClick={() => launch(id, firstOutput(type))} aria-label={t("Run")}
+        {canLaunch && !touch && <button className="node-button nodrag" disabled={busy} onClick={() => launch(id, editor.leaves(id, type, data.value))} aria-label={t("Run")}
           title={isSignal ? t("Replay the last one") : t("Run")}><Icon name="run" className="size-3.5" /></button>}
         {type === "linked" && !touch && <>
           <button className="node-button nodrag" aria-label={t("Edit the group")} title={t("Edit the group")} disabled={!groupOf(value)} onClick={() => editor.openGroup(value)}><Icon name="pen" className="size-3.5" /></button>
