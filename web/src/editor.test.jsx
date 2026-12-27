@@ -1183,6 +1183,39 @@ test("a new workflow is only saved once it holds something", async () => {
   assert.ok(button("Save").disabled && document.querySelector("[data-node]"))
 })
 
+test("a workflow that has a name saves itself", async () => {
+  const pause = () => act(() => new Promise(resolve => setTimeout(resolve, 1150)))
+  const sent = () => calls.filter(([method]) => method !== "GET").map(c => c.slice(0, 2).join(" "))
+  const field = () => document.querySelector("[aria-label='Name of the workflow']")
+  await mount()
+  await click(button("New workflow"))
+  await addNode("Write", "Prompt")
+  await pause()
+  assert.deepEqual(sent(), [], "it has no name of its own yet")
+  await type(field(), "QA Daily ")
+  const node = document.querySelector("[data-node]")
+  await pause()
+  assert.deepEqual([sent(), server.workflows.at(-1).name, field().value], [["POST workflows"], "QA Daily", "QA Daily "])
+  assert.equal(document.querySelector("[data-node]"), node, "the graph is not drawn anew: a text being typed keeps the cursor")
+  assert.ok(!document.querySelector("[title='Unsaved changes']"))
+  await type(document.querySelector("[data-node] textarea"), "Check")
+  await pause()
+  assert.deepEqual([sent().slice(1), server.workflows.at(-1).graph.nodes[0].value], [["PUT workflows/9"], "Check"])
+  await pause()
+  assert.equal(sent().length, 2, "nothing changed")
+  // Refused, as one that is on and not complete: it says nothing, keeps its dot, and does not insist.
+  server.refuse = { PUT: json(422, { detail: { message: "This workflow cannot run yet.", errors: [] } }) }
+  await type(document.querySelector("[data-node] textarea"), "")
+  await pause()
+  await pause()
+  assert.equal(sent().length, 3)
+  assert.ok(!document.querySelector("[role=alert]") && document.querySelector("[title='Unsaved changes']"))
+  server.refuse = null
+  await type(document.querySelector("[data-node] textarea"), "Check again")
+  await pause()
+  assert.equal(server.workflows.at(-1).graph.nodes[0].value, "Check again")
+})
+
 test("what is not saved comes back when the page is opened again", async () => {
   const again = async () => { await act(async () => root.unmount()); await mount() }
   const pause = () => act(() => new Promise(resolve => setTimeout(resolve, 450)))

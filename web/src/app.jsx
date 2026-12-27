@@ -42,8 +42,10 @@ const newTab = () => openTab({ id: `new-${newId()}`, name: t("New workflow"), ve
 /** A group is edited like a workflow, except that nothing runs it from there. */
 const groupTab = group => ({ ...openTab({ ...group, id: `group-${group.id}`, enabled: false, triggers: [] }), group: group.id })
 const isNew = tab => typeof tab.id !== "number" && !tab.group
-const isDirty = tab => signature(tab.name, tab) !== tab.saved && !(isNew(tab) && !tab.nodes.length)
+const isDirty = tab => signature(tab.name.trim(), tab) !== tab.saved && !(isNew(tab) && !tab.nodes.length)
 const canSave = tab => tab.nodes.length > 0 && !!tab.name.trim()
+/** Saved by itself once it has a name of its own. Not a group, which would change all the workflows that link it, nor what was also changed elsewhere. */
+const savesItself = tab => !tab.group && canSave(tab) && !(isNew(tab) && tab.name.trim() === t("New workflow")) && !tab.notice?.conflict && !tab.nodes.some(n => n.dragging || n.resizing) && isDirty(tab)
 
 /** A tab once a shared schema was saved: the server changed the workflow in the same way. */
 function follow(tab, name, content, effect) {
@@ -203,6 +205,7 @@ export function App() {
     setActive(id)
   }), [attempt, tabs])
 
+  const saving = useRef({ last: Promise.resolve(), made: new Map(), versions: new Map(), tried: new Map() }) // made: the number of those that were new
   const drafted = useRef(new Set()) // the tabs whose draft is in the browser
   const openRef = useRef(open)
   openRef.current = open
@@ -318,31 +321,51 @@ export function App() {
     }
   }
   /** Saves what is on the screen, and gives its number; undefined when it is refused. Editing can go on meanwhile. */
-  const save = useCallback(async (target, enabled = target.enabled) => {
+  const save = useCallback((target, enabled = target.enabled, quiet = false) => {
     if (target.group) return saveGroupRef.current(target)
-    setBusy(true)
-    let { id, version } = target
+    if (!quiet) setBusy(true)
+    // One at a time: each one starts from the version the one before made.
+    return saving.current.last = saving.current.last.then(() => saveNow(target, enabled, quiet))
+  }, [])
+  const saveNow = async (target, enabled, quiet) => {
+    const { made, versions } = saving.current, isMade = isNew(target) && !made.has(target.id)
+    let id = made.get(target.id) ?? target.id, version = Math.max(target.version, versions.get(id) ?? 0)
     const content = { name: target.name.trim(), ...fromFlow(target.nodes, target.edges) }
     try {
       let workflow
-      if (isNew(target)) {
+      if (isMade) {
         workflow = await api("workflows", "POST", content)
         ;({ id, version } = workflow)
+        made.set(target.id, id)
+        versions.set(id, version)
         views.current[id] = views.current[target.id]
-        setTabs(all => all.map(one => one.id === target.id ? { ...one, id, version } : one))
+        setTabs(all => all.map(one => one.id === target.id ? { ...one, id, version, key: target.id } : one))
         setActive(current => current === target.id ? id : current)
       }
-      if (!isNew(target) || enabled) workflow = await api(`workflows/${id}`, "PUT", { ...content, version, enabled })
+      if (!isMade || enabled) workflow = await api(`workflows/${id}`, "PUT", { ...content, version, enabled })
+      versions.set(id, workflow.version)
       patch(id, current => ({ ...savedState(workflow), errors: [], notice: null,
-        ...(current.name === target.name && { name: workflow.name }) }))
+        ...(!quiet && current.name === target.name && { name: workflow.name }) }))
       return id
     } catch (error) {
-      patch(id, { errors: error.errors, notice: { text: error.message, conflict: error.status === 409 } })
+      // By itself, only what is worth stopping for: a workflow that is on and not complete yet waits, with its dot.
+      if (!quiet || error.status === 409) patch(id, { errors: error.errors, notice: { text: error.message, conflict: error.status === 409 } })
+      else if (!error.status || error.status >= 500) setTimeout(() => { saving.current.tried.delete(id); setTabs(all => [...all]) }, 5000) // the server is away: later
     } finally {
-      setBusy(false)
+      if (!quiet) setBusy(false)
     }
-  }, [patch])
+  }
 
+  useEffect(() => {
+    if (!ready || busy) return
+    const timer = setTimeout(() => tabs.filter(savesItself).forEach(tab => {
+      const content = signature(tab.name.trim(), tab), { tried } = saving.current
+      if (tried.get(tab.id) === content) return // refused: not again until it changes
+      tried.set(tab.id, content)
+      save(tab, tab.enabled, true)
+    }), 1000)
+    return () => clearTimeout(timer)
+  }, [ready, busy, tabs, save])
   const saveGroupRef = useRef(saveGroup)
   saveGroupRef.current = saveGroup
   /** The nodes chosen become a group, and its link takes their place. */
@@ -498,7 +521,7 @@ export function App() {
     addEventListener("keydown", onMute)
     return () => { removeEventListener("keydown", onKey); removeEventListener("keydown", onMute) }
   }, [tab, busy, save, duplicate, patch, step])
-  useEffect(() => { setMenu(null); setMore(false) }, [active])
+  useEffect(() => { setMenu(null); setMore(false) }, [tab?.key ?? active])
 
   const drawn = useRef([]) // the cables as they were: those that did not change stay the same objects
   const cables = useMemo(() => {
@@ -604,7 +627,7 @@ export function App() {
             if (!touch) openMenu(event.clientX, event.clientY) // a long press is not a right click
           }}>
           <Editor.Provider value={editor}>
-            <ReactFlow key={tab.id} nodes={shown} edges={cableList} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+            <ReactFlow key={tab.key ?? tab.id} nodes={shown} edges={cableList} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
               onNodeDrag={(_, node, dragged) => setAimed(under(node, dragged))}
               onNodeDragStop={(_, node, dragged) => {
                 const id = under(node, dragged)
