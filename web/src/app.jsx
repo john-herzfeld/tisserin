@@ -47,10 +47,10 @@ const canSave = tab => tab.nodes.length > 0 && !!tab.name.trim()
 /** Saved by itself once it has a name of its own. Not a group, which would change all the workflows that link it, nor what was also changed elsewhere. */
 const savesItself = tab => !tab.group && canSave(tab) && !(isNew(tab) && tab.name.trim() === t("New workflow")) && !tab.notice?.conflict && !tab.nodes.some(n => n.dragging || n.resizing) && isDirty(tab)
 
-/** A tab once a shared schema was saved: the server changed the workflow in the same way. */
-function follow(tab, name, content, effect) {
+/** A tab once a shared schema or prompt was saved: the server changed the workflow in the same way. */
+function follow(tab, kind, name, content, effect) {
   const nodes = tab.nodes.map(n => {
-    const data = { ...n.data, ...n.data.params.schema === name && { value: content }, ...effect?.nodes[n.id] }
+    const data = { ...n.data, ...n.type === kind && n.data.params[kind] === name && { value: content }, ...effect?.nodes[n.id] }
     return { ...n, data }
   })
   const next = { ...tab, nodes, version: effect?.version ?? tab.version }
@@ -170,7 +170,7 @@ export function App() {
   const [lost, setLost] = useState("") // why the first page could not be read again
   const [runs, setRuns] = useState([])
   const [monitoring, setMonitoring] = useState({ rules: [], sources: [], events: [], workflows: [], error: "", logsError: "", eventsError: "" })
-  const [schemas, setSchemas] = useState([]) // those that workflows share
+  const [shared, setShared] = useState({ schema: [], prompt: [] }) // what workflows share
   const [menu, setMenu] = useState(null) // { x, y, from }: where, and the socket of a cable dropped on nothing
   const [aimed, setAimed] = useState(null) // the cable a dragged node would go on
   const [failure, setFailure] = useState("")
@@ -267,13 +267,13 @@ export function App() {
     read("events", "events", "eventsError", settings.calendars.length > 0)
   }, [active])
 
-  const loadSchemas = useCallback(() => api("schemas").then(setSchemas, () => {}), [])
-  useEffect(() => { loadSchemas() }, [active, loadSchemas])
-  const saveSchema = useCallback(async (name, body) => {
-    const effects = await api(`schemas/${name}`, "PUT", body)
-    setTabs(all => all.map(one => follow(one, name, body.content, effects.find(w => w.id === one.id))))
-    await loadSchemas()
-  }, [loadSchemas])
+  const loadShared = useCallback(() => Promise.all([api("schemas"), api("prompts")]).then(([schema, prompt]) => setShared({ schema, prompt }), () => {}), [])
+  useEffect(() => { loadShared() }, [active, loadShared])
+  const saveShared = useCallback(async (kind, name, body) => {
+    const effects = await api(`${kind}s/${name}`, "PUT", body)
+    setTabs(all => all.map(one => follow(one, kind, name, body.content, effects.find(w => w.id === one.id))))
+    await loadShared()
+  }, [loadShared])
 
   const reconfigure = useCallback(async () => {
     Object.assign(settings, await api("config"))
@@ -553,7 +553,7 @@ export function App() {
     return { passed, lastFor: id => runs.find(r => r.steps.some(s => isWithin(s.node_id, id)) || [...reached(r.source).nodes].some(n => isWithin(n, id))) }
   }, [shape, runs, offer])
   const editor = useMemo(() => tab && {
-    own: tab.id, inGroup: !!tab.group, openGroup: value => openRef.current(`group-${value}`), unlink: id => patch(tab.id, t => detach(t.nodes, t.edges, n => n.id === id)), agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, schemas, saveSchema, busy, launch: (...args) => launchRef.current(...args),
+    own: tab.id, inGroup: !!tab.group, openGroup: value => openRef.current(`group-${value}`), unlink: id => patch(tab.id, t => detach(t.nodes, t.edges, n => n.id === id)), agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, shared, saveShared, busy, launch: (...args) => launchRef.current(...args),
     // By the first of its outputs that leads somewhere.
     leaves: (id, type, value) => Object.keys(outputsOf(type, value)).find(o => tab.edges.some(e => e.source === id && (e.sourceHandle ?? "") === o)) ?? firstOutput(type, value),
     known, errors,
@@ -571,7 +571,7 @@ export function App() {
     cut: id => patch(tab.id, t => ({ edges: t.edges.filter(e => e.id !== id) })),
     remove: id => patch(tab.id, t => ({
       nodes: t.nodes.filter(n => n.id !== id), edges: t.edges.filter(e => e.source !== id && e.target !== id) })),
-  }, [tab?.id, shape, known, errors, passed, lastFor, busy, monitoring, schemas, saveSchema, offer, patch])
+  }, [tab?.id, shape, known, errors, passed, lastFor, busy, monitoring, shared, saveShared, offer, patch])
 
   const unselect = () => patch(tab.id, t => ({ nodes: t.nodes.map(n => ({ ...n, selected: false })), edges: t.edges.map(e => ({ ...e, selected: false })) }))
   const openAdd = () => {
@@ -598,7 +598,7 @@ export function App() {
         <button role="tab" className={`tab gap-2 ml-auto ${active === SETTINGS ? "tab-active" : ""}`} aria-selected={active === SETTINGS} onClick={() => setActive(SETTINGS)}><Icon name="settings" />{t("Settings")}</button>
       </div>}
       {failure && <div role="alert" className="alert alert-error">{failure}</div>}
-      {active === SETTINGS ? <Configure schemas={schemas} saveSchema={saveSchema} loadSchemas={loadSchemas} changed={reconfigure} /> : !tab ? <Home found={home} problem={lost} busy={busy} open={open} create={create} load={load} turn={turn} retry={retryAll} /> : <>
+      {active === SETTINGS ? <Configure shared={shared} saveShared={saveShared} loadShared={loadShared} changed={reconfigure} /> : !tab ? <Home found={home} problem={lost} busy={busy} open={open} create={create} load={load} turn={turn} retry={retryAll} /> : <>
         <div className={touch ? "flex items-center gap-1.5" : "flex flex-wrap items-center gap-2"}>
           {touch && <button className="btn btn-ghost btn-square" aria-label={t("Back")} onClick={() => setActive(null)}>‹</button>}
           <input className={touch ? "input flex-1 min-w-0" : "input input-sm w-64"} aria-label={tab.group ? t("Name of the group") : t("Name of the workflow")} maxLength="80" value={tab.name}

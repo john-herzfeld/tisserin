@@ -222,6 +222,12 @@ CREATE TABLE IF NOT EXISTS schemas (
     content text NOT NULL,
     version int NOT NULL DEFAULT 1
 );
+-- The prompts several workflows share.
+CREATE TABLE IF NOT EXISTS prompts (
+    name text PRIMARY KEY,
+    content text NOT NULL,
+    version int NOT NULL DEFAULT 1
+);
 -- What was saved, each time. content: NULL when it was removed.
 CREATE TABLE IF NOT EXISTS changes (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

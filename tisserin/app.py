@@ -470,106 +470,48 @@ def delete_group(group_id: int):
             raise refuse(409, str(error))
 
 
-SchemaName = Annotated[str, Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$")]
+SharedName = Annotated[str, Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$")]
 
 
-def change_schema(name: str, new: shared.Schema, keep: bool, author: str = "") -> list[dict]:
-    if problem := shared.error(new.content):
+def change_shared(kind: str, name: str, new: shared.Shared, keep: bool, author: str = "") -> list[dict]:
+    if problem := shared.error(kind, new.content):
         raise refuse(422, problem)
     with db.pool.connection() as conn:
         try:
-            return shared.change(conn, name, new, keep, author)
+            return shared.change(conn, kind, name, new, keep, author)
         except shared.Unknown:
-            raise refuse(409, t("This schema was saved elsewhere since you opened it.") if new.version else t("This name is taken."))
+            raise refuse(409, t("Saved elsewhere since you opened it.") if new.version else t("This name is taken."))
 
 
-@private.get("/schemas")
-def list_schemas():
-    with db.pool.connection() as conn:
-        return shared.everything(conn)
+def share(kind: str) -> None:
+    """The addresses of what workflows share: /schemas and /prompts."""
 
-
-@private.post("/schemas/{name}/check")
-def check_schema(name: SchemaName, new: shared.Schema):
-    """What saving it would do to the workflows that use it."""
-    return change_schema(name, new, False)
-
-
-@private.put("/schemas/{name}")
-def save_schema(name: SchemaName, new: shared.Schema, author: Who):
-    """Saves it for all the workflows that use it, and says what changed in each."""
-    return change_schema(name, new, True, author)
-
-
-@private.delete("/schemas/{name}", status_code=204)
-def delete_schema(name: SchemaName, author: Who):
-    with db.pool.connection() as conn:
-        try:
-            shared.remove(conn, name, author)
-        except ValueError as error:
-            raise refuse(409, str(error))
-
-
-# --- settings ------------------------------------------------------------------------
-
-class Header(BaseModel):
-    name: str = Field("", max_length=100)
-    value: str | None = Field(None, max_length=5000)  # absent: the one it has
-
-
-class Tool(BaseModel):
-    """An agent, an action, a signal, a calendar or a database."""
-    name: str = Field("", max_length=80)
-    by: Literal["http", "kafka"] = "http"
-    url: str = Field("", max_length=5000)
-    headers: list[Header] = Field([], max_length=20)
-    topic: str = Field("", max_length=250)
-    fields: str = Field("", max_length=5000)
-    type: str = Field("", max_length=20)  # of a database, and what follows
-    address: str = Field("", max_length=300)
-    database: str = Field("", max_length=200)
-    user: str = Field("", max_length=200)
-    password: str | None = Field(None, max_length=1000)  # absent: the one it has
-    write: bool = False
-    new: bool = False
-
-
-Kind = Literal["agents", "actions", "signals", "calendars", "databases"]
-Slug = Annotated[str, Path(max_length=125)]
-Values = dict[str, str | None]
-
-
-USES = {"agent": "agents", "action": "actions", "signal": "signals", "alert": "signals", "event": "calendars", "dbrows": "databases", "dbread": "databases", "dbwrite": "databases"}
-
-
-def workflows_using() -> dict[tuple[str, str], list[str]]:
-    """{(kind, slug): names of the workflows}"""
-    found: dict[tuple[str, str], list[str]] = {}
-    for row in db.query("SELECT name, graph FROM workflows WHERE deleted_at IS NULL UNION ALL SELECT name, graph FROM groups ORDER BY name"):
-        slugs = {(USES[n["type"]], config.ALERT if n["type"] == "alert" else n.get("value", "").partition("/")[0]) for n in row["graph"]["nodes"] if n["type"] in USES}
-        for key in slugs:
-            found.setdefault(key, []).append(row["name"])
-    return found
-
-
-def attempt(call, *args):
-    try:
-        return call(*args)
-    except settings.Refused as error:
-        raise refuse(422, str(error))
-
-
-def check_editable() -> None:
-    if not settings.CIPHER:
-        raise refuse(409, t("Set TISSERIN_KEY to change the settings here."))
-
-
-def keep(changes: dict[str, str | None], author: str) -> None:
-    zone = config.ZONE.key
-    attempt(settings.save, changes, author)
-    if config.ZONE.key != zone:
+    @private.get(f"/{kind}s")
+    def list_shared():
         with db.pool.connection() as conn:
-            triggers.retime(conn)
+            return shared.everything(conn, kind)
+
+    @private.post(f"/{kind}s/{{name}}/check")
+    def check_shared(name: SharedName, new: shared.Shared):
+        """What saving it would do to the workflows that use it."""
+        return change_shared(kind, name, new, False)
+
+    @private.put(f"/{kind}s/{{name}}")
+    def save_shared(name: SharedName, new: shared.Shared, author: Who):
+        """Saves it for all the workflows that use it, and says what changed in each."""
+        return change_shared(kind, name, new, True, author)
+
+    @private.delete(f"/{kind}s/{{name}}", status_code=204)
+    def delete_shared(name: SharedName, author: Who):
+        with db.pool.connection() as conn:
+            try:
+                shared.remove(conn, kind, name, author)
+            except ValueError as error:
+                raise refuse(409, str(error))
+
+
+for shared_kind in shared.KINDS:
+    share(shared_kind)
 
 
 @private.get("/settings")
@@ -641,10 +583,10 @@ def list_changes():
     return [{**row, "about": about, "name": name} for row in rows for about, name in [settings.label(row["kind"], row["name"])]]
 
 
-@private.get("/changes/{change_id}/schema")
+@private.get("/changes/{change_id}/content")
 def read_change(change_id: int):
-    """A schema as it was, to look at it before saving it again."""
-    found = db.one("SELECT name, content FROM changes WHERE id = %s AND kind = 'schema' AND content IS NOT NULL", change_id)
+    """A schema or a prompt as it was, to look at it before saving it again."""
+    found = db.one("SELECT name, content FROM changes WHERE id = %s AND kind = ANY(%s) AND content IS NOT NULL", change_id, list(shared.KINDS))
     if not found:
         raise refuse(404, "not found")
     return found

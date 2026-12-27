@@ -3,7 +3,7 @@ import { api, when } from "./api.js"
 import { Uses } from "./home.jsx"
 import { Icon } from "./icons.jsx"
 import { settings, t } from "./settings.js"
-import { SharedSchema } from "./shared.jsx"
+import { EditShared } from "./shared.jsx"
 import { chooseTheme, theme } from "./theme.js"
 import { isTouch, Sheet, useTouch } from "./touch.jsx"
 
@@ -22,7 +22,7 @@ const SERVICES = { // title, what it brings, { setting: [label, what is used whe
   email: ["Email", "SMTP", { SMTP_HOST: [t("Server"), "smtp.example.com"], SMTP_PORT: ["Port", "587"], SMTP_USERNAME: [t("User"), ""], SMTP_FROM: [t("From"), "Tisserin <tisserin@example.com>"], SMTP_ALLOWED: [t("Allowed recipients"), t("All")] }] }
 const GENERAL = { TISSERIN_TIMEZONE: t("Time zone"), TISSERIN_DATA_LANG: t("Language of the texts written"), TISSERIN_TIMEOUT_MINUTES: t("Longest answer (minutes)"),
   TISSERIN_KEEP_DAYS: t("Runs kept (days)"), TISSERIN_WORKERS: t("Steps at once, for each worker"), TISSERIN_CALENDARS_SECONDS: t("Calendars read every (seconds)"), TISSERIN_NAMES: t("Names shown") }
-const ICONS = { general: "settings", agents: "agent", actions: "action", signals: "signal", calendars: "calendar", databases: "database", schemas: "schema", connections: "service", history: "history", deployment: "server" }
+const ICONS = { general: "settings", agents: "agent", actions: "action", signals: "signal", calendars: "calendar", databases: "database", schemas: "schema", prompts: "prompt", connections: "service", history: "history", deployment: "server" }
 const NAMED = Object.fromEntries(Object.values(SERVICES).flatMap(([title, , fields]) => Object.entries(fields).map(([key, [label]]) => [key, `${title}: ${label}`])))
 const what = name => GENERAL[name] ?? NAMED[name] ?? ({ SMTP_PASSWORD: `Email: ${t("Password")}` }[name] ?? name.replace(/^(\w)(\w+)_TOKEN$/, (_, a, b) => `${a}${b.toLowerCase()}: Token`))
 
@@ -198,33 +198,35 @@ function General({ found, reload }) {
   </>
 }
 
-function Schemas({ schemas, saveSchema, loadSchemas }) {
+/** kind: "schemas" or "prompts". */
+function Registry({ kind: part, shared, saveShared, loadShared }) {
+  const kind = part.slice(0, -1), list = shared[kind]
   const [opened, setOpened] = useState(null)
   const [failure, setFailure] = useState("")
-  const remove = name => confirm(t("Delete “{name}”?", { name })) && api(`schemas/${name}`, "DELETE").then(loadSchemas).then(() => setFailure(""), error => setFailure(error.message))
-  const shared = schemas.find(s => s.name === opened)
+  const remove = name => confirm(t("Delete “{name}”?", { name })) && api(`${part}/${name}`, "DELETE").then(loadShared).then(() => setFailure(""), error => setFailure(error.message))
+  const item = list.find(s => s.name === opened)
   return <>
-    <Head title={t("Schemas")} note={t("Those that workflows share. A node shares its own.")} />
+    <Head title={kind === "prompt" ? t("Prompts") : t("Schemas")} note={t("Those that workflows share. A node shares its own.")} />
     {failure && <p role="alert" className="text-error text-sm">{failure}</p>}
-    {!schemas.length ? <p>{t("None")}</p> : <table className="table table-sm config-table"><thead><tr><th className="w-full">{t("Name")}</th><th>{t("Used by")}</th><th></th></tr></thead>
-      <tbody>{schemas.map(({ name, workflows }) => <tr key={name}><td className="c-name font-semibold">{name}</td><td className="c-side"><Uses names={workflows} /></td>
+    {!list.length ? <p>{t("None")}</p> : <table className="table table-sm config-table"><thead><tr><th className="w-full">{t("Name")}</th><th>{t("Used by")}</th><th></th></tr></thead>
+      <tbody>{list.map(({ name, workflows }) => <tr key={name}><td className="c-name font-semibold">{name}</td><td className="c-side"><Uses names={workflows} /></td>
         <td className="c-act text-right whitespace-nowrap"><button className="btn btn-xs btn-ghost btn-square" disabled={workflows.length > 0} aria-label={t("Remove {name}", { name })} onClick={() => remove(name)}><Icon name="trash" /></button>{" "}
           <Open name={name} onClick={() => setOpened(name)} /></td></tr>)}</tbody></table>}
-    {shared && <SharedSchema schema={shared} save={saveSchema} close={() => setOpened(null)} />}
+    {item && <EditShared kind={kind} item={item} save={saveShared} close={() => setOpened(null)} />}
   </>
 }
 
-function History({ schemas, saveSchema, reload, locked }) {
+function History({ shared, saveShared, reload, locked }) {
   const touch = useTouch()
   const [changes, setChanges] = useState(null)
-  const [old, setOld] = useState(null) // a schema as it was, to be saved again
+  const [old, setOld] = useState(null) // a schema or a prompt as it was, to be saved again: { kind, item }
   const [failure, setFailure] = useState("")
   const load = useCallback(() => api("changes").then(setChanges, error => setFailure(error.message)), [])
   useEffect(() => { load() }, [load])
   const restore = async ({ id, kind, name }) => {
     try {
       setFailure("")
-      if (kind === "schema") return setOld({ ...await api(`changes/${id}/schema`), version: schemas.find(s => s.name === name)?.version ?? 0 })
+      if (shared[kind]) return setOld({ kind, item: { ...shared[kind].find(s => s.name === name) ?? { version: 0 }, ...await api(`changes/${id}/content`) } })
       if (!confirm(t("Restore?"))) return
       await api(`changes/${id}/restore`, "POST")
       await reload()
@@ -241,8 +243,8 @@ function History({ schemas, saveSchema, reload, locked }) {
       <tbody>{changes.map(change => <tr key={change.id}><td className="c-more whitespace-nowrap">{when(change.created_at)}{touch && change.author && ` · ${change.author}`}</td>
         <td className="c-name"><span className="opacity-70">{t(change.about)} · </span>{what(change.name)}{change.removed && <span className="badge badge-sm badge-ghost ml-2">{t("Removed")}</span>}</td>
         <td className="c-none whitespace-nowrap">{change.author || "—"}</td>
-        <td className="c-act text-right">{!change.current && !change.removed && <button className="btn btn-xs" disabled={locked && change.kind !== "schema"} onClick={() => restore(change)}>{t("Restore")}</button>}</td></tr>)}</tbody></table></div>}
-    {old && <SharedSchema schema={old} save={async (...args) => { await saveSchema(...args); await load() }} close={() => setOld(null)} />}
+        <td className="c-act text-right">{!change.current && !change.removed && <button className="btn btn-xs" disabled={locked && !shared[change.kind]} onClick={() => restore(change)}>{t("Restore")}</button>}</td></tr>)}</tbody></table></div>}
+    {old && <EditShared {...old} save={async (...args) => { await saveShared(...args); await load() }} close={() => setOld(null)} />}
   </>
 }
 
@@ -256,7 +258,7 @@ function Deployment({ found: { deployment: d } }) {
 }
 
 /** The settings: a list on the left, one part on the right. */
-export function Configure({ schemas, saveSchema, loadSchemas, changed }) {
+export function Configure({ shared, saveShared, loadShared, changed }) {
   const touch = useTouch()
   const [chosen, setPart] = useState(null)
   const part = chosen ?? (touch ? null : "general") // with a finger: the list first, then one part
@@ -266,10 +268,10 @@ export function Configure({ schemas, saveSchema, loadSchemas, changed }) {
   useEffect(() => { load() }, [load])
   const reload = useCallback(async () => { await Promise.all([load(), changed()]) }, [load, changed])
   if (!found) return failure ? <div role="alert" className="alert alert-error">{failure}</div> : <p>{t("Loading…")}</p>
-  const groups = [["", [["general", t("General")]]], [t("Tools"), [...Object.entries(TOOLS).map(([kind, [title]]) => [kind, title, found[kind].length]), ["schemas", t("Schemas"), schemas.length]]],
+  const groups = [["", [["general", t("General")]]], [t("Tools"), [...Object.entries(TOOLS).map(([kind, [title]]) => [kind, title, found[kind].length]), ["schemas", t("Schemas"), shared.schema.length], ["prompts", t("Prompts"), shared.prompt.length]]],
     [t("Services"), [["connections", t("Connections"), Object.values(found.services).filter(s => Object.values(s.values)[0]).length]]],
     ["Tisserin", [["history", t("History")], ["deployment", t("Deployment")]]]]
-  const own = { schemas: Schemas, connections: Connections, general: General, history: History, deployment: Deployment }
+  const own = { schemas: Registry, prompts: Registry, connections: Connections, general: General, history: History, deployment: Deployment }
   const Part = own[part] ?? Tools
   return <div className="config">
     {(!touch || !part) && <nav className="config-nav" aria-label={t("Settings")}>{groups.map(([title, items]) => <div key={title}>{title && <h2>{title}</h2>}
@@ -277,7 +279,7 @@ export function Configure({ schemas, saveSchema, loadSchemas, changed }) {
     {touch && part && <button className="btn btn-ghost btn-sm justify-self-start -mx-2" onClick={() => setPart(null)}><Icon name="back" />{t("Settings")}</button>}
     {part && <div className="card bg-base-100 shadow-sm min-w-0"><div className="card-body">
       {!found.editable && <div role="alert" className="alert">{t("Set TISSERIN_KEY to change the settings here.")}</div>}
-      <Part key={part} kind={part} found={found} reload={reload} locked={!found.editable} schemas={schemas} saveSchema={saveSchema} loadSchemas={loadSchemas} />
+      <Part key={part} kind={part} found={found} reload={reload} locked={!found.editable} shared={shared} saveShared={saveShared} loadShared={loadShared} />
     </div></div>}
   </div>
 }

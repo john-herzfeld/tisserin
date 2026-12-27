@@ -315,8 +315,8 @@ def as_it_was(conn, change_id: int) -> dict[str, str | None]:
 
 def label(kind: str, name: str) -> tuple[str, str]:
     """What a setting is about: (kind, what), for the history."""
-    if kind == "schema":
-        return "Schemas", name
+    if kind in ("schema", "prompt"):
+        return f"{kind.capitalize()}s", name
     for title, prefix in TOOLS.items():
         if name.startswith(prefix):
             slug = name.removeprefix(prefix).lower().replace("__", ".").replace("_", "-")

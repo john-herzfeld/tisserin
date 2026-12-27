@@ -86,10 +86,10 @@ globalThis.fetch = async (url, { method, body }) => {
   if (path === "changes") return json(200, server.changes)
   if (path === "settings" && method === "GET") return json(200, server.settings)
   if (path.startsWith("settings") || path.startsWith("changes/")) return { ...json(204), ok: true }
-  if (path === "schemas") return json(200, server.schemas ?? [])
-  if (path.startsWith("schemas/")) {
-    const [, name, check] = path.split("/"), effects = server.effects ?? []
-    if (!check) server.schemas = [...(server.schemas ?? []).filter(s => s.name !== name), { name, content: data.content, version: data.version + 1 }]
+  if (["schemas", "prompts"].includes(path)) return json(200, server[path] ?? [])
+  if (/^(schemas|prompts)\//.test(path)) {
+    const [kind, name, check] = path.split("/"), effects = server.effects ?? []
+    if (!check) server[kind] = [...(server[kind] ?? []).filter(s => s.name !== name), { name, content: data.content, version: data.version + 1 }]
     return json(200, effects)
   }
   if (path.endsWith("/runs")) return method === "POST" ? json(201, { id: "r" }) : json(200, server.runs)
@@ -343,6 +343,33 @@ test("a schema is a table of keys, and keeps what the table does not show", asyn
   await click(button("Done"))
   await click(button("Remove c"))
   assert.deepEqual((await saved()).properties, { a: { type: "array", items: { type: "object", properties: { b: { type: "boolean" }, d: { type: "string", format: "date-time" } }, required: ["b", "d"], additionalProperties: false } } })
+})
+
+test("a prompt can be shared, and is edited for all its workflows", async () => {
+  await mount()
+  await click(button("Other"))
+  await addNode("Write", "Prompt")
+  await type(document.querySelector("textarea[aria-label=Prompt]"), "Find the cause")
+  await click(button("Shared prompt"))
+  await pick("Share this prompt…")
+  await type(document.querySelector("[aria-label='Name of the prompt']"), "repair")
+  await act(async () => document.querySelector(".planner-node form").requestSubmit())
+  await settle()
+  assert.deepEqual(calls.find(([method, path]) => method === "PUT" && path === "prompts/repair")[2], { content: "Find the cause", version: 0 })
+  assert.equal(button("Shared prompt").textContent, "repair")
+  assert.ok(document.querySelector("textarea[aria-label=Prompt]").readOnly, "it is edited for all, in its window")
+  await click(button("Save"))
+  assert.deepEqual(saves().at(-1).graph.nodes[0].params, { prompt: "repair" })
+  await click(button("Edit"))
+  await type(document.querySelector("[role=dialog] textarea"), "Find the cause, then repair")
+  await click(all("[role=dialog] button").find(b => b.textContent === "Save"))
+  await settle()
+  assert.ok(!document.querySelector("[role=dialog]"))
+  assert.equal(document.querySelector("textarea[aria-label=Prompt]").value, "Find the cause, then repair")
+  assert.ok(button("Save").disabled, "the server has saved the workflow too")
+  await click(button("Shared prompt"))
+  await pick("Not shared")
+  assert.ok(!document.querySelector("textarea[aria-label=Prompt]").readOnly)
 })
 
 test("a schema can be shared, and is edited for all its workflows", async () => {

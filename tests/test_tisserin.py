@@ -1816,6 +1816,28 @@ def shared_schema(**keys):
     return json.dumps({"type": "object", "properties": {k: {"type": "string"} if v is None else {"type": "array", "items": json.loads(shared_schema(**v))} for k, v in keys.items()}})
 
 
+def test_a_shared_prompt_changes_in_all_its_workflows(client):
+    name, asked = f"repair_{uuid.uuid4().hex[:8]}", agent()
+    url = f"/api/prompts/{name}"
+    assert client.put(url, json={"content": " "}).status_code == 422
+    assert client.put(url, json={"content": "Find the cause"}).json() == [] and client.put(url, json={"content": "Other"}).status_code == 409
+    using = with_params(graph({"b": ("button", ""), "p": ("prompt", "old copy"), "q": ("prompt", "Mine"), "a": ("agent", asked)}, "b>p", "b>q", "p>a", "q>a"), "p", prompt=name)
+    w = save(client, using, name="Uses it").json()
+    texts = lambda: {n["id"]: n.get("value", "") for n in client.get(f"/api/workflows/{w['id']}").json()["graph"]["nodes"]}  # noqa: E731
+    assert texts() == {"b": "", "p": "Find the cause", "q": "Mine", "a": asked}
+    held = with_params(graph({"i": ("input", ""), "p": ("prompt", "x"), "a": ("agent", "echo"), "o": ("output", "")}, "i>p", "p>a", "a>o"), "p", prompt=name)
+    number = group(client, "Repairs", held)
+    [done] = client.put(url, json={"content": "Find the cause, then repair", "version": 1}).json()
+    assert (done["name"], done["renamed"], done["broken"]) == ("Uses it", [], []) and texts()["p"] == "Find the cause, then repair" and texts()["q"] == "Mine"
+    assert "Find the cause, then repair" in json.dumps(next(g for g in client.get("/api/groups").json() if g["id"] == number)["graph"])
+    assert next(p for p in client.get("/api/prompts").json() if p["name"] == name)["workflows"] == ["Uses it", "Repairs"]
+    assert name not in json.dumps(client.get("/api/schemas").json()) and client.delete(url).status_code == 409
+    change = next(c for c in client.get("/api/changes").json() if c["name"] == name and not c["current"])
+    assert change["about"] == "Prompts" and client.get(f"/api/changes/{change['id']}/content").json() == {"name": name, "content": "Find the cause"}
+    client.delete(f"/api/workflows/{w['id']}"), client.delete(f"/api/groups/{number}")
+    assert client.delete(url).status_code == 204
+
+
 def test_a_shared_schema_changes_in_all_its_workflows(client):
     name, old = f"plan_{uuid.uuid4().hex[:8]}", shared_schema(new=None, tasks={"title": None, "end": None})
     url = f"/api/schemas/{name}"
