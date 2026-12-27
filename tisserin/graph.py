@@ -60,7 +60,7 @@ class Node(BaseModel):
     # dbrows, dbread, dbwrite: a database.
     # note: its text; linked: the number of a group; input, output: the name of a socket of the group they are in.
     value: str = Field("", max_length=100_000)
-    # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes"; event: "before", in minutes; kafka: {field: path in the message};
+    # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes", and "count", "source" for how many lines each source wrote instead of the lines; event: "before", in minutes; kafka: {field: path in the message};
     # keyvalue: "key", "value"; tojson: "key1", "value1"…, when no cable brings them; split, strip…: see TEXT; collect: "format", json or text; schema: "schema", the name of the shared one it follows; action: its settings;
     # dbread, dbwrite: "sql", and what its :names are worth; dbrows: "table", "column", which goes up, and "minutes" between two looks. {{name}} is a field of what started the run.
     params: dict[str, str] = Field(default_factory=dict, max_length=20)
@@ -585,7 +585,7 @@ def value_error(node: Node) -> str | None:
     if node.type == "action" and node.value not in config.ACTIONS:
         problem = next((p for p in config.PLUGIN_PROBLEMS if node.value == f"plugin.{p['file'].rpartition('.')[0]}"), None)
         return f"{problem['file']}: {problem['text']}" if problem else t("Choose an action.")
-    allowed = config.settings(node.value) if node.type == "action" else node.params if node.type == "kafka" else {"if": ["field", "value"], "math": ["value"], "logs": ["minutes"], "dbrows": ["table", "column", "minutes"], "dbread": ["sql", *node.names], "dbwrite": ["sql", *node.names], "event": ["before"], "collect": ["format"], "schema": ["schema"], "keyvalue": ["key", "value"], "tojson": node.inputs, **{kind: names for kind, (_, names) in TEXT.items()}}.get(node.type, [])
+    allowed = config.settings(node.value) if node.type == "action" else node.params if node.type == "kafka" else {"if": ["field", "value"], "math": ["value"], "logs": ["minutes", "count"], "dbrows": ["table", "column", "minutes"], "dbread": ["sql", *node.names], "dbwrite": ["sql", *node.names], "event": ["before"], "collect": ["format"], "schema": ["schema"], "keyvalue": ["key", "value"], "tojson": node.inputs, **{kind: names for kind, (_, names) in TEXT.items()}}.get(node.type, [])
     if unknown := set(node.params) - set(allowed):
         return t("Unknown setting: {names}", names=", ".join(sorted(unknown)))
     if node.type == "action":
@@ -628,6 +628,8 @@ def value_error(node: Node) -> str | None:
             node.minutes()
         except ValueError:
             return t("Invalid duration.")
+    if node.type == "logs" and node.params.get("count", "") not in ("", "source"):
+        return t("Choose a format.")
     if node.type in ("logs", "metric") and not value:
         return t("Empty query.")
     if node.type == "prompt" and not value:

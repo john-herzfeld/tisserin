@@ -13,6 +13,7 @@ from .web import fetch
 
 FIRING, RESOLVED, FOLDER = "firing", "resolved", "folder:"
 MAX_SERIES = 50
+MAX_SOURCES = 200
 HIDDEN = {"alertname", "grafana_folder"}
 ERRORS = (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError)
 # What the tools measure about themselves: at the end of the list.
@@ -52,6 +53,16 @@ def logs(query: str, minutes: int, lines: int = 200) -> str:
     if not found:
         return said("No line in {minutes} min for {query}", minutes=minutes, query=query)
     return "\n".join(f"{datetime.fromtimestamp(ns / 1e9, config.ZONE):%Y-%m-%d %H:%M:%S} {source} | {line}" for ns, source, line in found)
+
+
+def count_logs(query: str, minutes: int) -> str:
+    """How many lines each source wrote, the most first: one that writes a lot does not hide the others."""
+    data = get(f"{config.LOKI}/loki/api/v1/query", {"query": f"sum by ({config.LOKI_LABEL}) (count_over_time({query}\n[{minutes}m]))"})
+    found = sorted(((int(float(s["value"][1])), s["metric"].get(config.LOKI_LABEL, "?")) for s in data["result"]), key=lambda s: (-s[0], s[1]))
+    rows = [f"{source}: {count}" for count, source in found[:MAX_SOURCES]]
+    if (more := len(found) - MAX_SOURCES) > 0:
+        rows.append(said("… and {count} more series", count=more))
+    return "\n".join(rows) or said("No line in {minutes} min for {query}", minutes=minutes, query=query)
 
 
 def metric(query: str) -> str:

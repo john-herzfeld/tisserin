@@ -852,12 +852,12 @@ def check_kafka() -> None:
 
 
 @private.get("/try")
-def try_query(kind: Literal["logs", "metric"], query: str = Query(max_length=5000), minutes: int = Query(60, ge=1, le=10080)):
+def try_query(kind: Literal["logs", "metric"], query: str = Query(max_length=5000), minutes: int = Query(60, ge=1, le=10080), count: Literal["", "source"] = ""):
     """The beginning of what a query returns, to write it without running the workflow."""
     if VARIABLE.search(query):
         raise refuse(400, t("Replace the {{…}} with a value to test."))
     try:
-        text = monitoring.logs(query, minutes, 20) if kind == "logs" else monitoring.metric(query)
+        text = monitoring.metric(query) if kind == "metric" else monitoring.count_logs(query, minutes) if count else monitoring.logs(query, minutes, 20)
     except monitoring.ERRORS as error:
         raise refuse(400, str(error) or type(error).__name__)
     return {"text": text[:5000]}

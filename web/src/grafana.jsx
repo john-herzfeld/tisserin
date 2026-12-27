@@ -6,21 +6,29 @@ import { Editor } from "./nodes.jsx"
 import { Search } from "./pick.jsx"
 import { settings, t } from "./settings.js"
 
-/** A simple query: a source, and a text to find. null when it is richer than that. */
+// The level Loki finds is missing from many lines: those are read. Its "info" lines may talk about errors without being one.
+const ERRORS = ' | detected_level!~"trace|debug|info|warn" |~ "(?i)(error|exception|traceback|fatal|critical|panic)"'
+const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+/** A simple query: a source, or the group of those whose name holds a text; only the errors or not; a text to find. null when it is richer than that. */
 export function parseLogs(query) {
-  const found = query.trim().match(/^\{(\w+)="([^"\\]*)"\}(?:\s*\|=\s*("(?:[^"\\]|\\.)*"))?$/)
+  const found = query.trim().replace(ERRORS, "").match(/^\{(\w+)(=~?)("(?:[^"\\]|\\.)*")\}(?:\s*\|=\s*("(?:[^"\\]|\\.)*"))?$/)
   try {
-    return found && { label: found[1], source: found[2], text: found[3] ? JSON.parse(found[3]) : "" }
+    if (!found) return null
+    const wanted = JSON.parse(found[3]), plan = { label: found[1], errors: query.includes(ERRORS), text: found[4] ? JSON.parse(found[4]) : "" }
+    if (found[2] === "=") return { ...plan, source: wanted, group: "" }
+    const group = wanted.match(/^\(\?i\)\.\*(.+)\.\*$/)?.[1].replace(/\\(.)/g, "$1")
+    return group && wanted === `(?i).*${escaped(group)}.*` ? { ...plan, source: "", group } : null
   } catch {
     return null
   }
 }
-export const buildLogs = ({ label = settings.logLabel, source, text }) => `{${label}="${source}"}${text ? ` |= ${JSON.stringify(text)}` : ""}`
+export const buildLogs = ({ label = settings.logLabel, source, group, errors, text }) =>
+  `{${label}${group ? `=~${JSON.stringify(`(?i).*${escaped(group)}.*`)}` : `=${JSON.stringify(source)}`}}${errors ? ERRORS : ""}${text ? ` |= ${JSON.stringify(text)}` : ""}`
 
 const SPANS = [["15", "15 min"], ["60", "1 h"], ["360", "6 h"], ["1440", "24 h"], ["10080", t("{n} d", { n: 7 })]]
 
 /** The beginning of what the query would return now. */
-export function Try({ kind, query, minutes = "60", ask = () => api(`try?${new URLSearchParams({ kind, query, minutes })}`) }) {
+export function Try({ kind, query, minutes = "60", count = "", ask = () => api(`try?${new URLSearchParams({ kind, query, minutes, count })}`) }) {
   const [result, setResult] = useState(null)
   const attempt = async () => {
     if (result !== null) return setResult(null)
@@ -36,31 +44,43 @@ export function Try({ kind, query, minutes = "60", ask = () => api(`try?${new UR
 
 export function LogsField({ id, data }) {
   const { monitoring, known, setValue, setData } = useContext(Editor)
+  const [searching, setSearching] = useState(false)
   const { value, params } = data
-  const plan = parseLogs(value)
-  const minutes = params.minutes || "60"
-  if (!value) return <Search label={t("Search the logs of…")} empty={monitoring.logsError || t("Loading…")}
-    pick={source => setValue(id, buildLogs({ source, text: "" }))}
-    choices={[...known.filter(f => f.name === settings.logLabel).map(f => ({ value: `{{${f.name}}}`, title: t("From the start") })),
-      ...monitoring.sources.map(name => ({ value: name, title: name }))]} />
+  const plan = parseLogs(value), minutes = params.minutes || "60", count = params.count ?? ""
+  const set = change => setData(id, { params: Object.fromEntries(Object.entries({ ...params, ...change }).filter(([, chosen]) => chosen)) })
+  const written = change => buildLogs({ ...plan, label: settings.logLabel, source: "", group: "", ...change })
+  const inGroup = group => monitoring.sources.filter(name => name.toLowerCase().includes(group.toLowerCase())).length
+  const groupName = (group, size = inGroup(group)) => ({ value: written({ group }), title: t("All with “{text}”", { text: group }), note: size || "" })
+  if (!value || searching) return <Search label={t("Search the logs of…")} empty={monitoring.logsError || t("Loading…")} cancel={() => setSearching(false)}
+    pick={query => { setValue(id, query); setSearching(false) }} all={text => inGroup(text) > 1 && groupName(text)}
+    choices={[...known.filter(f => f.name === settings.logLabel).map(f => ({ value: written({ source: `{{${f.name}}}` }), title: t("From the start") })),
+      ...monitoring.sources.map(name => ({ value: written({ source: name }), title: name }))]} />
+  const shown = plan?.group ? [groupName(plan.group).title, groupName(plan.group).note].filter(Boolean).join(" · ") : logsName(value) ?? "LogQL"
   return <>
-    {plan ? <label className="input input-sm w-full nodrag"><span className="label">{t("Text")}</span>
-      <TextInput aria-label={t("Text to find")} value={plan.text} onChange={text => setValue(id, buildLogs({ ...plan, text }))} /></label>
-      : <LongText value={value} onChange={text => setValue(id, text)} aria-label={t("{language} query", { language: "LogQL" })} title={t("{language} query", { language: "LogQL" })} className="font-mono is-short" spellCheck="false" />}
-    <div className="flex items-center gap-2 text-sm">
-      <select className="select select-sm flex-1 nodrag" aria-label={t("Period")} value={minutes}
-        onChange={event => setData(id, { params: event.target.value === "60" ? {} : { minutes: event.target.value } })}>
+    <button className="select select-sm w-full nodrag" aria-label={t("Source")} title={shown} aria-expanded="false" onClick={() => setSearching(true)}><span className="truncate">{shown}</span></button>
+    {!plan && <LongText value={value} onChange={text => setValue(id, text)} aria-label={t("{language} query", { language: "LogQL" })} title={t("{language} query", { language: "LogQL" })} className="font-mono is-short" spellCheck="false" />}
+    <div className="flex gap-2">
+      {plan && <select className="select select-sm flex-1 min-w-0 nodrag" aria-label={t("Level")} value={plan.errors ? "errors" : ""} onChange={event => setValue(id, buildLogs({ ...plan, errors: !!event.target.value }))}>
+        <option value="">{t("Everything")}</option><option value="errors">{t("Errors")}</option>
+      </select>}
+      <select className="select select-sm flex-1 min-w-0 nodrag" aria-label={t("Period")} value={minutes} onChange={event => set({ minutes: event.target.value === "60" ? "" : event.target.value })}>
         {!SPANS.some(([key]) => key === minutes) && <option value={minutes}>{minutes} min</option>}
         {SPANS.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
       </select>
-      <button className="btn btn-xs btn-ghost nodrag" onClick={() => setValue(id, "")}>{t("Change")}</button>
     </div>
-    <Try kind="logs" query={value} minutes={minutes} />
+    {plan && <label className="input input-sm w-full nodrag"><span className="label">{t("Text")}</span>
+      <TextInput aria-label={t("Text to find")} value={plan.text} onChange={text => setValue(id, buildLogs({ ...plan, text }))} /></label>}
+    <div className="flex flex-wrap items-center gap-2">
+      <select className="select select-sm flex-1 min-w-0 nodrag" aria-label={t("Output")} value={count} onChange={event => set({ count: event.target.value })}>
+        <option value="">{t("Lines")}</option><option value="source">{t("Count per source")}</option>
+      </select>
+      <Try key={`${value} ${minutes} ${count}`} kind="logs" query={value} minutes={minutes} count={count} />
+    </div>
   </>
 }
 export const logsName = value => {
-  const source = parseLogs(value)?.source
-  return source?.startsWith("{{") ? t("from the start") : source
+  const plan = parseLogs(value)
+  return plan?.source.startsWith("{{") ? t("from the start") : plan?.source || plan?.group
 }
 
 /** A metric, with an optional filter { label, wanted } and period. null when the query is richer than that. */

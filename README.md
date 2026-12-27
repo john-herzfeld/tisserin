@@ -112,7 +112,7 @@ The same event sent twice starts nothing the second time: it is known by its `id
 
 ### Grafana, Loki, Prometheus
 
-Each one adds its choices when its address is set: **Alert** in a Trigger finds the rules that exist in Grafana, **Metric** in a Source the metrics that exist in Prometheus, **Logs** what writes in Loki.
+Each one adds its choices when its address is set: **Alert** in a Trigger finds the rules that exist in Grafana, **Metric** in a Source the metrics that exist in Prometheus, **Logs** what writes in Loki. Type a part of a name to read all the sources that hold it with one node; *Errors* keeps the lines that say so, and *Count per source* gives a number for each one instead of the last 200 lines.
 
 For alerts to arrive, add a contact point of type *Webhook* in Grafana with the address `https://<tisserin>/api/alerts`, and *Bearer* / your token as authorization. Alertmanager can use the same address.
 

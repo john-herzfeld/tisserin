@@ -46,7 +46,7 @@ const { redo, remember, undo } = await import("./history.js")
 const { routes, unmoved } = await import("./routes.js")
 const { nameFor, pathsOf } = await import("./kafka.jsx")
 const { pretty } = await import("./preview.jsx")
-const { buildMetric, parseMetric } = await import("./grafana.jsx")
+const { buildLogs, buildMetric, parseLogs, parseMetric } = await import("./grafana.jsx")
 const { buildCron, morning, parseCron } = await import("./schedule.js")
 
 const GRAPH = {
@@ -72,7 +72,7 @@ globalThis.fetch = async (url, { method, body }) => {
   if (path.startsWith("groups/")) { const found = server.groups.find(g => path === `groups/${g.id}`); Object.assign(found, data, { version: found.version + 1 }); return { ...json(204), ok: true } }
   if (path === "grafana") return server.grafana
   if (path === "events") return json(200, server.events)
-  if (path === "logs") return json(200, ["web"])
+  if (path === "logs") return json(200, ["web", "shop-api-1", "shop-web-1"])
   if (path === "metrics") return json(200, [{ name: "tasks_finished_total", help: "Tasks that ended", counter: true }, { name: "node_load1", help: "", counter: false }])
   if (path.startsWith("metrics/")) return json(200, path.endsWith("node_load1") ? { host: ["mars", "venus"] } : {})
   if (path === "topics") return json(200, ["bank.events", "orders.events"])
@@ -999,6 +999,32 @@ test("logs: a source, a text, a period", async () => {
   const [node] = saves()[0].graph.nodes
   assert.deepEqual([node.value, node.params], ['{container="web"} |= "says \\"no\\""', { minutes: "360" }])
   assert.equal(document.querySelector("[aria-label='Text to find']").value, 'says "no"')
+})
+
+test("logs: all the sources of an app, their errors, and a count for each", async () => {
+  for (const plan of [{ source: "web", group: "" }, { source: "", group: "shop" }, { source: "", group: "a.b (c)" }]) for (const errors of [true, false]) for (const text of ["", 'a "b" \\'])
+    assert.deepEqual(parseLogs(buildLogs({ label: "app", ...plan, errors, text })), { label: "app", ...plan, errors, text })
+  for (const query of ['{a=~"x|y"}', '{a="b",c="d"}', '{a="b"} | json', 'rate({a="b"}[1m])']) assert.equal(parseLogs(query), null, query)
+  await mount()
+  await click(button("Other"))
+  await addRole("Source", "Logs")
+  const search = () => document.querySelector("[aria-label='Search the logs of…']"), field = label => document.querySelector(`[data-node] [aria-label='${label}']`)
+  await type(search(), "api") // a single one: no group
+  assert.deepEqual(results(), ["shop-api-1"])
+  await type(search(), "shop")
+  assert.equal(results().length, 3)
+  await click(document.querySelector(".search-results li"))
+  assert.equal(field("Source").textContent, "All with “shop” · 2")
+  await choose(field("Level"), "errors")
+  await choose(field("Output"), "source")
+  assert.equal(field("Output").closest("[data-node]").querySelector(".socket-label").textContent, "Count")
+  await click(button("Test"))
+  assert.match(calls.at(-1)[1], /count=source/)
+  await click(field("Source")) // another one: the rest stays
+  await click(all(".search-results li").find(li => li.textContent === "web"))
+  await click(button("Save"))
+  const [node] = saves()[0].graph.nodes, plan = parseLogs(node.value)
+  assert.deepEqual([plan.source, plan.errors, node.params], ["web", true, { count: "source" }])
 })
 
 test("metric: search among those that exist, filter, choose a period", async () => {

@@ -17,7 +17,7 @@ def prepare(task_id: str, run_id: str, node: Node, text: str, context: dict[str,
         return Task(task_id, node.type, node.value, node.params["sql"], values(node, context, brought), run_id=run_id), node.type == "dbread"
     if node.type in READ:
         query = fill(node.value.strip(), context, quoted=True)
-        return Task(task_id, node.type, query, params={"minutes": str(node.minutes())} if node.type == "logs" else {}, run_id=run_id), True
+        return Task(task_id, node.type, query, params={"minutes": str(node.minutes()), "count": node.params.get("count", "")} if node.type == "logs" else {}, run_id=run_id), True
     target = (config.AGENTS if node.type == "agent" else config.ACTIONS).get(node.value)
     if not target:
         raise ValueError(t("no longer configured"))

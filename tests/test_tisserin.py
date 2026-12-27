@@ -849,6 +849,7 @@ def grafana(monkeypatch):
             "/loki/api/v1/query_range": {"resultType": "streams", "result": [
                 {"stream": {"container": "web"}, "values": [["1798104105934390465", "second"]]},
                 {"stream": {"container": "web"}, "values": [["1798104101154906121", "first"]]}]},
+            "/loki/api/v1/query": {"resultType": "vector", "result": [{"metric": {"container": "api"}, "value": [1, "3"]}, {"metric": {"container": "web"}, "value": [1, "12"]}]},
             "/loki/api/v1/label/container/values": ["web"],
             "/api/v1/query": {"resultType": "vector", "result": [{"metric": {"host": "mars"}, "value": [1, "1"]},
                                                                 *([{"metric": {"host": "venus", "job": "x"}, "value": [1, "1"]}] if query == "up" else [])]},
@@ -877,6 +878,13 @@ def test_alert_brings_its_logs_and_metrics(client, grafana):
     assert {q for _, q in grafana} == {'{host=~"ma\\"rs"}', 'up{host="ma\\"rs"}'}
 
 
+def test_logs_counted_per_source(client, grafana):
+    w = save(client, with_params(graph({"b": ("button", ""), "l": ("logs", '{container=~".*e.*"}'), "p": ("preview", "")}, "b>l", "l>p"), "l", count="source", minutes="15")).json()
+    client.post(f"/api/workflows/{w['id']}/runs", json={"node": "b", "output": ""})
+    assert "web: 12\napi: 3" in outputs(client, runs(client, w, status="done")[0])
+    assert grafana[-1][1].endswith("\n[15m]))")
+
+
 def test_silence_targets_the_alert_of_the_run(client, grafana):
     w = save(client, with_params(graph({"g": ("alert", "disk-full"), "o": ("action", "grafana.silence")}, "g:firing>o"), "o", hours="2")).json()
     alert(client, "disk-full", folder="other", host="mars", mountpoint="/")
@@ -894,6 +902,8 @@ def test_browse_monitoring(client, grafana):
     def attempt(**params):
         return client.get("/api/try", params=params)
     assert "second" in attempt(kind="logs", query='{container="web"}').json()["text"]
+    assert attempt(kind="logs", query='{container=~".*e.*"}', minutes=5, count="source").json()["text"] == "web: 12\napi: 3"
+    assert grafana[-1] == ("/loki/api/v1/query", 'sum by (container) (count_over_time({container=~".*e.*"}\n[5m]))')
     assert attempt(kind="metric", query="up").json()["text"].startswith("host=mars: 1")
     assert client.get("/api/metrics").json() == [{"name": "jobs_total", "help": "", "counter": True},
                                                  {"name": "node_load1", "help": "1m load average.", "counter": False}, {"name": "go_gc", "help": "", "counter": False}]
@@ -980,6 +990,7 @@ def test_values():
     assert check("math", "add", value="{{n}}") is None and "number" in check("math", "add", value="x") and check("math", "power") == "Choose an operation."
     assert check("foreach", "20") is check("foreach") is None and check("foreach", "0") == check("foreach", "many") == "Invalid limit." and check("collect", "items", format="xml") == "Choose a format."
     assert check("collect", "60") is None and check("collect", "soon") == check("collect", "0") == check("logs", "{}", minutes="99999") == "Invalid duration."
+    assert check("logs", "{}", count="source") is None and check("logs", "{}", count="x") == "Choose a format."
     assert check("logs") == "Empty query." and check("signal", "github") == "Choose a signal."
     assert check("action", "tickets.create", project="x") is None and "nope" in check("action", "tickets.create", nope="x")
 

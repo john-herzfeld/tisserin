@@ -9,12 +9,13 @@ import { copyAddress } from "./transfer.js"
 const plain = text => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase()
 const Count = ({ count }) => count > 0 && <span className="badge badge-xs badge-error" title={t("Firing")}>{count}</span>
 
-/** A search, and what it finds. choices: [{ value, title, detail, hint, note, count }]; grouped: detail is a title above them. */
-export function Search({ label, choices, pick, cancel, empty, grouped }) {
+/** A search, and what it finds. choices: [{ value, title, detail, hint, note, count }]; grouped: detail is a title above them; all: the choice of all that a text finds, or nothing. */
+export function Search({ label, choices, pick, cancel, empty, grouped, all }) {
   const [query, setQuery] = useState("")
   const [at, setAt] = useState(0)
   const words = plain(query).split(/\s+/).filter(Boolean)
-  const found = choices.filter(c => words.every(word => plain(`${c.title} ${c.detail ?? ""}`).includes(word)))
+  const every = query.trim() && all?.(query.trim())
+  const found = [...every ? [every] : [], ...choices.filter(c => words.every(word => plain(`${c.title} ${c.detail ?? ""}`).includes(word)))]
   return <>
     <input className="input input-sm w-full nodrag" autoFocus={!isTouch()} role="combobox" aria-expanded="true" aria-label={label} placeholder={t("Search…")}
       value={query} onChange={event => { setQuery(event.target.value); setAt(0) }} onKeyDown={event => {

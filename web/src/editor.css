@@ -71,7 +71,7 @@
 .search-group ~ [role="option"] { padding-left: 1rem; }
 .search-results .is-apart { border-top: 1px solid var(--color-base-300); border-radius: 0; font-weight: 600; }
 .search-results li[aria-selected="true"] { background: var(--color-base-300); }
-.query-result { max-height: 10rem; overflow: auto; padding: 0.375rem; border-radius: 0.375rem; border: 1px solid var(--line); background: var(--field); font-family: var(--font-mono); font-size: 0.6875rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
+.query-result { flex-basis: 100%; max-height: 10rem; overflow: auto; padding: 0.375rem; border-radius: 0.375rem; border: 1px solid var(--line); background: var(--field); font-family: var(--font-mono); font-size: 0.6875rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
 .planner-node :is(input, textarea) { cursor: text; user-select: text; }
 .planner-node :is(input[type="checkbox"], input[type="date"]) { cursor: pointer; }
 .planner-node.is-off > :not(.node-header) { opacity: 0.45; }

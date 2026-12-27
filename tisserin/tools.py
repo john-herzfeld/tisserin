@@ -164,7 +164,7 @@ def email(task: Task, _: Target) -> Answer:
 
 
 def logs(task: Task) -> Answer:
-    return read(task, monitoring.logs, int(task.params["minutes"]))
+    return read(task, monitoring.count_logs if task.params.get("count") else monitoring.logs, int(task.params["minutes"]))
 
 
 def metric(task: Task) -> Answer:
