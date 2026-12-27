@@ -35,14 +35,17 @@ export function routes(boxes, cables, kept = {}) {
   const best = new Float64Array(W * H * 2), before = new Int32Array(W * H * 2)
   for (const c of ends.filter(c => !kept[c.id]).sort((a, b) => size(a) - size(b))) {
     const extra = [new Float32Array(W * H), new Float32Array(W * H)]
-    for (const { from, a, b } of drawn) mark(extra, xs, ys, a, b, from === c.from)
+    const shared = [new Float32Array(W * H), new Float32Array(W * H)]
+    for (const { from, a, b } of drawn) mark(extra, shared, xs, ys, a, b, from === c.from)
+    // Cheaper once, however many cables are there: a step that costs less than nothing would be taken in circles, for ever.
+    for (const axis of [0, 1]) shared[axis].forEach((length, i) => { if (length) extra[axis][i] -= 0.3 * length })
     add(c, search(c, xs, ys, shut, extra, best, before, [column.get(c.ax), row.get(c.ay)], [column.get(c.bx), row.get(c.by)]))
   }
   return found
 }
 
 /** A piece already drawn: crossing it costs, running on it costs more; next to one from the same socket, it is cheaper. */
-function mark(extra, xs, ys, a, b, same) {
+function mark(extra, shared, xs, ys, a, b, same) {
   const W = xs.length, flat = a[1] === b[1], along = flat ? xs : ys, across = flat ? ys : xs, axis = flat ? 0 : 1
   const at = flat ? a[1] : a[0], low = Math.min(a[axis], b[axis]), high = Math.max(a[axis], b[axis])
   const cell = (n, m) => flat ? m * W + n : n * W + m // n along the piece, m across
@@ -51,7 +54,9 @@ function mark(extra, xs, ys, a, b, same) {
     if (off >= NEAR || same && off >= 1) continue
     for (let n = 0; n + 1 < along.length; n++) {
       const common = Math.min(along[n + 1], high) - Math.max(along[n], low)
-      if (common > 0) extra[axis][cell(n, m)] += same ? -0.3 * common : SHARE * common
+      if (common <= 0) continue
+      if (same) shared[axis][cell(n, m)] = Math.max(shared[axis][cell(n, m)], common)
+      else extra[axis][cell(n, m)] += SHARE * common
     }
   }
   if (same) return

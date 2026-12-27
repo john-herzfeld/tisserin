@@ -681,6 +681,12 @@ test("cables go around the nodes, each on its own line", () => {
   assert.equal(routes(moved, again, unmoved({ ways, boxes }, moved, again)).ac, ways.ac)
 })
 
+test("many cables leave the same socket", () => { // from the fifth, their way was looked for without end
+  const from = box("a", 0, 0), boxes = [from, ...Array.from({ length: 12 }, (_, i) => box(`b${i}`, 500 + i % 2 * 400, i * 260))]
+  const cables = boxes.slice(1).map(b => wire(`a${b.id}`, from, b)), ways = routes(boxes, cables)
+  for (const { id, x2, y2 } of cables) assert.deepEqual(ways[id].at(-1), [x2, y2])
+})
+
 test("tidy up: from left to right, and back with Ctrl+Z", async () => {
   await mount()
   await click(button("Other"))
@@ -1175,6 +1181,38 @@ test("a new workflow is only saved once it holds something", async () => {
   assert.deepEqual(calls.filter(([method]) => method !== "GET").map(c => c.slice(0, 2)), [["POST", "workflows"]])
   assert.deepEqual(JSON.parse(localStorage.getItem("tisserin")), { open: [9], active: 9 })
   assert.ok(button("Save").disabled && document.querySelector("[data-node]"))
+})
+
+test("what is not saved comes back when the page is opened again", async () => {
+  const again = async () => { await act(async () => root.unmount()); await mount() }
+  const pause = () => act(() => new Promise(resolve => setTimeout(resolve, 450)))
+  const kept = () => Object.keys(localStorage).filter(key => key.startsWith("tisserin-draft:"))
+  await mount()
+  await click(button("New workflow"))
+  await addNode("Write", "Prompt")
+  await type(document.querySelector("[aria-label='Name of the workflow']"), "Daily")
+  await pause()
+  await again()
+  assert.equal(document.querySelector("[aria-label='Name of the workflow']").value, "Daily")
+  assert.equal(all("[data-node]").length, 1)
+  await click(button("Save"))
+  await pause()
+  assert.deepEqual([kept(), server.workflows.at(-1).name], [[], "Daily"])
+  // One that is already saved, then changed elsewhere: the draft does not replace it silently.
+  await type(document.querySelector("[aria-label='Name of the workflow']"), "Weekly")
+  await pause()
+  server.workflows.at(-1).version = 4
+  await again()
+  assert.equal(document.querySelector("[aria-label='Name of the workflow']").value, "Weekly")
+  await click(button("Save"))
+  assert.equal(saves().at(-1).version, 1)
+  // Closed without saving, on purpose: it does not come back.
+  await type(document.querySelector("[aria-label='Name of the workflow']"), "Gone")
+  await pause()
+  globalThis.confirm = () => true
+  await click(button("Close Gone"))
+  await pause()
+  assert.deepEqual(kept(), [])
 })
 
 test("home: health, what failed, on and off", async () => {

@@ -6,6 +6,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
 import { cableUnder, edgeTypes } from "./cable.jsx"
 import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, firstOutput, fromFlow, groupOf, inputsOf, isQuery, link, NOTE, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
+import { drafts, dropDraft, keepDraft, withDraft } from "./drafts.js"
 import { canRedo, canUndo, redo, remember, undo } from "./history.js"
 import { detach, groupable, grouped, isWithin, loadGroups, newId, unfold } from "./groups.js"
 import { Icon, iconOf } from "./icons.jsx"
@@ -202,6 +203,7 @@ export function App() {
     setActive(id)
   }), [attempt, tabs])
 
+  const drafted = useRef(new Set()) // the tabs whose draft is in the browser
   const openRef = useRef(open)
   openRef.current = open
   // Opens the tabs of the last visit again.
@@ -210,8 +212,18 @@ export function App() {
       const before = remembered()
       await loadGroups().catch(() => {})
       setOffer(n => n + 1)
-      const found = await Promise.all(before.open.map(id => fetchTab(id).catch(() => null)))
+      const kept = drafts()
+      const found = await Promise.all([...new Set([...before.open, ...kept.keys()])].map(async id => {
+        const draft = kept.get(id), isLocal = typeof id === "string" && id.startsWith("new-")
+        try {
+          const tab = isLocal ? { ...newTab(), id } : await fetchTab(id)
+          return draft ? withDraft(tab, draft) : tab
+        } catch (error) {
+          return draft && error.status === 404 ? withDraft(newTab(), { ...draft, version: 0 }) : null // deleted meanwhile: a new one
+        }
+      }))
       const reopened = found.filter(Boolean)
+      drafted.current = new Set(kept.keys().filter(id => reopened.some(t => t.id === id)))
       setTabs(reopened)
       if (reopened.some(t => t.id === before.active)) setActive(before.active)
       setReady(true)
@@ -220,6 +232,17 @@ export function App() {
       if (asked) openRef.current(asked)
     })()
   }, [])
+  // What is not saved is kept in the browser, after a short pause.
+  useEffect(() => {
+    if (!ready) return
+    const timer = setTimeout(() => {
+      const unsaved = tabs.filter(isDirty)
+      unsaved.forEach(keepDraft)
+      for (const id of drafted.current) if (!unsaved.some(t => t.id === id)) dropDraft(id)
+      drafted.current = new Set(unsaved.map(t => t.id))
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [ready, tabs])
   const openIds = tabs.map(t => t.id).join()
   useEffect(() => {
     if (ready) localStorage.setItem(STORE, JSON.stringify({ open: tabs.map(t => t.id), active }))
