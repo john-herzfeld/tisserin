@@ -514,6 +514,68 @@ for shared_kind in shared.KINDS:
     share(shared_kind)
 
 
+# --- settings ------------------------------------------------------------------------
+
+class Header(BaseModel):
+    name: str = Field("", max_length=100)
+    value: str | None = Field(None, max_length=5000)  # absent: the one it has
+
+
+class Tool(BaseModel):
+    """An agent, an action, a signal, a calendar or a database."""
+    name: str = Field("", max_length=80)
+    by: Literal["http", "kafka"] = "http"
+    url: str = Field("", max_length=5000)
+    headers: list[Header] = Field([], max_length=20)
+    topic: str = Field("", max_length=250)
+    fields: str = Field("", max_length=5000)
+    type: str = Field("", max_length=20)  # of a database, and what follows
+    address: str = Field("", max_length=300)
+    database: str = Field("", max_length=200)
+    user: str = Field("", max_length=200)
+    password: str | None = Field(None, max_length=1000)  # absent: the one it has
+    write: bool = False
+    new: bool = False
+
+
+Kind = Literal["agents", "actions", "signals", "calendars", "databases"]
+Slug = Annotated[str, Path(max_length=125)]
+Values = dict[str, str | None]
+
+
+USES = {"agent": "agents", "action": "actions", "signal": "signals", "alert": "signals", "event": "calendars", "dbrows": "databases", "dbread": "databases", "dbwrite": "databases"}
+
+
+def workflows_using() -> dict[tuple[str, str], list[str]]:
+    """{(kind, slug): names of the workflows}"""
+    found: dict[tuple[str, str], list[str]] = {}
+    for row in db.query("SELECT name, graph FROM workflows WHERE deleted_at IS NULL UNION ALL SELECT name, graph FROM groups ORDER BY name"):
+        slugs = {(USES[n["type"]], config.ALERT if n["type"] == "alert" else n.get("value", "").partition("/")[0]) for n in row["graph"]["nodes"] if n["type"] in USES}
+        for key in slugs:
+            found.setdefault(key, []).append(row["name"])
+    return found
+
+
+def attempt(call, *args):
+    try:
+        return call(*args)
+    except settings.Refused as error:
+        raise refuse(422, str(error))
+
+
+def check_editable() -> None:
+    if not settings.CIPHER:
+        raise refuse(409, t("Set TISSERIN_KEY to change the settings here."))
+
+
+def keep(changes: dict[str, str | None], author: str) -> None:
+    zone = config.ZONE.key
+    attempt(settings.save, changes, author)
+    if config.ZONE.key != zone:
+        with db.pool.connection() as conn:
+            triggers.retime(conn)
+
+
 @private.get("/settings")
 def read_settings():
     """All of them, without the secrets: only whether they are set."""
