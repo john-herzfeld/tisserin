@@ -8,3 +8,4 @@ node_modules/
 tisserin/static/
 web/test/
 .git
+worker.env

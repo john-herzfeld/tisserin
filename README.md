@@ -100,6 +100,22 @@ An action has `"action": "github.comment"` instead of `"agent"`. The tool answer
 
 When an agent finishes by itself, outside any workflow, `POST /api/finished` with `{"agent": "reviewer", "result": "…"}` starts the workflows that begin with it.
 
+### Any HTTP API
+
+An **Actionable** set to *HTTP* sends a request to any address. The address, each header, the body and the part of the answer to keep can be typed, or brought by a cable: plug a **JSON** node on *Body*, for example. The request leaves once every cable has brought its data; it is not sent when something it was to hold will not come.
+
+- `{{name}}`, in what you type, adds a socket: `{"model": "{{model}}", "input": "{{text}}"}` has a *Model* and a *Text*. Left empty, it takes the field of the same name from what started the workflow, or its default, `{{name=default}}`. In a JSON, a value between quotes is escaped.
+- **Keep** is a path in the answer: `id`, `choices.0.message.content`. Empty, everything goes on.
+- **Later, by callback** is for a service that says it will answer, then calls back. Put `{{id}}` in the body: Tisserin replaces it, and the service sends it back to `POST /api/finished` with its answer, within 24 hours: `{"id": "…", "status": "done", "result": "…"}`, or `"status": "failed"` and an `error`. *Keep* reads this message.
+
+**Tokens.** Do not type one in a header: whoever opens the workflow, or its export, would read it. Declare it for its address in `worker.env`, next to `.env`:
+
+```sh
+TISSERIN_HTTP_OFFICE=https://agents.example.com/sessions | Authorization: Bearer secret
+```
+
+The workers add it to what is sent to this address or under it, and nowhere else. It is neither in the database, nor in the editor, nor in an export.
+
 ### Signals
 
 ```sh
@@ -217,7 +233,7 @@ A node does one thing. Richer behaviour comes from connecting several.
 
 | Family | Nodes |
 | --- | --- |
-| Connect | **Trigger** (when: a schedule, a date, a button you press, a calendar event, a signal you declared, an alert, a Kafka message, new rows in a database), **Source** (read: a metric, logs, a database), **Actionable** (do: an agent, an email, a change in a database, a plug-in, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
+| Connect | **Trigger** (when: a schedule, a date, a button you press, a calendar event, a signal you declared, an alert, a Kafka message, new rows in a database), **Source** (read: a metric, logs, a database), **Actionable** (do: an agent, an [HTTP request](#any-http-api), an email, a change in a database, a plug-in, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
 | Write | **Prompt** (**Share this prompt…** gives it a name for other workflows: edited once, it changes in all of them), **Text**, **JSON**, **Schema** (the keys you expect in an answer, as a table; it gives a JSON Schema, that a Union puts with your prompt. **Share this schema…** gives it a name for other workflows: edited once, it changes in all of them, with the Key Values that read a renamed key), **Note** |
 | Flow | **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…, or until a trigger of your choice), **Union** (several texts into one, a line after the other, prompts first), **Preview** (shows what went through in the last run, and lets it go on), **In** and **Out** (of a workflow that [others call](#workflows-that-call-others)) |
 | Values | **Integer**, **Math**, **Bool** (when it is triggered: `1` if there is something in its data, `0` if nothing came or it is empty: `null`, `[]`, `{}`; any text is something, `false` too), **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable) |
@@ -242,6 +258,7 @@ A node can be turned off (⏻, or `M`): it does nothing, and lets through what i
 - Without `TISSERIN_TOKEN` or [accounts](#accounts), Tisserin only answers to this computer.
 - Before opening it to a network, set one of them, and put it behind HTTPS.
 - Give applications another token with `TISSERIN_WEBHOOK_TOKEN`. It goes in `Authorization: Bearer …`, or in `?token=…` for those that only take an address.
+- An HTTP node reaches any address its workers can, those of your network included, with the tokens declared for it.
 - What a signal brings (the text of an issue, for example) is written by strangers. An agent that reads it can be tricked: give it only the rights it needs.
 
 ## One or many

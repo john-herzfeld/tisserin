@@ -12,11 +12,11 @@ from psycopg import InterfaceError, OperationalError
 
 from . import calendars, calls, config, db, failures, orders, queues, watches
 from .config import ALERT
-from .graph import ANY, FAILED, FIELDS, FINISHED, FIRING, MAX_HELD, NOW, ON_TRIGGER, READ, RECOVERED, RESOLVED, SET, SUCCEEDED, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, holds_something, items, key_value, meets, merge, next_time, rework, timestamp, together
+from .graph import ANY, ASSEMBLED, FAILED, FIELDS, FINISHED, FIRING, MAX_HELD, NOW, ON_TRIGGER, READ, RECOVERED, RESOLVED, SET, SUCCEEDED, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, holds_something, items, key_value, meets, merge, next_time, rework, timestamp, together
 from .i18n import said, t
 from .queues import Answer, parse_answer
 from .service import Service
-from .texts import MAX_BYTES, fill, variables
+from .texts import MAX_BYTES, fill, pick, variables
 from .triggers import STEP, understood
 
 log = logging.getLogger("tisserin.engine")
@@ -135,7 +135,11 @@ class Progress:
             calls.order(self.conn, self.run["id"], key, node, text, brought or {})
             return ""
         try:
-            queues.order(self.conn, *orders.prepare(f"{self.run['id']}:{key}", self.run["id"], node, text, self.run["context"], brought or {}), share=f"workflow:{self.run['workflow_id']}")
+            task, light = orders.prepare(f"{self.run['id']}:{key}", self.run["id"], node, text, self.run["context"], brought or {})
+            if node.type == "http":  # what is sent, without its headers; "read" is needed when the answer comes later
+                self.conn.execute("UPDATE steps SET input = %s WHERE run_id = %s AND key = %s",
+                                  (json.dumps({"method": task.name, "url": task.params["url"], "body": as_shown(task.text), "read": task.params["read"]}, ensure_ascii=False), self.run["id"], key))
+            queues.order(self.conn, task, light, share=f"workflow:{self.run['workflow_id']}")
         except ValueError as problem:
             return f"{node.value}: {problem}"
         return ""
@@ -169,10 +173,10 @@ class Progress:
             self.hold(node, data)
             self.add(node, parent, "done", output=data)
         elif self.graph.gathers(node):
-            self.add(node, parent, "waiting", input="" if node.type in ("tojson", "collect") else data)
+            self.add(node, parent, "waiting", input="" if node.type in (*ASSEMBLED, "collect") else data)
             key = next(reversed(self.steps))
             # A source nothing starts is read when it is needed.
-            for source in {e.source for e in self.graph.inputs(node.id) if not e.fires or node.type == "tojson"}:
+            for source in {e.source for e in self.graph.inputs(node.id) if not e.fires or node.type in ASSEMBLED}:
                 if (found := self.node(source)).type in READ and self.graph.static(found) and not found.off:
                     self.add(found, key, "sent")
         elif len(data.encode()) > MAX_BYTES:
@@ -255,7 +259,7 @@ class Progress:
             answer, branch = Answer(result=step["input"]), answer.result
             if not any(e.source == node.id and e.output == branch for e in self.graph.edges):
                 answer.status = "skipped"  # nothing on this side
-        if node.type in FIELDS and answer.status == "done":
+        if node.type in (*FIELDS, "http") and answer.status == "done":
             if problem := self.order(node, step["key"], step["input"], json.loads(answer.result)):
                 answer = Answer("failed", error=problem)
             else:
@@ -274,7 +278,7 @@ class Progress:
         node, trail = self.node(node_id), self.trail(by)
         if node.collects_items:
             trail = trail[:-1]
-        elif node.type != "tojson" or node.off:
+        elif node.type not in ASSEMBLED or node.off:
             return False
         return any(s["node_id"] == node_id for s in self.at.get(trail, ()))
 
@@ -310,7 +314,7 @@ class Progress:
         """What a node that waits for its cables gives; None when it must still wait."""
         node = self.node(step["node_id"])
         try:
-            return {"union": self.union, "collect": self.collect, "if": self.choose, "math": self.calculate, "bool": self.presence, "keyvalue": self.key_value, "tojson": self.to_json, **dict.fromkeys(FIELDS, self.fields), **dict.fromkeys(TEXT, self.rework)}[node.type](step, node)
+            return {"union": self.union, "collect": self.collect, "if": self.choose, "math": self.calculate, "bool": self.presence, "keyvalue": self.key_value, "tojson": self.to_json, "http": self.request, **dict.fromkeys(FIELDS, self.fields), **dict.fromkeys(TEXT, self.rework)}[node.type](step, node)
         except Later:
             return None
         except ValueError as error:
@@ -367,6 +371,16 @@ class Progress:
         """The fields of an action or a query that come by a cable: they wait in its output until it is sent."""
         found = {e.input.removeprefix(SET): self.brought(step, e) for e in self.graph.inputs(node.id) if not e.fires}
         return Answer(result=json.dumps({name: value[1] if value else "" for name, value in found.items()}))
+
+    def request(self, step: dict, node: Node) -> Answer:
+        """What cables bring to a request. It is not sent when something it was to hold will not come."""
+        found, inputs = {}, self.graph.inputs(node.id)
+        for edge in inputs:
+            value = self.brought(step, edge)
+            if edge.input and value is None:
+                return Answer("skipped")
+            found[edge.input] = value and value[1]
+        return Answer(result=json.dumps({name: value for name, value in found.items() if name}))
 
     def to_json(self, step: dict, node: Node) -> Answer:
         """A single object. A pair whose key or value will not come, stopped by an "if" for example, is left out."""
@@ -502,12 +516,32 @@ def forget() -> None:
              config.KEEP_DAYS, config.RUNS_SHOWN)
 
 
-def settle(conn, run_id: str, key: str, answer: Answer) -> dict | None:
+def as_shown(text: str) -> object:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def kept(conn, run_id: str, key: str, content: dict) -> Answer:
+    """The part an "http" keeps of an answer that came later."""
+    sent = conn.execute("SELECT input FROM steps WHERE run_id = %s AND key = %s", (run_id, key)).fetchone()
+    try:
+        return Answer(result=pick(json.dumps(content, ensure_ascii=False), json.loads(sent["input"])["read"]))
+    except ValueError as error:
+        return Answer("failed", error=str(error))
+
+
+def settle(conn, run_id: str, key: str, answer: Answer, content: dict | None = None) -> dict | None:
     """Saves the result of a step and goes on. An answer that comes after a failure resumes the workflow where it stopped."""
     run = conn.execute("SELECT *, id::text FROM runs WHERE id = %s FOR UPDATE", (run_id,)).fetchone()
     if not run or run["status"] == "cancelled":
         return run
     node = next((n for n in run["graph"]["nodes"] if n["id"] == key.split("~")[0]), {})
+    if answer.status == "done" and node.get("type") == "http" and content and conn.execute(
+            "SELECT 1 FROM steps WHERE run_id = %s AND key = %s AND status IN ('sent', 'failed') AND input <> ''", (run_id, key)).fetchone():
+        url, answer = answer.url, kept(conn, run_id, key, content)
+        answer.url = url
     if answer.status == "done" and node.get("type") == "action" and node.get("value") in config.ACTIONS and config.ACTIONS[node["value"]].passes:
         answer.result = conn.execute("SELECT input FROM steps WHERE run_id = %s AND key = %s", (run_id, key)).fetchone()["input"]
     changed = conn.execute(
@@ -519,11 +553,11 @@ def settle(conn, run_id: str, key: str, answer: Answer) -> dict | None:
     return run
 
 
-def finish(conn, event: str, answer: Answer, agent: str = "") -> None:
-    """The rest of its workflow, and the workflows this agent starts."""
+def finish(conn, event: str, answer: Answer, agent: str = "", content: dict | None = None) -> None:
+    """The rest of its workflow, and the workflows this agent starts. content: all that a tool said when it answered later."""
     ancestors: list[int] = []
     if found := STEP.fullmatch(event):
-        run = settle(conn, *found.groups(), answer)
+        run = settle(conn, *found.groups(), answer, content)
         if not run:
             return
         node = Graph.model_validate(run["graph"]).node(found[2].split("~")[0]) if any(
@@ -649,7 +683,7 @@ def on_answer(conn, content: dict) -> None:
 
 
 def on_finished(conn, content: dict) -> None:
-    finish(conn, content["id"], parse_answer(content), str(content.get("agent") or ""))
+    finish(conn, content["id"], parse_answer(content), str(content.get("agent") or ""), content)
 
 
 def on_topic(conn, content: dict) -> None:

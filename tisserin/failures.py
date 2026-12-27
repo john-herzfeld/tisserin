@@ -22,7 +22,7 @@ def step_name(node: dict) -> str:
         return config.title(value)
     if kind == "action":
         return value in config.ACTIONS and config.ACTIONS[value].title or config.title(value.rpartition(".")[2], value)
-    return node.get("type", "").capitalize()
+    return "HTTP" if kind == "http" else node.get("type", "").capitalize()
 
 
 def called_name(conn, workflow_id: str) -> str:
@@ -75,7 +75,7 @@ def to_retry(conn, run_id: str) -> list[str]:
         """SELECT DISTINCT s.node_id FROM runs r JOIN workflows w ON w.id = r.workflow_id AND w.deleted_at IS NULL
            JOIN steps s ON s.run_id = r.id AND s.status = 'failed'
            JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id AND n.node->>'type' = ANY(%s)
-           WHERE r.id = %s AND r.status IN ('running', 'failed')""", (["agent", "action", "dbwrite", "call", *READ], run_id)).fetchall()]
+           WHERE r.id = %s AND r.status IN ('running', 'failed')""", (["agent", "action", "http", "dbwrite", "call", *READ], run_id)).fetchall()]
 
 
 def ask_again(conn, run_id: str, node_id: str) -> None:

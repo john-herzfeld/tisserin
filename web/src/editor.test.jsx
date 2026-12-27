@@ -40,7 +40,7 @@ Object.assign(settings, { timezone: "Europe/Paris", address: "https://tisserin.e
       { name: "level", label: "Level", type: "choice", choices: [["low", "low"], ["high", "high"]], default: "low" },
       { name: "title", label: "Title", type: "text", choices: [], default: "", firstLine: true }] }] })
 const { App } = await import("./app.jsx")
-const { arrange, become, cableKind, canConnect, fromFlow, placeholders, reach, link: cableOf, signature, through, toFlow } = await import("./graph.js")
+const { arrange, become, cableKind, canConnect, fromFlow, holesOf, inputsOf, placeholders, reach, link: cableOf, signature, through, toFlow } = await import("./graph.js")
 
 const { redo, remember, undo } = await import("./history.js")
 const { routes, unmoved } = await import("./routes.js")
@@ -423,7 +423,7 @@ test("what a node is can change: its cables follow when they fit", async () => {
   await mount()
   await click(button("Other"))
   await addNode("Connect", "Actionable")
-  assert.deepEqual([titles(), all(".search-group").map(g => g.textContent)], [["Actionable"], ["Agents", "Grafana", "Your apps", "Database"]])
+  assert.deepEqual([titles(), all(".search-group").map(g => g.textContent)], [["Actionable"], ["Agents", "Web", "Grafana", "Your apps", "Database"]])
   await click(button("Save"))
   assert.equal(saves()[0].graph.nodes[0].type, "actionable", "a draft can be saved")
   await pick("Review")
@@ -713,6 +713,33 @@ test("many cables leave the same socket", () => { // from the fifth, their way w
   const from = box("a", 0, 0), boxes = [from, ...Array.from({ length: 12 }, (_, i) => box(`b${i}`, 500 + i % 2 * 400, i * 260))]
   const cables = boxes.slice(1).map(b => wire(`a${b.id}`, from, b)), ways = routes(boxes, cables)
   for (const { id, x2, y2 } of cables) assert.deepEqual(ways[id].at(-1), [x2, y2])
+})
+
+test("HTTP: each field has its socket, and each {{name}} adds one", async () => {
+  await mount()
+  await click(button("Other"))
+  await addRole("Actionable", "HTTP")
+  const sockets = () => all(".react-flow__handle.target").map(h => h.dataset.handleid ?? "")
+  assert.deepEqual(sockets(), ["", "url", "read"])
+  const method = document.querySelector("select[aria-label=Method]")
+  await act(async () => { method.value = "POST"; method.dispatchEvent(new window.Event("change", { bubbles: true })) })
+  await settle()
+  await click(button("+ Header"))
+  await type(document.querySelector("textarea[aria-label=Body]"), '{"id": "{{id}}", "agent": "{{agent}}", "n": {{n=1}}}')
+  await settle()
+  assert.deepEqual(sockets(), ["", "url", "value1", "body", "name.agent", "name.n", "read"])
+  await type(document.querySelector("input[aria-label=Agent]"), "dev")
+  await settle()
+  assert.equal(document.querySelector("input[aria-label=Agent]").value, "dev")
+  await click(button("Remove this header"))
+  assert.deepEqual(sockets(), ["", "url", "body", "name.agent", "name.n", "read"])
+})
+
+test("HTTP: a cable takes the place of a field, and of the names written in it", () => {
+  const data = { value: "POST", params: { url: "https://x/{{a}}", body: "{{b}}", header2: "X", value2: "{{a}}" } }
+  assert.deepEqual(Object.keys(inputsOf({ type: "http", data })), ["", "url", "value2", "body", "name.a", "name.b", "read"])
+  assert.deepEqual(holesOf(data, name => name === "body"), ["a"])
+  assert.deepEqual(Object.keys(inputsOf({ type: "http", data: { ...data, value: "GET" } })), ["", "url", "value2", "name.a", "read"])
 })
 
 test("tidy up: from left to right, and back with Ctrl+Z", async () => {
@@ -1424,7 +1451,8 @@ test("nodes that cannot work here are not offered", async () => {
   const { databases } = settings
   Object.assign(settings, { alerts: false, logs: false, metrics: false, kafka: false, databases: [] })
   const tools = { agents: [], signals: [], actions: [] }
-  assert.deepEqual(catalog(tools)[0][1].map(i => i.type), ["trigger"])
+  assert.deepEqual(catalog(tools)[0][1].map(i => i.type), ["trigger", "actionable"])
+  assert.deepEqual(kindsOf("actionable", tools).map(k => k.type), ["http"])
   assert.deepEqual(kindsOf("trigger", tools).map(k => k.type), ["cron", "date", ...settings.calendars.length ? ["event"] : [], "button", "failure"])
   Object.assign(settings, { alerts: true, logs: true, metrics: true, kafka: true, databases })
 })

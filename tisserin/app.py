@@ -412,7 +412,7 @@ def overview(conn) -> dict:
                ARRAY(SELECT DISTINCT s.node_id FROM steps s JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n ON n->>'id' = s.node_id
                      WHERE s.run_id = r.id AND s.status = 'failed' AND n->>'type' = ANY(%s)) AS nodes
         FROM (SELECT DISTINCT ON (workflow_id) * FROM runs WHERE created_at > now() - interval '7 days' ORDER BY workflow_id, created_at DESC) r {kept}
-        WHERE r.status = 'failed' ORDER BY r.created_at DESC LIMIT 5""", (["agent", "action", "dbwrite", "call", *READ],)).fetchall()
+        WHERE r.status = 'failed' ORDER BY r.created_at DESC LIMIT 5""", (["agent", "action", "http", "dbwrite", "call", *READ],)).fetchall()
     return {"groups": [{"id": g["id"], "name": g["name"], "workflows": g["workflows"]} for g in groups.everything(conn)], "workflows": [{**w, "callers": used.get(w["id"])} for w in workflows], "coming": coming, "last": last, "failed": failed}
 
 
@@ -757,7 +757,7 @@ def list_runs(workflow_id: int):
                               WINDOW same AS (PARTITION BY run_id, node_id, status)) s
                         JOIN runs r ON r.id = s.run_id
                         JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id
-                        WHERE s.place <= %s AND n.node->>'type' IN ('agent', 'action', 'logs', 'metric', 'dbread', 'dbwrite', 'dbrows', 'union', 'group', 'foreach', 'collect', 'if', 'math', 'bool', 'keyvalue', 'tojson', 'preview', 'call', 'out', 'split', 'strip', 'replace', 'contains', 'length', 'count')
+                        WHERE s.place <= %s AND n.node->>'type' IN ('agent', 'action', 'http', 'logs', 'metric', 'dbread', 'dbwrite', 'dbrows', 'union', 'group', 'foreach', 'collect', 'if', 'math', 'bool', 'keyvalue', 'tojson', 'preview', 'call', 'out', 'split', 'strip', 'replace', 'contains', 'length', 'count')
                         ORDER BY s.created_at, s.key""", [r["id"] for r in runs], STEPS_SHOWN)
     # How many times each output was taken, for the counts on the cables.
     passed = db.query("""SELECT s.run_id::text, s.node_id, CASE WHEN s.node_id = r.source THEN r.output ELSE s.branch END AS output, count(*) AS n

@@ -41,6 +41,7 @@ export const TYPES = {
   failure: { label: t("Workflow"), family: "trigger", inputs: {} },
   agent: { label: t("Agent"), family: "actionable", inputs: ACTIVATED },
   action: { label: t("Action"), family: "actionable", inputs: ACTIVATED },
+  http: { label: "HTTP", family: "actionable", inputs: {} },
   alert: { label: t("Alert"), family: "trigger", inputs: {} },
   kafka: { label: "Kafka", family: "trigger", inputs: {} },
   dbrows: { label: t("New rows"), family: "trigger", inputs: {} },
@@ -106,6 +107,15 @@ export const isQuery = type => ["dbread", "dbwrite"].includes(type)
 const SQL = /'[^']*'|"[^"]*"|`[^`]*`|--[^\n]*|\/\*[^]*?\*\/|::|(?<![A-Za-z0-9_:]):([A-Za-z_][A-Za-z0-9_]{0,39})/g
 /** The :names of a query, each once, as the server finds them (texts.py). */
 export const placeholders = (sql = "") => [...new Set([...sql.matchAll(SQL)].map(m => m[1]).filter(Boolean))]
+export const HOLE = "name."
+export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+/** The numbers of the headers of a request. */
+export const headersOf = (params = {}) => Object.keys(params).map(name => /^header(\d{1,4})$/.exec(name)?.[1]).filter(Boolean).sort((a, b) => a - b)
+/** The {{names}} of a request, each once, as the server finds them (texts.py). Tisserin knows {{id}}. linked: the fields a cable replaces. */
+export function holesOf({ value: method, params = {} }, linked = () => false) {
+  const written = ["url", ...headersOf(params).map(n => "value" + n), ...method === "GET" ? [] : ["body"]].filter(name => !linked(name)).map(name => params[name] ?? "")
+  return [...new Set(written.flatMap(text => [...text.matchAll(/\{\{\s*([\p{L}\p{N}_.-]+)\s*(?:=[^{}]*)?\}\}/gu)].map(m => m[1])))].filter(name => name !== "id")
+}
 /** The sockets on the left of a node: those of its type, or those of its settings. */
 export function inputsOf({ type, data }) {
   if (type === "keyvalue" && data?.value === "set") return { ...TYPES.keyvalue.inputs, value: [t("Value"), "data"] }
@@ -120,6 +130,11 @@ export function inputsOf({ type, data }) {
       ...Object.fromEntries((form?.filter(isTyped) ?? fields.map(name => ({ name, label: fieldName(name) }))).map(f => [SET + f.name, [f.label, "data"]])) }
   }
   if (isQuery(type)) return { ...TYPES[type].inputs, ...Object.fromEntries(placeholders(data?.params?.sql).map(name => [SET + name, [name, "data"]])) }
+  if (type === "http") {
+    const { value: method, params } = data ?? { value: "GET", params: {} }, any = "data-trigger"
+    return { "": TRIGGERED[""], url: [t("Address"), any], ...Object.fromEntries(headersOf(params).map(n => ["value" + n, [params["header" + n] || t("Header"), any]])),
+      ...method !== "GET" && { body: [t("Body"), any] }, ...Object.fromEntries(holesOf({ value: method, params }).map(name => [HOLE + name, [fieldName(name), any]])), read: [t("Keep"), any] }
+  }
   if (type === "call") {
     const { start, inputs = [] } = calledOf(data?.value) ?? {}
     return { "": [start || t("In"), "data-trigger"], ...Object.fromEntries(inputs.map(i => [SET + i.id, [i.name || t("In"), "data"]])) }
@@ -203,7 +218,7 @@ export function kindsOf(role, { agents, signals, actions }) {
       ...settings.databases.length ? [kind("dbrows", t("New rows"), t("Database"), settings.databases[0].slug)] : [],
       ...named("signal", signals.filter(s => s.app !== GRAFANA), () => t("Sent by your apps"))],
     source: () => [...settings.metrics ? [kind("metric", t("Metric"), "Prometheus")] : [], ...settings.logs ? [kind("logs", "Logs", "Loki")] : [], ...bases("dbread", settings.databases)],
-    actionable: () => [...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents") })), ...["Tisserin", "Grafana", t("Your apps")].flatMap(group => named("action", actions.filter(a => madeBy(a) === group).map(a => group === t("Your apps") ? withApp(a) : a), () => group)), ...bases("dbwrite", settings.databases.filter(d => d.write))],
+    actionable: () => [...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents") })), kind("http", "HTTP", t("Web"), "GET"), ...["Tisserin", "Grafana", t("Your apps")].flatMap(group => named("action", actions.filter(a => madeBy(a) === group).map(a => group === t("Your apps") ? withApp(a) : a), () => group)), ...bases("dbwrite", settings.databases.filter(d => d.write))],
   }[role]()
   const groups = [...new Set(found.map(k => k.detail))]
   return groups.flatMap(group => found.filter(k => k.detail === group))
@@ -362,7 +377,7 @@ export function canConnect(cable, nodes, edges) {
 export function cableTo(from, node, nodes, edges) {
   if (from.type === "source") {
     const source = nodes.find(n => n.id === from.node)
-    const input = node.type === "union" ? isStatic(source, edges) ? "aggregate" : "trigger" : node.type === "tojson" ? "value1" : node.type === "linked" ? Object.keys(inputsOf(node))[0] : ""
+    const input = node.type === "union" ? isStatic(source, edges) ? "aggregate" : "trigger" : node.type === "tojson" ? "value1" : node.type === "http" && isStatic(source, edges) ? node.data?.value === "GET" ? "url" : "body" : node.type === "linked" ? Object.keys(inputsOf(node))[0] : ""
     return input in inputsOf(node) ? link({ source: from.node, sourceHandle: from.handle, target: node.id, targetHandle: input }) : null
   }
   return link({ source: node.id, sourceHandle: firstOutput(node.type, node.data?.value), target: from.node, targetHandle: from.handle })

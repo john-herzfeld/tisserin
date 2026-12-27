@@ -68,7 +68,7 @@ def dealt(conn, message: dict) -> None:
 @dataclass
 class Task:
     id: str
-    tool: str  # agent, action, logs, metric, calendar, dbread, dbwrite or dbrows
+    tool: str  # agent, action, http, logs, metric, calendar, dbread, dbwrite or dbrows
     name: str
     text: str = ""
     params: dict[str, str] = field(default_factory=dict)

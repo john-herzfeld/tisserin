@@ -13,12 +13,15 @@ from pydantic import BaseModel, Field, model_validator
 from . import config, mail
 from .config import SLUG, VARIABLE
 from .i18n import t
-from .texts import MAX_BYTES, placeholders
+from .texts import MAX_BYTES, holes, is_json, placeholders
 
 TIMES, ACTIONABLE = ("cron", "date"), ("agent", "action")
-ENDS = (*ACTIONABLE, "dbwrite", "preview", "call", "out")  # what a workflow may lead to
+ENDS = (*ACTIONABLE, "http", "dbwrite", "preview", "call", "out")  # what a workflow may lead to
 READ = ("logs", "metric", "dbread")  # read elsewhere, when the run needs it
 FIELDS = ("action", "dbread", "dbwrite", "call")  # a cable can bring each of their fields, on a socket "set.…"
+ASSEMBLED = ("tojson", "http")  # made once, when all its cables have come: any of them can start it, and data nothing starts can come by the same sockets
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+CALLBACK = "callback"  # the "wait" of an "http": the answer comes later, on /api/finished
 DATA = ("prompt", "text", "integer", "json", "schema", *READ)
 DRAFTS = ("trigger", "source", "actionable")  # just added in the editor: become another type once chosen
 CONDITIONS = ("is", "is-not", "contains", "contains-not", "greater", "less", "empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")
@@ -34,39 +37,41 @@ TEXT = {"split": (("first", "last", "number", "all"), ("separator", "number")), 
         "contains": (("", "case"), ("find",)), "length": (("characters", "words", "lines"), ()), "count": (("", "case"), ("find",))}
 DRAWN = ("note", "linked", "input", "output")  # for the editor: none of them is left in what the engine runs, see assembled()
 DOORS = ("input", "output")  # of a group: what its cables go through
-GATHER = ("union", "collect", "if", "math", "bool", "keyvalue", "tojson", *TEXT)  # these wait for all their cables
+GATHER = ("union", "collect", "if", "math", "bool", "keyvalue", *ASSEMBLED, *TEXT)  # these wait for all their cables
 OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END), "failure": (FINISHED, SUCCEEDED, FAILED, RECOVERED)}  # the others have a single one, without a name
 FAILURE_FIELDS = ("workflow", "status", "step", "error", "url", "run")
 RETRY = "tisserin.retry"  # the action that does again what failed in the run that started this one
 EVENT_FIELDS = ("title", "category", "place", "start", "end", "calendar", "guests", "url", "description")
 CALL_OUT = "out."  # the outputs of a "call": one for each "out" of the workflow, and "failed"
 SET = "set."  # the socket of a field of an action: "set.subject"
+HOLE = "name."  # the socket of a {{name}} of an "http": "name.agent"
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
 # A cable starts the node it reaches, except on "aggregate", "key", "value", "find"…, which only bring data.
 INPUTS = {**{kind: () for kind in (*TIMES, "button", "event", "failure", "signal", "alert", "kafka", "dbrows", "note", "linked", "input", "in")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable", "output", "call", "out")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
 ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with|set\..+")
-SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\..+")  # sockets that take one cable
+SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|url|body|read|set\..+|name\..+")  # sockets that take one cable
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
 
 
 class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
-    type: Literal["signal", "alert", "kafka", "dbrows", "dbread", "dbwrite", "cron", "date", "button", "event", "failure", "agent", "action", "prompt", "text", "integer", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview",
+    type: Literal["signal", "alert", "kafka", "dbrows", "dbread", "dbwrite", "cron", "date", "button", "event", "failure", "agent", "action", "http", "prompt", "text", "integer", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview",
                   "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable", "in", "out", "call", *DRAWN]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # failure: the number of a workflow, or "any";
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
     # prompt, text, json: the text; integer: the number; button: nothing; schema: a JSON Schema; logs: LogQL; metric: PromQL; foreach: how many items at most, empty for no limit; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
     # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2"; split, strip…: see TEXT, "case" being case sensitive.
-    # dbrows, dbread, dbwrite: a database.
+    # dbrows, dbread, dbwrite: a database; http: one of METHODS.
     # in, out: the name of an entrance or an exit of a workflow that others call; call: the number of the workflow.
     # note: its text; linked: the number of a group; input, output: the name of a socket of the group they are in.
     value: str = Field("", max_length=100_000)
     # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes", and "count", "source" for how many lines each source wrote instead of the lines; event: "before", in minutes; kafka: {field: path in the message};
     # keyvalue: "key", "value"; tojson: "key1", "value1"…, when no cable brings them; split, strip…: see TEXT; collect: "format", json or text; schema, prompt: "schema", "prompt", the name of the shared one it follows; action: its settings;
     # dbread, dbwrite: "sql", and what its :names are worth; dbrows: "table", "column", which goes up, and "minutes" between two looks. {{name}} is a field of what started the run.
-    params: dict[str, str] = Field(default_factory=dict, max_length=20)
+    # http: "url", "header1" and its "value1"…, "body", "read", the part of the answer to keep, "wait", and "name.agent" for what {{agent}} is worth in them.
+    params: dict[str, str] = Field(default_factory=dict, max_length=40)
     # union only: wait for the aggregates still running in the same run.
     wait: bool = True
     # Any node: it does nothing and lets through what it gets. A start gets nothing, so it starts nothing.
@@ -116,7 +121,24 @@ class Node(BaseModel):
             return ("", *(SET + name for name in self.names))
         if self.type in TEXT:
             return ("", *(name for name in TEXT[self.type][1] if name != "number" or self.value == "number"))
+        if self.type == "http":
+            return ("", "url", *(f"value{n}" for n in self.headers), *(() if self.value == "GET" else ("body",)), *(HOLE + name for name in self.holes()), "read")
         return INPUTS[self.type]
+
+    @property
+    def headers(self) -> list[str]:
+        """The numbers of the headers of a request."""
+        return sorted((name[6:] for name in self.params if re.fullmatch(r"header\d{1,4}", name)), key=int) if self.type == "http" else []
+
+    def holes(self, brought: set[str] | dict[str, str] = frozenset()) -> dict[str, str | None]:
+        """The {{names}} of a request, with their default; not those of a text a cable replaces. Tisserin knows {{id}}."""
+        written = ("url", *(f"value{n}" for n in self.headers), *(() if self.value == "GET" else ("body",))) if self.type == "http" else ()
+        found: dict[str, str | None] = {}
+        for name in written:
+            for hole, default in ({} if name in brought else holes(self.params.get(name, ""))).items():
+                if hole != "id" and found.get(hole) is None:
+                    found[hole] = default
+        return found
 
     @property
     def outputs(self) -> tuple[str, ...]:
@@ -204,7 +226,7 @@ class Graph(BaseModel):
         """The "in" that starts the workflow: the first whose cable starts something. The others only bring data."""
         entrances = [n.id for n in self.nodes if n.type == "in"]
         firing = [e for e in self.edges if e.fires and e.source in entrances] if len(entrances) > 1 else []
-        starting = {e.source for e in firing if self.node(e.target).type != "tojson"} or {e.source for e in firing}
+        starting = {e.source for e in firing if self.node(e.target).type not in ASSEMBLED} or {e.source for e in firing}
         return next((i for i in entrances if i in starting), entrances[0] if entrances else None)
 
     def gathers(self, node: Node) -> bool:
@@ -245,7 +267,7 @@ class Graph(BaseModel):
         return found
 
 
-ORDER = {"prompt": 0, "text": 2, "integer": 2, "button": 5, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "dbrows": 3, "event": 3, "failure": 3, "in": 3, "call": 4, "out": 2, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "bool": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "dbread": 4, "dbwrite": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
+ORDER = {"prompt": 0, "text": 2, "integer": 2, "button": 5, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "dbrows": 3, "event": 3, "failure": 3, "in": 3, "call": 4, "out": 2, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "bool": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "dbread": 4, "dbwrite": 4, "agent": 4, "action": 4, "http": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
 
 
 def merge(parts: list[tuple[Node, str]]) -> str:
@@ -603,6 +625,8 @@ def value_error(node: Node) -> str | None:
     if node.type == "action" and node.value not in config.ACTIONS:
         problem = next((p for p in config.PLUGIN_PROBLEMS if node.value == f"plugin.{p['file'].rpartition('.')[0]}"), None)
         return f"{problem['file']}: {problem['text']}" if problem else t("Choose an action.")
+    if node.type == "http":
+        return request_error(node)
     allowed = config.settings(node.value) if node.type == "action" else node.params if node.type == "kafka" else {"if": ["field", "value"], "math": ["value"], "logs": ["minutes", "count"], "dbrows": ["table", "column", "minutes"], "dbread": ["sql", *node.names], "dbwrite": ["sql", *node.names], "event": ["before"], "collect": ["format"], "schema": ["schema"], "prompt": ["prompt"], "keyvalue": ["key", "value"], "tojson": node.inputs, **{kind: names for kind, (_, names) in TEXT.items()}}.get(node.type, [])
     if unknown := set(node.params) - set(allowed):
         return t("Unknown setting: {names}", names=", ".join(sorted(unknown)))
@@ -671,6 +695,24 @@ def value_error(node: Node) -> str | None:
     return None
 
 
+def request_error(node: Node) -> str | None:
+    if node.value not in METHODS:
+        return t("Choose a method.")
+    known = {"url", "body", "read", "wait", *(f"{name}{n}" for n in node.headers for name in ("header", "value"))}
+    if unknown := {name for name in node.params if name not in known and not name.startswith(HOLE)}:
+        return t("Unknown setting: {names}", names=", ".join(sorted(unknown)))
+    if node.params.get("wait", "") not in ("", CALLBACK):
+        return t("Unknown setting: {names}", names="wait")
+    if (url := node.params.get("url", "").strip()) and not re.match(r"https?://|\{\{", url):
+        return t("The address starts with http:// or https://.")
+    for n in node.headers:
+        if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", node.params[f"header{n}"].strip()):
+            return t("Missing or wrong name of a header.")
+    if node.value != "GET" and (body := node.params.get("body", "").strip()).startswith("{") and not body.startswith("{{") and not is_json(body):
+        return t("Invalid JSON.")
+    return None
+
+
 def given_at_start(graph: Graph) -> set[str] | None:
     """The fields that the starts of a workflow know. None with an alert: its labels can be anything."""
     if any(n.type == "alert" for n in graph.nodes):
@@ -718,15 +760,15 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
         if not outgoing and (node.type not in ENDS or node.type == "agent" and not inputs):
             add(node, t("Output not connected."))
         if graph.static(node):
-            if any(e.fires and graph.node(e.target).type != "tojson" for e in outgoing):
+            if any(e.fires and graph.node(e.target).type not in ASSEMBLED for e in outgoing):
                 add(node, t("Another In already starts this workflow: this one only brings data.") if node.type == "in" else t("Nothing starts it."))
         elif node.type == "union" and not any(e.fires for e in inputs):
             add(node, t("Missing trigger."))
-        elif node.type in ("tojson", "foreach", "collect", "preview", "out") and not inputs or node.type in ("action", "call", "dbwrite", "if", "math", "bool", "keyvalue", *TEXT) and not any(e.fires for e in inputs) or node.type == "dbread" and inputs and not any(e.fires for e in inputs):
+        elif node.type in (*ASSEMBLED, "foreach", "collect", "preview", "out") and not inputs or node.type in ("action", "call", "dbwrite", "if", "math", "bool", "keyvalue", *TEXT) and not any(e.fires for e in inputs) or node.type == "dbread" and inputs and not any(e.fires for e in inputs):
             add(node, t("Input not connected."))
         elif node.type == "collect" and node.value == ON_TRIGGER and {e.input for e in inputs} != {"", NOW}:
             add(node, t("Missing trigger.") if any(e.input == "" for e in inputs) else t("Input not connected."))
-        elif node.type == "tojson" and not any(e.fires and not graph.static(graph.node(e.source)) for e in inputs):
+        elif node.type in ASSEMBLED and not any(e.fires and not graph.static(graph.node(e.source)) for e in inputs):
             add(node, t("Nothing starts it."))
         elif inputs and node.id not in reached and any(not graph.static(graph.node(e.source)) for e in inputs if e.fires):
             add(node, t("Nothing starts it."))
@@ -742,6 +784,13 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
         if not node.off and (missing := [node.form[name].label if node.form else name for name, default in node.fields.items() if default is None and not node.params.get(name, "").strip()
                                          and not any(e.input == SET + name for e in inputs) and (node.form or given is not None and name not in given)]):
             add(node, t("Missing: {names}", names=", ".join(missing)))
+        if not node.off and node.type == "http":
+            wired = {e.input for e in inputs}
+            if "url" not in wired and not node.params.get("url", "").strip():
+                add(node, t("Missing address."))
+            if missing := [name for name, default in node.holes(wired).items() if default is None and HOLE + name not in wired and not node.params.get(HOLE + name, "").strip()
+                           and given is not None and name not in given]:
+                add(node, t("Missing: {names}", names=", ".join(missing)))
         if graph.gathers(node) and node.type != "collect":
             brought = [e for e in inputs if not e.fires]
             if not brought and node.type in ("union", "bool") and not node.off:

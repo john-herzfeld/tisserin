@@ -23,7 +23,7 @@ const RUNS = { running: [t("Running"), "badge-info"], done: [t("Done"), "badge-s
   failed: [t("Failed"), "badge-error"], cancelled: [t("Cancelled"), "badge-warning"] }
 // Done at once, by Tisserin itself: only their failures are worth a line.
 const INSIDE = ["union", "filter", "group", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview", "out", "split", "strip", "replace", "contains", "length", "count"]
-const OUTSIDE = ["agent", "action", "logs", "metric", "call"] // may work the next time
+const OUTSIDE = ["agent", "action", "http", "logs", "metric", "call"] // may work the next time
 const STORE = "tisserin", SETTINGS = "settings"
 const isTyping = target => target instanceof Element && target.closest("input, textarea, select")
 
@@ -62,7 +62,7 @@ function follow(tab, kind, name, content, effect) {
 /** The cables, without those of a socket this change removes. */
 function connected(edges, id, nodes, change) {
   const node = nodes.find(n => n.id === id)
-  if (!node || change.value === undefined && !(isQuery(node.type) && change.params)) return edges
+  if (!node || change.value === undefined && !((isQuery(node.type) || node.type === "http") && change.params)) return edges
   const inputs = inputsOf({ ...node, data: { ...node.data, ...change } }), outputs = outputsOf(node.type, change.value ?? node.data.value)
   return edges.filter(e => (e.target !== id || (e.targetHandle ?? "") in inputs) && (e.source !== id || (e.sourceHandle ?? "") in outputs))
 }

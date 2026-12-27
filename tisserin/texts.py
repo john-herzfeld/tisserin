@@ -35,6 +35,53 @@ def fill(text: str, known: dict[str, str], quoted: bool = False) -> str:
     return VARIABLE.sub(value, text)
 
 
+def holes(text: str) -> dict[str, str | None]:
+    """The {{names}} of a text, each once, with their default. The editor finds the same (graph.js)."""
+    found: dict[str, str | None] = {}
+    for match in VARIABLE.finditer(text):
+        if found.get(match[1]) is None:
+            found[match[1]] = match[2]
+    return found
+
+
+def is_json(text: str) -> bool:
+    """Would it be JSON, once its {{names}} are replaced?"""
+    try:
+        json.loads(VARIABLE.sub("0", text))
+    except ValueError:
+        return False
+    return True
+
+
+def fill_json(text: str, known: dict[str, str]) -> str:
+    """The same as fill, for a JSON: between quotes a value stays a text, whatever it holds; elsewhere it is put as it is."""
+    parts, last, quotes = [], 0, 0
+    for match in VARIABLE.finditer(text):
+        before = text[last:match.start()]
+        quotes += len(re.findall(r'(?<!\\)(?:\\\\)*"', before))
+        parts += [before, fill(match[0], known, quoted=quotes % 2 == 1)]
+        last = match.end()
+    return "".join((*parts, text[last:]))
+
+
+def pick(content: str, path: str) -> str:
+    """A part of a JSON: "result", "choices.0.message.content". Everything without a path. ValueError when there is nothing there."""
+    if not (path := path.strip()):
+        return content.strip()
+    try:
+        found = json.loads(content)
+    except ValueError:
+        raise ValueError(t("The answer is not JSON.")) from None
+    for part in path.split("."):
+        if isinstance(found, dict) and part in found:
+            found = found[part]
+        elif isinstance(found, list) and part.isdecimal() and int(part) < len(found):
+            found = found[int(part)]
+        else:
+            raise ValueError(t("Nothing at {path} in the answer.", path=path))
+    return found if isinstance(found, str) else json.dumps(found, ensure_ascii=False)
+
+
 def clean(body: object) -> object:
     """Without the characters Postgres refuses."""
     return json.loads(NUL.sub(r"\1", json.dumps(body, ensure_ascii=False)).encode("utf-8", "replace"))

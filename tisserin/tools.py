@@ -18,7 +18,7 @@ from . import config, databases, kafka, mail, monitoring
 from .config import Target
 from .i18n import t
 from .queues import Answer, Task, parse_answer
-from .texts import MAX_BYTES, fill
+from .texts import MAX_BYTES, fill, pick
 from .web import SECONDS, body
 
 log = logging.getLogger("tisserin.tools")
@@ -222,7 +222,54 @@ def rows(task: Task) -> Answer:
     return Answer(result=json.dumps({**task.params, **found}))
 
 
-OWN = {"logs": logs, "metric": metric, "calendar": calendar, "dbread": query, "dbwrite": query, "dbrows": rows}
+def web_request(task: Task) -> Answer | None:
+    """The request of an HTTP node. None: the answer comes later, on /api/finished."""
+    url, headers = httpx.URL(task.params["url"]), httpx.Headers({"user-agent": "tisserin"})
+    if task.name != "GET":
+        headers["idempotency-key"] = task.id
+    if task.text:
+        headers["content-type"] = "application/json" if is_json(task.text) else "text/plain; charset=utf-8"
+    typed, own = json.loads(task.params["headers"]), credentials(url)
+    headers.update(typed)
+    headers.update(own)
+    end = time.monotonic() + config.TIMEOUT
+    # A redirection could take the headers elsewhere.
+    with httpx.stream(task.name, url, content=task.text.encode() or None, headers=headers, timeout=httpx.Timeout(config.TIMEOUT, connect=20),
+                      follow_redirects=task.name == "GET" and not typed and not own) as answer:
+        text = body(answer, end)
+    if not answer.is_success:
+        problem = refusal(text) or f"HTTP {answer.status_code}{': ' + text[:400] if text else ''}"
+        return Answer("unreachable" if answer.status_code == 503 else "failed", error=problem)
+    if task.params["wait"]:
+        if problem := refusal(text):
+            raise ValueError(problem)
+        return None
+    return Answer(result=pick(text, task.params["read"]))
+
+
+def is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
+def credentials(url: httpx.URL) -> dict[str, str]:
+    """The headers kept in the environment of the workers for this address, and what is under it."""
+    found: dict[str, str] = {}
+    parts = url.path.split("/")
+    if url.userinfo or ".." in parts or "." in parts:
+        return found
+    for target in sorted(config.HTTP.values(), key=lambda target: len(target.url)):
+        known = httpx.URL(target.url)
+        under = known.path.rstrip("/")
+        if (known.scheme, known.host, known.port) == (url.scheme, url.host, url.port) and (url.path == under or url.path.startswith(under + "/")):
+            found |= target.headers
+    return found
+
+
+OWN = {"http": web_request, "logs": logs, "metric": metric, "calendar": calendar, "dbread": query, "dbwrite": query, "dbrows": rows}
 
 
 def refusal(text: str) -> str:

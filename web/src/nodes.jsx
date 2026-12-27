@@ -6,6 +6,7 @@ import { LogsField, logsName, MetricField, metricName, metricSummary } from "./g
 import { actionOf, ANY, appName, appOf, calledOf, choicesFor, FAMILIES, familyOf, fieldName, firstOutput, GRAFANA, groupOf, inputsOf, isData, isDoor, isQuery, isRole, NOTE, pairsOf, outputKind, outputsOf, TYPES } from "./graph.js"
 import { baseName, every, QueryField, RowsField } from "./database.jsx"
 import { Icon, iconOf } from "./icons.jsx"
+import { HttpField, HttpSockets } from "./http.jsx"
 import { KafkaField } from "./kafka.jsx"
 import { KindField, Picker } from "./pick.jsx"
 import { PreviewField } from "./preview.jsx"
@@ -18,7 +19,7 @@ import { Sheet, useTouch } from "./touch.jsx"
 
 export const Editor = createContext(null)
 
-function Socket({ type, name, kind, label, style, children }) {
+export function Socket({ type, name, kind, label, style, children }) {
   return (
     <div className={`socket-row ${type === "source" ? "justify-end" : ""}`} style={style}
       onClick={event => event.target.closest(".react-flow__handle") && event.stopPropagation()}>{/* linking is not selecting */}
@@ -53,6 +54,7 @@ function Settings({ id, type, data }) {
     case "integer": return <TextInput {...typed} type="number" step="1" className="input input-sm w-full nodrag" />
     case "button": return <PushButton id={id} off={data.off} />
     case "json": return <LongText {...typed} title="JSON" className="font-mono" spellCheck="false" />
+    case "http": return <HttpField id={id} data={data} />
     case "kafka": return <KafkaField id={id} data={data} />
     case "dbrows": return <RowsField id={id} data={data} />
     case "dbread":
@@ -114,7 +116,7 @@ function rhythm(value) {
 function nameOf(type, value, { agents, actions, monitoring }) {
   const app = (list, item = list.find(i => i.name === value)) => item ? appOf(value) === GRAFANA || item.form ? item.label : `${appName(appOf(value))}, ${item.label}` : value
   const listed = () => choicesFor(type, monitoring).find(c => c.value === value)?.title ?? value
-  const chosen = { failure: () => t("Workflow"), cron: () => rhythm(value), date: () => t("On a date"), button: () => t("Button"), signal: () => value, action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
+  const chosen = { failure: () => t("Workflow"), cron: () => rhythm(value), date: () => t("On a date"), button: () => t("Button"), http: () => "HTTP", signal: () => value, action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
     alert: () => [t("Alert"), listed()], event: () => [t("Event"), listed()], kafka: () => ["Kafka", value], logs: () => ["Logs", logsName(value)], metric: () => [t("Metric"), metricName(value)], linked: () => groupOf(value)?.name ?? t("Removed"), call: () => calledOf(value)?.name ?? t("Removed"),
     dbrows: () => [baseName(value), t("New rows")], dbread: () => [baseName(value), t("Read")], dbwrite: () => [baseName(value), t("Write")],
     math: () => OPERATIONS.math.find(([key]) => key === value)?.[1], keyvalue: () => OPERATIONS.keyvalue.find(([key]) => key === value)?.[1] }[type]?.()
@@ -138,6 +140,7 @@ function summary(type, { value, params }, editor) {
   if (type === "event") return choicesFor(type, editor.monitoring).find(c => c.value === value)?.note ?? ""
   if (type === "date") return value.replace("T", " ")
   if (type === "failure") return value === ANY ? t("Any workflow") : editor.monitoring.workflows.find(w => String(w.id) === value)?.name ?? t("Removed")
+  if (type === "http") return [value, params.url].filter(Boolean).join(" ")
   if (type === "foreach") return limitOf(value)
   if (type === "collect") return DELAYS.find(([key]) => key === value)?.[1] ?? `${value} min`
   if (type === "if") return [params.field && fieldName(params.field), CONDITIONS.find(([key]) => key === value)?.[1], params.value].filter(Boolean).join(" ")
@@ -161,6 +164,8 @@ function launchable(id, type, { value, off, params }, editor) {
 
 const Tool = ({ icon, label, ...rest }) => <button className="btn btn-ghost btn-square btn-sm" aria-label={label} title={label} {...rest}><Icon name={icon} /></button>
 
+const SheetRow = ({ label, children }) => <div className="flex items-center gap-1">{label && <span className="w-24 shrink-0">{label}</span>}{children}</div>
+
 /** With a finger: all that can be done with the selected node. */
 export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
   const editor = useContext(Editor)
@@ -177,6 +182,7 @@ export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
     </>}>
       {isDoor(type) ? <DoorName id={id} type={type} value={data.value} /> : <Field key={id} id={id} type={type} data={data} />}
       {(["action", "if", "math", "keyvalue", "tojson", "dbread", "dbwrite"].includes(type) || TYPES[type].family === "text") && <SocketFields key={`${id}-sockets`} id={id} type={type} data={data} />}
+      {type === "http" && <HttpSockets id={id} data={data} entries={inputsOf({ type, data })} fields Row={SheetRow} />}
       {editor.errors.filter(e => e.node === id).map(e => <p key={e.text} className="text-error">{e.text}</p>)}
     </Sheet>
   )
@@ -205,7 +211,7 @@ function Card({ id, type, data, selected }) {
   const place = (index, count) => ({ position: "absolute", insetInline: 0, top: `${(index + 1) * 100 / (count + 1)}%`, height: 0, padding: 0, minHeight: 0 })
   return (
     <div data-node={id} style={{ "--family": FAMILIES[family].color }}
-      className={`planner-node ${["prompt", "text", "json", "signal"].includes(type) ? "is-wide" : type === "schema" ? "is-schema" : ["action", "dbread", "dbwrite"].includes(type) ? "has-fields" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
+      className={`planner-node ${["prompt", "text", "json", "signal"].includes(type) ? "is-wide" : type === "http" ? "is-wide has-fields" : type === "schema" ? "is-schema" : ["action", "dbread", "dbwrite"].includes(type) ? "has-fields" : family === "text" ? "is-text" : ""} ${problems.length ? "is-wrong" : ""} ${selected ? "is-selected" : ""} ${off ? "is-off" : ""}`}>
       <div className={`node-header ${collapsed ? "rounded-b-md" : ""}`} onDoubleClick={() => touch || setData(id, { collapsed: !collapsed })}>
         {!touch && <button className="node-button nodrag" aria-label={collapsed ? t("Expand this node") : t("Collapse this node")} aria-expanded={!collapsed}
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}
@@ -229,10 +235,10 @@ function Card({ id, type, data, selected }) {
       </div>
       {!collapsed && <div className="py-1.5 space-y-1">
         {outputs.map(output => <Socket key={output} type="source" name={output} kind={sentBy(output)}
-          label={outputsOf(type, value)[output] ?? { agent: t("Answer"), action: actionOf(value)?.passes ? t("Text") : t("Result"), math: t("Result"), bool: "1 / 0", integer: t("Number"), text: t("Text"), button: t("Trigger"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", foreach: t("Item"), collect: formatOf(data) === "json" ? t("List") : t("Text"), split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: data.params.count ? t("Count") : t("Lines"), dbrows: t("Rows"), dbread: t("Rows"), dbwrite: t("Result"), metric: t("Values"), input: "", in: "" }[type] ?? t("Data")}>{door && <DoorName id={id} type={type} value={value} />}</Socket>)}
+          label={outputsOf(type, value)[output] ?? { agent: t("Answer"), http: t("Answer"), action: actionOf(value)?.passes ? t("Text") : t("Result"), math: t("Result"), bool: "1 / 0", integer: t("Number"), text: t("Text"), button: t("Trigger"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", foreach: t("Item"), collect: formatOf(data) === "json" ? t("List") : t("Text"), split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: data.params.count ? t("Count") : t("Lines"), dbrows: t("Rows"), dbread: t("Rows"), dbwrite: t("Result"), metric: t("Values"), input: "", in: "" }[type] ?? t("Data")}>{door && <DoorName id={id} type={type} value={value} />}</Socket>)}
         {door ? null : touch && !["preview", "button"].includes(type) ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
           : <div className="px-3 space-y-1"><Field id={id} type={type} data={data} /></div>}
-        {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={door ? "" : title}>{door && <DoorName id={id} type={type} value={value} />}
+        {type === "http" ? <HttpSockets id={id} data={data} entries={entries} fields={!touch} /> : Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={door ? "" : title}>{door && <DoorName id={id} type={type} value={value} />}
           {!touch && <SocketField id={id} name={input} label={title} params={data.params} action={value} />}
           {!touch && type === "tojson" && <RemovePair id={id} name={input} data={data} />}</Socket>)}
         {!touch && type === "tojson" && <div className="px-3"><AddPair id={id} value={value} /></div>}

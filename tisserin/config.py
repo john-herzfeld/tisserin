@@ -342,6 +342,11 @@ def read() -> dict[str, object]:
     for slug, target in CALENDARS.items():
         if target.kind != "http" or "." in slug:
             raise ConfigError(f"TISSERIN_CALENDAR_{slug.upper().replace('-', '_')}: expected https://address | Header: value")
+    # What is added to the requests of the HTTP nodes sent there. Only the workers need it: never in the database, nor in the editor.
+    HTTP = {slug: parse_target(name, value) for slug, (name, value) in declared("TISSERIN_HTTP_").items() if value}
+    for slug, target in HTTP.items():
+        if target.kind != "http" or not target.headers or "{{" in target.url:
+            raise ConfigError(f"TISSERIN_HTTP_{slug.upper().replace('.', '__').replace('-', '_')}: expected https://address | Header: value")
     DATABASES = {slug: parse_database(name, value) for slug, (name, value) in declared("TISSERIN_DATABASE_").items() if value}
     if wrong := next((slug for slug in DATABASES if "." in slug), None):
         raise ConfigError(f"TISSERIN_DATABASE_{wrong.upper().replace('.', '__').replace('-', '_')}: a single _ between words")

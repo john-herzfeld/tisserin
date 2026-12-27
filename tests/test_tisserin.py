@@ -2060,3 +2060,125 @@ def test_the_first_page(client, monkeypatch):
     assert health["engines"] >= 1 and health["workers"] >= 1 and health["places"] == health["workers"] * config.WORKERS and health["database"] >= 1
     monkeypatch.setattr(db.pool, "connection", lambda **_: (_ for _ in ()).throw(psycopg.OperationalError("down")))
     assert client.get("/api/home").json()["health"]["database"] is None
+
+
+def http_errors(value="POST", links=("c>h",), **params):
+    g = graph({"c": ("cron", "0 9 * * *"), "p": ("json", "{}"), "h": ("http", value)}, *links)
+    found = Graph.model_validate(with_params(g, "h", **params))
+    return structure_errors(found) or [e["text"] for e in activation_errors(found) if e["node"] == "h"]
+
+
+def test_http_node_checks():
+    url = "https://api.example.com"
+    assert not http_errors(url=url) and not http_errors("GET", ("c>h@url",))
+    assert not http_errors(links=("c>h", "p>h@body"), url=url)
+    assert http_errors() == ["Missing address."]
+    assert http_errors(url="ftp://x") == ["The address starts with http:// or https://."]
+    assert http_errors("TRACE", url=url) == ["Choose a method."]
+    assert http_errors(url=url, links=("p>h@body",)) == ["Nothing starts it."]
+    assert http_errors(url=url, links=()) == ["Input not connected."]
+    assert http_errors(url=url, body='{"a": }') == ["Invalid JSON."] and not http_errors(url=url, body='{"a": "{{x=1}}", "b": {{y=2}}, "id": "{{id}}"}')
+    assert http_errors(url=url, body="{{agent}} {{text}}", **{"name.agent": "dev"}) == ["Missing: text"]
+    assert not http_errors(links=("c>h", "p>h@body"), url=url, body="{{agent}}")  # the cable takes its place
+    assert http_errors(url=url, header1="a b") == ["Missing or wrong name of a header."] and http_errors(url=url, other="x") == ["Unknown setting: other"]
+    assert "cable cannot go" in http_errors("GET", ("c>h@body",), url=url)[0]
+    assert "cable cannot go" in http_errors(links=("c>h@name.x",), url=url)[0]
+
+
+def web_server(answer=lambda h, b: (200, "{}")):
+    seen = []
+
+    def handle(handler, body):
+        seen.append({"method": handler.command, "path": handler.path, "body": body.decode(), "headers": {k.lower(): v for k, v in handler.headers.items()}})
+        return answer(handler, body)
+    return (*serve(handle), seen)
+
+
+def test_http_node_sends_what_cables_bring(client):
+    _, url, seen = web_server(lambda *_: (200, '{"items": [{"id": 7}, {"id": "é"}]}'))
+    fast, slow = agent(), agent()
+    g = graph({"s": ("signal", "github.issue"), "a": ("agent", fast), "b": ("agent", slow), "h": ("http", "POST"), "v": ("preview", "")},
+              "s>a", "s>b", "a>h@body", "b>h@value1", "h>v")
+    w = save(client, with_params(g, "h", url=url + "/{{title}}?a=1", header1="X-Who", read="items.1.id")).json()
+    assert w["enabled"]
+    announce(client, "github.issue", {"issue": {"number": 7, "title": "a/b c", "body": "x"}})
+    finish(client, id=received(fast)[0][1], result='{"a": "{{title}}", "id": "{{id}}"}')
+    time.sleep(0.5)
+    assert not seen  # it waits for every cable
+    finish(client, id=received(slow)[0][1], result="ana")
+    run = until(lambda: runs(client, w, status="done"))[0]
+    [asked] = seen
+    step = next(s for s in run["steps"] if s["node_id"] == "h")
+    assert asked["method"] == "POST" and asked["path"] == "/a%2Fb%20c?a=1" and asked["headers"]["x-who"] == "ana" and asked["headers"]["content-type"] == "application/json"
+    assert json.loads(asked["body"]) == {"a": "{{title}}", "id": f"{run['id']}:h"}
+    held = client.get(f"/api/runs/{run['id']}/steps/{step['key']}").json()
+    assert held["output"] == "é" and json.loads(held["input"])["method"] == "POST"
+
+
+def test_http_node_writes_json_safely(client):
+    _, url, seen = web_server()
+    g = graph({"p": ("prompt", 'say "hi"\nand \\ go'), "j": ("json", '{"k": [1]}'), "l": ("agent", "echo"), "h": ("http", "POST")}, "p>l", "l>h@name.text", "j>h@name.more")
+    w = save(client, with_params(g, "h", url=url, body='{"text": "{{text}}", "more": {{more}}, "level": "{{level=low}}"}'), False).json()
+    start(client, w, "p")
+    runs(client, w, status="done")
+    assert json.loads(seen[0]["body"]) == {"text": 'say "hi"\nand \\ go', "more": {"k": [1]}, "level": "low"}
+
+
+def test_http_node_answers_later(client):
+    _, url, seen = web_server(lambda *_: (202, ""))
+    g = graph({"p": ("prompt", "go"), "l": ("agent", "echo"), "h": ("http", "POST"), "v": ("preview", "")}, "p>l", "l>h@name.text", "h>v")
+    w = save(client, with_params(g, "h", url=url, body='{"id": "{{id}}", "agent": "{{agent}}", "text": "{{text}}"}', wait="callback", read="result", **{"name.agent": "dev"}), False).json()
+    start(client, w, "p")
+    until(lambda: seen)
+    asked = json.loads(seen[0]["body"])
+    assert asked["agent"] == "dev" and asked["text"] == "go"
+    settled()
+    assert runs(client, w)[0]["status"] == "running"
+    finish(client, id=asked["id"], status="done", result="all good", url="https://office/1", agent="dev")
+    run = runs(client, w, status="done")[0]
+    assert outputs(client, run)[-2:] == ["all good", "all good"] and next(s for s in run["steps"] if s["node_id"] == "h")["url"] == "https://office/1"
+
+
+def test_http_node_failures(client):
+    answers = iter([(200, '{"error": "unknown agent"}'), (404, "no such page"), (200, "plain"), (302, "")])
+    _, url, _ = web_server(lambda *_: next(answers))
+
+    def fails(method, **params):
+        w = save(client, with_params(graph({"p": ("prompt", "x"), "l": ("agent", "echo"), "h": ("http", method)}, "p>l", "l>h"), "h", **params), False).json()
+        start(client, w, "p")
+        run = runs(client, w, status="failed")[0]
+        return next(s["error"] for s in run["steps"] if s["node_id"] == "h")
+    assert fails("POST", url=url, wait="callback") == "unknown agent"
+    assert fails("GET", url=url) == "HTTP 404: no such page"
+    assert fails("GET", url=url, read="a.b") == "The answer is not JSON."
+    assert fails("POST", url=url) == "HTTP 302"
+    assert "Missing: x" in fails("GET", url=url + "/{{x}}")
+
+
+def test_http_node_is_not_sent_without_all_it_needs(client):
+    _, url, seen = web_server()
+    g = graph({"p": ("prompt", "x"), "l": ("agent", "echo"), "f": ("if", "is"), "h": ("http", "POST"), "z": ("preview", "")}, "p>l", "l>f", "f:true>h@body", "l>h", "h>z")
+    w = save(client, with_params(with_params(g, "f", value="never"), "h", url=url), False).json()
+    start(client, w, "p")
+    runs(client, w, status="done")
+    assert not seen
+
+
+def test_a_token_stays_in_the_worker(client, monkeypatch):
+    """It is added for its address only, and shows nowhere."""
+    from tisserin.tools import credentials
+    import httpx
+    _, url, seen = web_server()
+    monkeypatch.setattr(config, "HTTP", {"office": Target("http", url=url + "/sessions", headers={"Authorization": "Bearer s3cret"})})
+    given = lambda address: credentials(httpx.URL(address))
+    port = urlsplit(url).port
+    assert given(url + "/sessions") and given(url + "/sessions/1?x=1")
+    for other in (url + "/sessionsX", url + "/other", url + "/sessions/../other", url + "/sessions/%2e%2e/other", f"http://127.0.0.1:{port + 1}/sessions",
+                  f"https://127.0.0.1:{port}/sessions", f"http://127.0.0.1:{port}@evil.example/sessions", f"http://evil@127.0.0.1:{port}/sessions"):
+        assert not given(other), other
+    w = save(client, with_params(graph({"p": ("prompt", "x"), "l": ("agent", "echo"), "h": ("http", "POST")}, "p>l", "l>h@body"), "h", url=url + "/sessions", header1="authorization", value1="mine"), False).json()
+    start(client, w, "p")
+    run = runs(client, w, status="done")[0]
+    assert seen[0]["headers"]["authorization"] == "Bearer s3cret"
+    for page in (f"workflows/{w['id']}", f"workflows/{w['id']}/runs", "settings", "config", *(f"runs/{run['id']}/steps/{s['key']}" for s in run["steps"])):
+        assert "s3cret" not in client.get(f"/api/{page}").text

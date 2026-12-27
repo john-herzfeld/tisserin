@@ -47,6 +47,7 @@ services:
   worker:
     <<: *tisserin
     command: python -m tisserin worker
+    env_file: [{path: .env, required: false}, {path: worker.env, required: false}]  # worker.env: what only the workers may know
     environment: *environment
     stop_grace_period: 30s  # commands still running after 20 s are stopped
     healthcheck: *health
