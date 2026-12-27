@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 
 from psycopg import InterfaceError, OperationalError
 
-from . import calendars, config, db, failures, orders, queues, watches
+from . import calendars, calls, config, db, failures, orders, queues, watches
 from .config import ALERT
 from .graph import ANY, FAILED, FIELDS, FINISHED, FIRING, MAX_HELD, NOW, ON_TRIGGER, READ, RECOVERED, RESOLVED, SET, SUCCEEDED, TEXT, TIMES, Edge, Graph, Node, as_value, calculate, holds_something, items, key_value, meets, merge, next_time, rework, timestamp, together
 from .i18n import said, t
@@ -55,7 +55,7 @@ def begin(conn, run: dict, graph: Graph, output: str | None, url: str = "", prob
     progress = Progress(conn, run, graph)
     if source.type in TIMES:
         output = timestamp()
-    elif source.type == "button":
+    elif source.type == "button" or source.type == "in" and output is None:
         output = ""  # it only starts
     if problem:
         progress.add(source, "", "failed", error=problem)
@@ -130,7 +130,10 @@ class Progress:
         self.keep({"key": key, "node_id": node.id, "parent": parent, "status": status, "input": input, "output": output, "branch": branch})
 
     def order(self, node: Node, key: str, text: str, brought: dict[str, str] | None = None) -> str:
-        """Asks the workers to do a step. What is wrong, or ""."""
+        """Asks the workers to do a step, or for a run of another workflow. What is wrong, or ""."""
+        if node.type == "call":
+            calls.order(self.conn, self.run["id"], key, node, text, brought or {})
+            return ""
         try:
             queues.order(self.conn, *orders.prepare(f"{self.run['id']}:{key}", self.run["id"], node, text, self.run["context"], brought or {}), share=f"workflow:{self.run['workflow_id']}")
         except ValueError as problem:
@@ -139,11 +142,14 @@ class Progress:
 
     def activate(self, node: Node, parent: str = "", data: str = "") -> None:
         """A cable starts this node, and brings its data."""
-        if node.off:
+        if node.off and node.type == "call":  # by each of its exits
+            for output in sorted({e.output for e in self.graph.edges if e.source == node.id} - {FAILED}) or [""]:
+                self.add(node, parent, "done", output=data, branch=output)
+        elif node.off:
             self.add(node, parent, "done", output=data, branch="true" if node.type == "if" else "")
         elif node.type in ("prompt", "text", "integer", "json", "schema"):
             self.add(node, parent, "done", output=node.value)
-        elif node.type == "preview":
+        elif node.type in ("preview", "out"):
             self.add(node, parent, "done", output=data)
         elif node.type in READ and not self.graph.gathers(node):
             self.add(node, parent, "sent")
@@ -392,7 +398,7 @@ class Progress:
             if source.off:
                 return None
             if source.type not in READ:
-                return source, source.value
+                return source, self.run["context"].get(f"in:{source.id}", "") if source.type == "in" else source.value
             mine = [s for s in mine if s["parent"] == step["key"]]
             if any(s["status"] != "done" for s in mine):
                 raise Later
@@ -417,8 +423,28 @@ class Progress:
     def held_back(self, node_id: str, step: dict) -> bool:
         """Did something stop what led to this node, or an "if" take its other output?"""
         return any(s["status"] == "skipped" and node_id in self.reach(s["node_id"])
-                   or s["branch"] and node_id != s["node_id"] and node_id in self.reach(s["node_id"], "false" if s["branch"] == "true" else "true")
+                   or self.node(s["node_id"]).type == "call" and s["status"] == "done" and node_id != s["node_id"] and any(node_id in self.reach(s["node_id"], output) for output in self.not_taken(s))
+                   or s["branch"] and self.node(s["node_id"]).type != "call" and node_id != s["node_id"] and node_id in self.reach(s["node_id"], "false" if s["branch"] == "true" else "true")
                    for s in self.around(step))
+
+    def not_taken(self, step: dict) -> set[str]:
+        """The outputs of a call by which nothing left."""
+        return {e.output for e in self.graph.edges if e.source == step["node_id"]} - {s["branch"] for s in self.of[step["node_id"]] if s["parent"] == step["parent"]}
+
+    def came_back(self, key: str, answers: list[tuple[str, str]], status: str = "done", error: str = "", url: str = "") -> None:
+        """What a called workflow gave: [(output, data)]. Each one follows its cable, as a step of its own."""
+        step = self.steps.get(key)
+        if not step or step["status"] not in ("sent", "failed"):
+            return
+        (branch, output), *others = answers or [("", "")]
+        self.conn.execute("""UPDATE steps SET status = %s, output = %s, error = %s, url = %s, branch = %s, finished_at = clock_timestamp()
+                             WHERE run_id = %s AND key = %s""", (status, output, error, url, branch, self.run["id"], key))
+        step |= {"status": status, "output": output, "branch": branch}
+        self.sent.pop(key, None)
+        self.sort(step)
+        for branch, output in others:
+            self.add(self.node(step["node_id"]), step["parent"], "done", output=output, url=url, branch=branch)
+        self.advance()
 
     def expected(self, node_id: str, waiting: dict) -> bool:
         """Does a step in progress still lead to this node?"""
@@ -429,6 +455,7 @@ class Progress:
 
 def ended(conn, run_id: str, workflow_id: int, status: str) -> None:
     """For the workflows that wait for the end of another. Dealt with apart: this run may still go on, or not be kept."""
+    calls.returned(conn, run_id)
     queues.post(conn, "ended", {"id": run_id, "workflow_id": workflow_id, "status": status}, f"workflow:{workflow_id}")
 
 
@@ -462,7 +489,8 @@ def expire() -> None:
     """A tool that said it would answer, and never did."""
     with db.pool.connection() as conn:
         for step in conn.execute(f"""UPDATE steps s SET sent_at = now() WHERE status = 'sent' AND sent_at < now() - interval '{REMOTE_TIMEOUT}'
-                                     AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = s.run_id || ':' || s.key) RETURNING run_id::text, key""").fetchall():
+                                     AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = s.run_id || ':' || s.key)
+                                     AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.caller = s.run_id || ':' || s.key AND r.status = 'running') RETURNING run_id::text, key""").fetchall():
             queues.post(conn, "answer", {"id": f"{step['run_id']}:{step['key']}", "status": "failed", "error": t("No answer in 24 h.")}, f"run:{step['run_id']}")
 
 
@@ -565,6 +593,44 @@ def on_launch(conn, content: dict) -> None:
         start_run(conn, graph=workflow["graph"], **content)
 
 
+def on_call(conn, content: dict) -> None:
+    """A step calls another workflow: a run of its own, which stays whatever happens in it."""
+    caller = conn.execute("SELECT *, id::text FROM runs WHERE id = %s AND status = 'running' FOR UPDATE", (content["run"],)).fetchone()
+    if not caller or not conn.execute("SELECT 1 FROM steps WHERE run_id = %s AND key = %s AND status = 'sent'", (content["run"], content["key"])).fetchone():
+        return
+    called = conn.execute("SELECT id, name, graph, enabled FROM workflows WHERE id::text = %s AND deleted_at IS NULL", (content["workflow"],)).fetchone()
+    entry = called and Graph.model_validate(called["graph"]).entry()
+    if not entry or not called["enabled"]:
+        error = t("{name} is not complete yet.", name=called["name"]) if entry else t("This workflow can no longer be called.")
+        failed = any(e["source"] == content["key"].split("~")[0] and e.get("output") == FAILED for e in caller["graph"]["edges"])
+        Progress(conn, caller, Graph.model_validate(caller["graph"])).came_back(content["key"], [(FAILED, error)] if failed else [], "done" if failed else "failed", "" if failed else error)
+        return
+    run = conn.execute("""INSERT INTO runs (workflow_id, source, graph, context, ancestors, caller) VALUES (%s, %s, %s, %s, %s, %s)
+                          RETURNING id::text, workflow_id, source, output, context, ancestors""",
+                       (called["id"], entry, Jsonb(called["graph"]), Jsonb({f"in:{name}": text for name, text in content["brought"].items()}),
+                        [*caller["ancestors"], caller["workflow_id"]], f"{content['run']}:{content['key']}")).fetchone()
+    begin(conn, run, Graph.model_validate(called["graph"]), content["text"])
+
+
+def on_returned(conn, content: dict) -> None:
+    """A called workflow ended: the step that waited goes on, even after a failure that was repaired since."""
+    run_id, _, key = content["caller"].partition(":")
+    caller = conn.execute("SELECT *, id::text FROM runs WHERE id = %s AND status <> 'cancelled' FOR UPDATE", (run_id,)).fetchone()
+    called = calls.last(conn, content["caller"])
+    if not caller or not called or called["id"] != content["id"] or called["status"] == "running":
+        return
+    progress, url = Progress(conn, caller, Graph.model_validate(caller["graph"])), calls.address(called["workflow_id"])
+    if called["status"] == "done":
+        found = calls.results(conn, called)
+        has_exit = any(n["type"] == "out" for n in called["graph"]["nodes"])
+        progress.came_back(key, found, "done" if found or not has_exit else "skipped", url=url)
+    elif any(e.source == key.split("~")[0] and e.output == FAILED for e in progress.graph.edges):
+        progress.came_back(key, [(FAILED, failures.message(conn, called["id"], FAILED)["text"])], url=url)
+    else:
+        error = t("cancelled") if called["status"] == "cancelled" else failures.message(conn, called["id"], FAILED)["error"]
+        progress.came_back(key, [], "failed", f"{called['name']}: {error}", url)
+
+
 def on_later(conn, content: dict) -> None:
     """The tool accepted the work: its time starts now."""
     run_id, key = content["id"].split(":")
@@ -632,13 +698,18 @@ def on_ended(conn, content: dict) -> None:
     outputs = [FINISHED] + [SUCCEEDED] * (not failed) + [FAILED if failed else RECOVERED] * failures.changed(conn, content["workflow_id"], content["status"])
     found = conn.execute("""SELECT t.workflow_id, t.node_id, t.value, w.graph FROM triggers t JOIN workflows w ON w.id = t.workflow_id
                             WHERE t.type = 'failure' AND t.value = ANY(%s) AND t.workflow_id <> ALL(%s::bigint[])""", (outputs, ancestors)).fetchall()
+    # What a called workflow already said is not said again by the one that calls it, to those that watch them all.
+    about = content["id"] if failed else (conn.execute("""SELECT id::text FROM runs WHERE workflow_id = %s AND status = 'failed' ORDER BY created_at DESC LIMIT 1""", (content["workflow_id"],)).fetchone() or {}).get("id")
+    said_already = bool(found) and about is not None and failures.by_a_call(conn, about)
     for trigger in found:
+        if said_already and Graph.model_validate(trigger["graph"]).node(trigger["node_id"]).value == ANY:
+            continue
         if Graph.model_validate(trigger["graph"]).node(trigger["node_id"]).value in (ANY, str(content["workflow_id"])):
             message = failures.message(conn, content["id"], trigger["value"])
             start_run(conn, trigger["workflow_id"], trigger["graph"], trigger["node_id"], signal=trigger["value"], output=message["text"], context=variables([message]), ancestors=ancestors)
 
 
-DEAL = {"ended": on_ended, "run": on_run, "retry": on_retry, "launch": on_launch, "answer": on_answer, "later": on_later, "finished": on_finished, "topic": on_topic, "message": on_message, "signal": on_signal}
+DEAL = {"ended": on_ended, "call": on_call, "returned": on_returned, "run": on_run, "retry": on_retry, "launch": on_launch, "answer": on_answer, "later": on_later, "finished": on_finished, "topic": on_topic, "message": on_message, "signal": on_signal}
 
 
 def deal() -> bool:

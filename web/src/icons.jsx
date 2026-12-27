@@ -72,6 +72,6 @@ const PATHS = {
   server: <path d="M2.5 2.500h11V7h-11zM2.5 9h11v4.500h-11zM5 4.800v.1M5 11.200v.1" />,
 }
 /** What a node is about, whatever its family. */
-const OF = { cron: "time", date: "time", event: "calendar", button: "click", failure: "workflow", kafka: "message", dbrows: "database", dbread: "database", dbwrite: "database", integer: "number", tojson: "json", if: "branch", foreach: "loop", bool: "toggle", keyvalue: "key", contains: "search", linked: "group", actionable: "action" }
+const OF = { cron: "time", date: "time", event: "calendar", button: "click", failure: "workflow", kafka: "message", dbrows: "database", dbread: "database", dbwrite: "database", integer: "number", tojson: "json", if: "branch", foreach: "loop", bool: "toggle", keyvalue: "key", contains: "search", linked: "group", in: "input", out: "output", call: "workflow", actionable: "action" }
 export const iconOf = (type, value = "") => type === "action" ? settings.actions.find(a => a.name === value)?.icon ?? "action" : OF[type] ?? type
 export const Icon = ({ name, className = "size-4", style }) => <svg className={className} style={style} data-icon={name} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{PATHS[name]}</svg>

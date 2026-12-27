@@ -123,7 +123,7 @@ A **Note** is a text on the graph, or a frame around some nodes: it changes noth
 - **linked**, it is a single node that follows the group: a change goes to every workflow that links it, and runs in progress end as they began. A change that would stop a workflow that is on is refused. *Unlink* puts its nodes instead, for good;
 - **copied**, its nodes are yours, and follow nothing.
 
-The settings of a linked group are the same everywhere. What changes from one workflow to another comes through an **Input**; **Output** gives what leaves. A group holds neither a trigger nor another group.
+The settings of a linked group are the same everywhere. What changes from one workflow to another comes through an **Input**; **Output** gives what leaves. A group holds neither a trigger, another group, nor a called workflow.
 
 ### When a workflow ends
 
@@ -132,6 +132,16 @@ A **Trigger** set to *Workflow* waits for the end of another workflow. *Finished
 **Retry the run**, an Actionable, does again what failed in the run that started this workflow, which then goes on from there: *Workflow failed → an agent repairs → Retry the run*. It does it once for each run, so that nothing goes round in circles. A step that had done half of its work, a mail already sent for example, may do it twice.
 
 Only enabled workflows are watched, and a workflow never watches itself. If the engine, the workers or the database stop, nothing can leave: watch `/metrics` from elsewhere.
+
+### Workflows that call others
+
+A workflow with an **In** is made to be called: nothing else starts it, and it has no switch. It can be called as soon as it is complete. Name its **In** and **Out**: they are the sockets of the node that calls it, found in the add menu under *Workflows*. With several In, the one whose cable starts something starts the workflow; the others bring data.
+
+The node waits for the end. What reaches an Out leaves by the socket of that name; *Failed* leaves with the error, and without a cable there, the workflow that calls fails too. Each call is a run of its own, with its history: retried there, by hand or by **Retry the run**, the workflow that called it goes on. *Any workflow* hears of such a failure once, from the workflow where it happened.
+
+A called workflow can call another, but never itself, even through another. What is used cannot be deleted, nor saved in a way that would stop a workflow that is on.
+
+A group or a called workflow? A group is a handful of nodes that run inside yours; a called workflow runs apart.
 
 ### Kafka
 
@@ -209,10 +219,11 @@ A node does one thing. Richer behaviour comes from connecting several.
 | --- | --- |
 | Connect | **Trigger** (when: a schedule, a date, a button you press, a calendar event, a signal you declared, an alert, a Kafka message, new rows in a database), **Source** (read: a metric, logs, a database), **Actionable** (do: an agent, an email, a change in a database, a plug-in, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
 | Write | **Prompt** (**Share this prompt…** gives it a name for other workflows: edited once, it changes in all of them), **Text**, **JSON**, **Schema** (the keys you expect in an answer, as a table; it gives a JSON Schema, that a Union puts with your prompt. **Share this schema…** gives it a name for other workflows: edited once, it changes in all of them, with the Key Values that read a renamed key), **Note** |
-| Flow | **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…, or until a trigger of your choice), **Union** (several texts into one, a line after the other, prompts first), **Preview** (shows what went through in the last run, and lets it go on) |
+| Flow | **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…, or until a trigger of your choice), **Union** (several texts into one, a line after the other, prompts first), **Preview** (shows what went through in the last run, and lets it go on), **In** and **Out** (of a workflow that [others call](#workflows-that-call-others)) |
 | Values | **Integer**, **Math**, **Bool** (when it is triggered: `1` if there is something in its data, `0` if nothing came or it is empty: `null`, `[]`, `{}`; any text is something, `false` too), **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable) |
 | Text | **Split** (one piece, or all as a JSON list), **Strip** (what surrounds a text), **Replace**, **Contains** (`true` or `false`), **Length** (characters, words or lines), **Count** (how many times a text appears). `\n` and `\t` can be typed for a line break and a tab |
 | Groups | Your [groups of nodes](#notes-and-groups), linked or copied |
+| Workflows | Those that can be [called](#workflows-that-call-others) |
 
 Three kinds of cable: *data trigger* starts a node and brings it data, *trigger* only starts it, *data* only brings data. A node starts once for each cable that reaches it; use a **Union** to wait for several. A cable used several times in the last run says so: ×15.
 

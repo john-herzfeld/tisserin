@@ -30,6 +30,7 @@ function startOf({ type, value }) {
   if (type === "dbrows") return `${t("New rows")} · ${settings.databases.find(d => d.slug === value)?.name ?? value}`
   if (type === "alert") return `${t("Grafana alert")} · ${value.startsWith(FOLDER) ? value.slice(FOLDER.length) : value}`
   if (type === "failure") return t("Workflow")
+  if (type === "in") return t("Called by a workflow")
   if (type === "event") return `${t("Calendar")} · ${settings.calendars.find(c => c.slug === value.split("/")[0])?.name ?? value.split("/")[0]}`
   return t("By hand")
 }
@@ -100,7 +101,7 @@ export function Home({ found, problem, busy, open, create, load, turn, retry }) 
         <span className="home-name"><Name of={w} className="font-semibold" /><Starts of={w.starts} /></span>
         <Bars runs={w.runs} />
         <span className="home-next" title={w.next_at ? when(w.next_at) : undefined}>{w.next_at ? soon(w.next_at) : "—"}</span>
-        <input type="checkbox" className="toggle toggle-success toggle-sm" aria-label={t("{name}: on", { name: w.name })} checked={w.enabled} disabled={busy} onChange={() => turn(w)} />
+        {w.callers ? <Uses names={w.callers} /> : <input type="checkbox" className="toggle toggle-success toggle-sm" aria-label={t("{name}: on", { name: w.name })} checked={w.enabled} disabled={busy} onChange={() => turn(w)} />}
       </div>)}</div>
       {groups.length > 0 && <section><h2 className="font-semibold mb-2">{t("Groups")}</h2><div className="home-box">{groups.map(g => <div key={g.id} className="home-line is-group">
         <span className="home-icon is-group"><Icon name="group" /></span><button className="home-open truncate font-semibold" onClick={() => open(`group-${g.id}`)}>{g.name}</button><Uses names={g.workflows} /></div>)}</div></section>}</div>

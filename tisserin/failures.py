@@ -25,6 +25,18 @@ def step_name(node: dict) -> str:
     return node.get("type", "").capitalize()
 
 
+def called_name(conn, workflow_id: str) -> str:
+    found = conn.execute("SELECT name FROM workflows WHERE id::text = %s", (workflow_id,)).fetchone()
+    return found["name"] if found else ""
+
+
+def by_a_call(conn, run_id: str) -> bool:
+    """Did it fail only because a workflow it calls did? That one already said so."""
+    found = conn.execute("""SELECT EXISTS (SELECT 1 FROM runs c WHERE c.caller = s.run_id || ':' || s.key AND c.status = 'failed') AS called
+                            FROM steps s WHERE s.run_id = %s AND s.status = 'failed'""", (run_id,)).fetchall()
+    return bool(found) and all(s["called"] for s in found)
+
+
 def message(conn, run_id: str, output: str) -> dict | None:
     """What the next node gets, and the {{names}}. None when the run is gone."""
     run = conn.execute("""SELECT r.workflow_id, r.graph, r.status, r.finished_at, w.name FROM runs r JOIN workflows w ON w.id = r.workflow_id
@@ -34,7 +46,7 @@ def message(conn, run_id: str, output: str) -> dict | None:
     is_failed = output == FAILED or output != RECOVERED and run["status"] == "failed"
     failed = conn.execute("SELECT node_id, error FROM steps WHERE run_id = %s AND status = 'failed' ORDER BY finished_at LIMIT 1", (run_id,)).fetchone() if is_failed else None
     node = next((n for n in run["graph"]["nodes"] if failed and n["id"] == failed["node_id"]), None)
-    step, at = step_name(node) if node else "", (run["finished_at"] or datetime.now(config.ZONE)).astimezone(config.ZONE)
+    step, at = (called_name(conn, node["value"]) if node["type"] == "call" else step_name(node)) if node else "", (run["finished_at"] or datetime.now(config.ZONE)).astimezone(config.ZONE)
     error = (failed["error"] if failed else "").removeprefix(f"{node.get('value', '')}: " if node else "")
     url, when = f"{config.PUBLIC_URL}/?open={run['workflow_id']}", {"date": f"{at:%d/%m}", "time": f"{at:%H:%M}"}
     if output == RECOVERED:
@@ -63,7 +75,7 @@ def to_retry(conn, run_id: str) -> list[str]:
         """SELECT DISTINCT s.node_id FROM runs r JOIN workflows w ON w.id = r.workflow_id AND w.deleted_at IS NULL
            JOIN steps s ON s.run_id = r.id AND s.status = 'failed'
            JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id AND n.node->>'type' = ANY(%s)
-           WHERE r.id = %s AND r.status IN ('running', 'failed')""", (["agent", "action", "dbwrite", *READ], run_id)).fetchall()]
+           WHERE r.id = %s AND r.status IN ('running', 'failed')""", (["agent", "action", "dbwrite", "call", *READ], run_id)).fetchall()]
 
 
 def ask_again(conn, run_id: str, node_id: str) -> None:

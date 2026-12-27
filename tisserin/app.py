@@ -19,7 +19,7 @@ from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import __version__, calendars, config, databases, db, failures, groups, kafka, listeners, monitoring, probes, queues, settings, shared, sso, triggers
+from . import __version__, calendars, calls, config, databases, db, failures, groups, kafka, listeners, monitoring, probes, queues, settings, shared, sso, triggers
 from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
 from .graph import ENDS, NOW, OUTPUTS, READ, TIMES, Graph, Node, activation_errors, next_time, outer, value_error
 from .i18n import LANG, MESSAGES, t
@@ -205,11 +205,29 @@ def places(layout: dict[str, Place], graph: Graph) -> dict:
     return {i: p.model_dump(exclude_none=True) for i, p in layout.items() if i in ids}
 
 
-def put_together(conn, graph: Graph) -> tuple[Graph, dict | None]:
+def put_together(conn, graph: Graph, workflow_id: int | None = None) -> tuple[Graph, dict | None]:
     try:
-        return groups.put_together(conn, graph)
+        runs, drawing = groups.put_together(conn, graph)
+        calls.check(conn, workflow_id, runs)
+        return runs, drawing
     except ValueError as error:
         raise refuse(400, str(error))
+
+
+def ready(conn, workflow_id: int, graph: Graph, wanted: bool, known: set = frozenset(), was_called: bool = False) -> bool:
+    """Is it on, once saved? One that others call has no switch: it is, as soon as it is complete."""
+    called = calls.is_called(graph)
+    errors = activation_errors(graph, known) + calls.errors(conn, graph) if wanted or called else []
+    if called or was_called:
+        try:
+            calls.follow(conn, workflow_id, graph, called and not errors)
+        except calls.Refused as error:
+            raise refuse(422, str(error), for_editor(errors))
+        if called:
+            return not errors
+    if errors:
+        raise refuse(422, t("This workflow cannot run yet."), for_editor(errors))
+    return wanted
 
 
 def for_editor(errors: list[dict]) -> list[dict]:
@@ -382,7 +400,8 @@ def overview(conn) -> dict:
                (SELECT coalesce(jsonb_agg(jsonb_build_object('type', n->>'type', 'value', coalesce(n->>'value', ''))), '[]') FROM jsonb_array_elements(w.graph->'nodes') n
                 WHERE n->>'type' = ANY(%s) AND NOT coalesce((n->>'off')::boolean, false)) AS starts,
                ARRAY(SELECT status FROM (SELECT status, created_at FROM runs r WHERE r.workflow_id = w.id ORDER BY created_at DESC LIMIT 14) x ORDER BY created_at) AS runs
-        FROM workflows w WHERE w.deleted_at IS NULL ORDER BY lower(w.name), w.id""", (["signal", "alert", "kafka", "dbrows", "event", "failure", "button", *TIMES],)).fetchall()
+        FROM workflows w WHERE w.deleted_at IS NULL ORDER BY lower(w.name), w.id""", (["signal", "alert", "kafka", "dbrows", "event", "failure", "button", "in", *TIMES],)).fetchall()
+    used = {row["id"]: row["workflows"] for row in calls.everything(conn)}
     coming = conn.execute("""SELECT DISTINCT t.workflow_id, w.name, t.next_at FROM triggers t JOIN workflows w ON w.id = t.workflow_id
                              WHERE w.deleted_at IS NULL AND w.enabled AND t.next_at > now() ORDER BY t.next_at, w.name LIMIT 5""").fetchall()
     last = conn.execute(f"SELECT r.id, r.workflow_id, w.name, r.status, r.created_at FROM runs r {kept} ORDER BY r.created_at DESC LIMIT 5").fetchall()
@@ -393,17 +412,19 @@ def overview(conn) -> dict:
                ARRAY(SELECT DISTINCT s.node_id FROM steps s JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n ON n->>'id' = s.node_id
                      WHERE s.run_id = r.id AND s.status = 'failed' AND n->>'type' = ANY(%s)) AS nodes
         FROM (SELECT DISTINCT ON (workflow_id) * FROM runs WHERE created_at > now() - interval '7 days' ORDER BY workflow_id, created_at DESC) r {kept}
-        WHERE r.status = 'failed' ORDER BY r.created_at DESC LIMIT 5""", (["agent", "action", "dbwrite", *READ],)).fetchall()
-    return {"groups": [{"id": g["id"], "name": g["name"], "workflows": g["workflows"]} for g in groups.everything(conn)], "workflows": workflows, "coming": coming, "last": last, "failed": failed}
+        WHERE r.status = 'failed' ORDER BY r.created_at DESC LIMIT 5""", (["agent", "action", "dbwrite", "call", *READ],)).fetchall()
+    return {"groups": [{"id": g["id"], "name": g["name"], "workflows": g["workflows"]} for g in groups.everything(conn)], "workflows": [{**w, "callers": used.get(w["id"])} for w in workflows], "coming": coming, "last": last, "failed": failed}
 
 
 @private.post("/workflows", status_code=201)
 def create_workflow(new: Created):
-    """Always disabled: an imported workflow may name tools that do not exist here."""
+    """Disabled, unless others are to call it: an imported workflow may name tools that do not exist here."""
     with db.pool.connection() as conn:
         graph, drawing = put_together(conn, new.graph)
         created = conn.execute("INSERT INTO workflows (name, graph, drawing, layout) VALUES (%s, %s, %s, %s) RETURNING id",
                                (new.name, Jsonb(graph.stored()), drawing and Jsonb(drawing), Jsonb(places(new.layout, new.graph)))).fetchone()
+        if calls.is_called(graph) and ready(conn, created["id"], graph, False):
+            conn.execute("UPDATE workflows SET enabled = true WHERE id = %s", (created["id"],))
         return drawn(find(conn, created["id"]))
 
 
@@ -417,18 +438,24 @@ def get_workflow(workflow_id: int):
 def save_workflow(workflow_id: int, new: Workflow):
     """A draft may be incomplete; an enabled workflow must be able to run."""
     with db.pool.connection() as conn:
-        graph, drawing = put_together(conn, new.graph)
+        graph, drawing = put_together(conn, new.graph, workflow_id)
         old = find(conn, workflow_id, "FOR UPDATE")
         if old["version"] != new.version:
             raise refuse(409, t("This workflow was saved elsewhere since you opened it."))
         known = {(row["node_id"], row["value"]) for row in old["triggers"]}
-        if new.enabled and (errors := activation_errors(graph, known)):
-            raise refuse(422, t("This workflow cannot run yet."), for_editor(errors))
+        enabled = ready(conn, workflow_id, graph, new.enabled, known, any(n["type"] == "in" for n in old["graph"]["nodes"]))
         layout = places({i: Place(**p) for i, p in old["layout"].items()} if new.layout is None else new.layout, new.graph)
         conn.execute("""UPDATE workflows SET name = %s, graph = %s, drawing = %s, layout = %s, enabled = %s, failing = failing AND %s, version = version + 1,
-                        updated_at = now() WHERE id = %s""", (new.name, Jsonb(graph.stored()), drawing and Jsonb(drawing), Jsonb(layout), new.enabled, new.enabled, workflow_id))
-        triggers.sync(conn, workflow_id, graph, new.enabled)
+                        updated_at = now() WHERE id = %s""", (new.name, Jsonb(graph.stored()), drawing and Jsonb(drawing), Jsonb(layout), enabled, enabled, workflow_id))
+        triggers.sync(conn, workflow_id, graph, enabled)
         return drawn(find(conn, workflow_id))
+
+
+@private.get("/calls")
+def list_calls():
+    """The workflows that others can call, with their sockets."""
+    with db.pool.connection() as conn:
+        return calls.everything(conn)
 
 
 @private.get("/groups")
@@ -666,15 +693,23 @@ def restore_setting(change_id: int, author: Who):
 
 
 def cancel(conn, where: str, value: object) -> None:
-    queues.cancel(conn, [run["id"] for run in conn.execute(f"""UPDATE runs SET status = 'cancelled', finished_at = now()
-                                                              WHERE {where} = %s AND status = 'running' RETURNING id::text""", (value,)).fetchall()])
+    """With the runs they called; and the step that called one of them is told."""
+    stopped = [run["id"] for run in conn.execute(f"""UPDATE runs SET status = 'cancelled', finished_at = now()
+                                                     WHERE {where} = %s AND status = 'running' RETURNING id::text""", (value,)).fetchall()]
+    queues.cancel(conn, stopped)
+    for run_id in stopped:
+        calls.returned(conn, run_id)
+        cancel(conn, "split_part(caller, ':', 1)", run_id)
 
 
 @private.delete("/workflows/{workflow_id}", status_code=204)
 def delete_workflow(workflow_id: int):
     """The history stays in the database; runs in progress stop here."""
     with db.pool.connection() as conn:
+        conn.execute(shared.LOCK)
         find(conn, workflow_id, "FOR UPDATE")
+        if used := calls.callers(conn, workflow_id):
+            raise refuse(409, t("Used by {names}.", names=", ".join(w["name"] for w in used)))
         conn.execute("UPDATE workflows SET deleted_at = now(), enabled = false WHERE id = %s", (workflow_id,))
         conn.execute("DELETE FROM triggers WHERE workflow_id = %s", (workflow_id,))
         conn.execute("DELETE FROM held WHERE workflow_id = %s", (workflow_id,))
@@ -690,7 +725,7 @@ def start(workflow_id: int, body: Start):
         graph = Graph.model_validate(workflow["graph"])
         node = next((n for n in graph.nodes if n.id == body.node), None)
         if not node or body.output not in node.outputs or not (
-                node.type in ("signal", "kafka", "dbrows", "button", *OUTPUTS, *TIMES) or graph.static(node)):
+                node.type in ("signal", "kafka", "dbrows", "button", "in", *OUTPUTS, *TIMES) or graph.static(node)):
             raise refuse(400, t("Only a signal, a time, or data nothing starts can be run."))
         path = graph.reachable(node.id, body.output)
         needed = path | {e.source for e in graph.edges if e.target in path and graph.static(graph.node(e.source))}
@@ -722,7 +757,7 @@ def list_runs(workflow_id: int):
                               WINDOW same AS (PARTITION BY run_id, node_id, status)) s
                         JOIN runs r ON r.id = s.run_id
                         JOIN LATERAL jsonb_array_elements(r.graph->'nodes') n(node) ON n.node->>'id' = s.node_id
-                        WHERE s.place <= %s AND n.node->>'type' IN ('agent', 'action', 'logs', 'metric', 'dbread', 'dbwrite', 'dbrows', 'union', 'group', 'foreach', 'collect', 'if', 'math', 'bool', 'keyvalue', 'tojson', 'preview', 'split', 'strip', 'replace', 'contains', 'length', 'count')
+                        WHERE s.place <= %s AND n.node->>'type' IN ('agent', 'action', 'logs', 'metric', 'dbread', 'dbwrite', 'dbrows', 'union', 'group', 'foreach', 'collect', 'if', 'math', 'bool', 'keyvalue', 'tojson', 'preview', 'call', 'out', 'split', 'strip', 'replace', 'contains', 'length', 'count')
                         ORDER BY s.created_at, s.key""", [r["id"] for r in runs], STEPS_SHOWN)
     # How many times each output was taken, for the counts on the cables.
     passed = db.query("""SELECT s.run_id::text, s.node_id, CASE WHEN s.node_id = r.source THEN r.output ELSE s.branch END AS output, count(*) AS n

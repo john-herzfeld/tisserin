@@ -8,7 +8,8 @@ export const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(4)),
 
 const INSIDE = "--"
 export const isWithin = (id, node) => id === node || id.startsWith(node + INSIDE)
-export const loadGroups = async () => { settings.groups = await api("groups") }
+/** And the workflows that can be called. */
+export const loadGroups = async () => { [settings.groups, settings.calls] = await Promise.all([api("groups"), api("calls")]) }
 
 /** The nodes and the cables with those of the groups in place of their link. via: the cables drawn that each one follows. */
 export function unfold(nodes, edges, which = () => true) {
@@ -45,7 +46,7 @@ const isTrigger = n => familyOf(n.type) === "trigger"
 /** The chosen nodes that can make a group: a trigger stays outside. null when they cannot. */
 export function groupable(nodes, edges) {
   const chosen = nodes.filter(n => n.selected && !isTrigger(n)), ids = new Set(chosen.map(n => n.id))
-  if (chosen.filter(n => n.type !== "note").length < 2 || chosen.some(n => ["linked", "input", "output"].includes(n.type))) return null
+  if (chosen.filter(n => n.type !== "note").length < 2 || chosen.some(n => ["linked", "input", "output", "in", "out", "call"].includes(n.type))) return null
   // A cable that leaves the group must not come back to it.
   const seen = new Set(edges.filter(e => ids.has(e.source) && !ids.has(e.target)).map(e => e.target))
   for (const id of seen) for (const e of edges) if (e.source === id) { if (ids.has(e.target)) return null; seen.add(e.target) }

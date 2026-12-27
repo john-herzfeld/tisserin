@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useRef } from "react"
 import { CronField, DateField, FailureField, LongText, TextInput, useDraft } from "./fields.jsx"
 import { ActionSettings, AddPair, CollectField, CONDITIONS, DELAYS, EachField, formatOf, IfField, LeadField, limitOf, OperationField, OPERATIONS, RemovePair, shownIn, SocketField, SocketFields, TextField } from "./gates.jsx"
 import { LogsField, logsName, MetricField, metricName, metricSummary } from "./grafana.jsx"
-import { actionOf, ANY, appName, appOf, choicesFor, FAMILIES, familyOf, fieldName, firstOutput, GRAFANA, groupOf, inputsOf, isData, isQuery, isRole, NOTE, pairsOf, outputKind, outputsOf, TYPES } from "./graph.js"
+import { actionOf, ANY, appName, appOf, calledOf, choicesFor, FAMILIES, familyOf, fieldName, firstOutput, GRAFANA, groupOf, inputsOf, isData, isDoor, isQuery, isRole, NOTE, pairsOf, outputKind, outputsOf, TYPES } from "./graph.js"
 import { baseName, every, QueryField, RowsField } from "./database.jsx"
 import { Icon, iconOf } from "./icons.jsx"
 import { KafkaField } from "./kafka.jsx"
@@ -82,7 +82,8 @@ function Settings({ id, type, data }) {
     case "alert": return <Picker id={id} type={type} value={value} />
     case "action": return <ActionSettings id={id} name={value} params={data.params} />
     case "note": return <LongText {...typed} title={t("Note")} />
-    case "linked": return <Held group={groupOf(value)} />
+    case "linked": return <Held nodes={groupOf(value)?.graph.nodes} missing={t("This group no longer exists.")} />
+    case "call": return <Held nodes={calledOf(value)?.nodes} missing={t("This workflow can no longer be called.")} />
     default: return null
   }
 }
@@ -93,11 +94,11 @@ function DoorName({ id, type, value }) {
   return <TextInput value={value} onChange={text => setValue(id, text)} maxLength="60" aria-label={t("Name")} placeholder={TYPES[type].label} className="input input-sm flex-1 min-w-0 nodrag" />
 }
 
-/** What a group holds, at a glance. */
-function Held({ group }) {
+/** What a group or a called workflow holds, at a glance. */
+function Held({ nodes, missing }) {
   const editor = useContext(Editor)
-  if (!group) return <p className="text-error text-sm">{t("This group no longer exists.")}</p>
-  return <p className="node-held">{group.graph.nodes.filter(n => !["note", "input", "output"].includes(n.type)).map(({ id, type, value = "" }) => {
+  if (!nodes) return <p className="text-error text-sm">{missing}</p>
+  return <p className="node-held">{nodes.filter(n => n.type !== "note" && !isDoor(n.type)).map(({ type, value = "" }, id) => {
     const name = titleOf(type, value, editor)
     return <span key={id} role="img" aria-label={name} title={name} style={{ color: FAMILIES[familyOf(type)].color }}><Icon name={iconOf(type, value)} /></span>
   })}</p>
@@ -114,7 +115,7 @@ function nameOf(type, value, { agents, actions, monitoring }) {
   const app = (list, item = list.find(i => i.name === value)) => item ? appOf(value) === GRAFANA || item.form ? item.label : `${appName(appOf(value))}, ${item.label}` : value
   const listed = () => choicesFor(type, monitoring).find(c => c.value === value)?.title ?? value
   const chosen = { failure: () => t("Workflow"), cron: () => rhythm(value), date: () => t("On a date"), button: () => t("Button"), signal: () => value, action: () => app(actions), agent: () => agents.find(a => a.slug === value)?.name ?? value,
-    alert: () => [t("Alert"), listed()], event: () => [t("Event"), listed()], kafka: () => ["Kafka", value], logs: () => ["Logs", logsName(value)], metric: () => [t("Metric"), metricName(value)], linked: () => groupOf(value)?.name ?? t("Removed"),
+    alert: () => [t("Alert"), listed()], event: () => [t("Event"), listed()], kafka: () => ["Kafka", value], logs: () => ["Logs", logsName(value)], metric: () => [t("Metric"), metricName(value)], linked: () => groupOf(value)?.name ?? t("Removed"), call: () => calledOf(value)?.name ?? t("Removed"),
     dbrows: () => [baseName(value), t("New rows")], dbread: () => [baseName(value), t("Read")], dbwrite: () => [baseName(value), t("Write")],
     math: () => OPERATIONS.math.find(([key]) => key === value)?.[1], keyvalue: () => OPERATIONS.keyvalue.find(([key]) => key === value)?.[1] }[type]?.()
   const node = FAMILIES[isRole(familyOf(type)) ? familyOf(type) : ""]?.label ?? TYPES[type].label
@@ -149,12 +150,12 @@ function summary(type, { value, params }, editor) {
   if (type === "prompt" && params.prompt) return params.prompt
   if (type === "schema") return params.schema ?? keysOf(read(value) ?? {}).map(([key]) => key).join(", ")
   if (type === "linked") return groupOf(value)?.graph.nodes.filter(n => !["note", "input", "output"].includes(n.type)).map(n => titleOf(n.type, n.value ?? "", editor)).join(" → ") ?? ""
-  return ["prompt", "text", "integer", "json", "input", "output"].includes(type) ? value : ""
+  return ["prompt", "text", "integer", "json"].includes(type) || isDoor(type) ? value : ""
 }
 
 function launchable(id, type, { value, off, params }, editor) {
   if (off || editor.inGroup) return false
-  return ["cron", "date", "failure"].includes(type) || type === "kafka" && value !== "" || type === "dbrows" && !!params?.table || isData(type) && !editor.inputs.has(id)
+  return ["cron", "date", "failure", "in"].includes(type) || type === "kafka" && value !== "" || type === "dbrows" && !!params?.table || isData(type) && !editor.inputs.has(id)
     || type === "signal" && editor.signals.some(s => s.name === value) || ["alert", "event"].includes(type) && choicesFor(type, editor.monitoring).some(c => c.value === value)
 }
 
@@ -169,11 +170,12 @@ export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
       {launchable(id, type, data, editor) && <Tool icon="run" label={t("Run")} disabled={editor.busy} onClick={() => editor.launch(id, editor.leaves(id, type, data.value))} />}
       {step?.url && <a className="btn btn-ghost btn-square btn-sm" href={step.url} target="_blank" rel="noreferrer" aria-label={t("Open")}><Icon name="open" /></a>}
       {type === "linked" && <><Tool icon="pen" label={t("Edit the group")} onClick={() => editor.openGroup(data.value)} /><Tool icon="unlink" label={t("Unlink: keep a copy")} onClick={() => editor.unlink(id)} /></>}
+      {type === "call" && calledOf(data.value) && <Tool icon="pen" label={t("Open the workflow")} onClick={() => editor.openWorkflow(data.value)} />}
       {type !== "note" && <Tool icon="power" label={data.off ? t("Turn on") : t("Turn off")} onClick={() => editor.setData(id, { off: !data.off })} />}
       <Tool icon="duplicate" label={t("Duplicate")} onClick={duplicate} />
       <Tool icon="trash" label={t("Delete")} onClick={() => editor.remove(id)} />
     </>}>
-      {["input", "output"].includes(type) ? <DoorName id={id} type={type} value={data.value} /> : <Field key={id} id={id} type={type} data={data} />}
+      {isDoor(type) ? <DoorName id={id} type={type} value={data.value} /> : <Field key={id} id={id} type={type} data={data} />}
       {(["action", "if", "math", "keyvalue", "tojson", "dbread", "dbwrite"].includes(type) || TYPES[type].family === "text") && <SocketFields key={`${id}-sockets`} id={id} type={type} data={data} />}
       {editor.errors.filter(e => e.node === id).map(e => <p key={e.text} className="text-error">{e.text}</p>)}
     </Sheet>
@@ -189,7 +191,7 @@ function Card({ id, type, data, selected }) {
   const hasInput = inputs.has(id)
   const entries = inputsOf({ type, data })
   const { collapsed, value, off } = data
-  const family = familyOf(type), isDoor = ["input", "output"].includes(type)
+  const family = familyOf(type), door = isDoor(type), isNamed = ["linked", "call"].includes(type) // by what it links
   const isStatic = isData(type) && !hasInput
   const outputs = Object.keys(outputsOf(type, value))
   const isSignal = ["signal", "alert", "kafka", "dbrows", "failure"].includes(type)
@@ -208,7 +210,7 @@ function Card({ id, type, data, selected }) {
         {!touch && <button className="node-button nodrag" aria-label={collapsed ? t("Expand this node") : t("Collapse this node")} aria-expanded={!collapsed}
           onClick={() => setData(id, { collapsed: !collapsed })}>{collapsed ? "▸" : "▾"}</button>}
         <Icon name={iconOf(type, value)} className="size-3.5 shrink-0 node-glyph" />
-        <span className="truncate flex-1" title={name}>{use ? baseName(value) : (isRole(family) || type === "linked") && chosen || role}{!isRole(family) && type !== "linked" && chosen && <span className="node-chosen">{chosen}</span>}{use && <span className="node-chosen">{use}</span>}</span>
+        <span className="truncate flex-1" title={name}>{use ? baseName(value) : (isRole(family) || isNamed) && chosen || role}{!isRole(family) && !isNamed && chosen && <span className="node-chosen">{chosen}</span>}{use && <span className="node-chosen">{use}</span>}</span>
         {step && !step.off && <a className={`badge badge-xs ${STEPS[step.status][1]}`} title={step.error || t("Last run")}
           href={step.url || undefined} target="_blank" rel="noreferrer">{STEPS[step.status][0]}</a>}
         {canLaunch && !touch && <button className="node-button nodrag" disabled={busy} onClick={() => launch(id, editor.leaves(id, type, data.value))} aria-label={t("Run")}
@@ -216,6 +218,7 @@ function Card({ id, type, data, selected }) {
         {type === "linked" && !touch && <>
           <button className="node-button nodrag" aria-label={t("Edit the group")} title={t("Edit the group")} disabled={!groupOf(value)} onClick={() => editor.openGroup(value)}><Icon name="pen" className="size-3.5" /></button>
           <button className="node-button nodrag" aria-label={t("Unlink: keep a copy")} title={t("Unlink: keep a copy")} disabled={!groupOf(value)} onClick={() => editor.unlink(id)}><Icon name="unlink" className="size-3.5" /></button></>}
+        {type === "call" && !touch && <button className="node-button nodrag" aria-label={t("Open the workflow")} title={t("Open the workflow")} disabled={!calledOf(value)} onClick={() => editor.openWorkflow(value)}><Icon name="pen" className="size-3.5" /></button>}
         {!touch && <button className="node-button nodrag" aria-label={off ? t("Turn on") : t("Turn off")} title={off ? t("Turn on") : t("Turn off")} onClick={() => setData(id, { off: !off })}><Icon name="power" className="size-3.5" /></button>}
         {!touch && <button className="node-button nodrag" aria-label={t("Delete this node")} title={t("Delete this node")} onClick={() => remove(id)}><Icon name="trash" className="size-3.5" /></button>}
         {collapsed && <>
@@ -226,10 +229,10 @@ function Card({ id, type, data, selected }) {
       </div>
       {!collapsed && <div className="py-1.5 space-y-1">
         {outputs.map(output => <Socket key={output} type="source" name={output} kind={sentBy(output)}
-          label={outputsOf(type, value)[output] ?? { agent: t("Answer"), action: actionOf(value)?.passes ? t("Text") : t("Result"), math: t("Result"), bool: "1 / 0", integer: t("Number"), text: t("Text"), button: t("Trigger"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", foreach: t("Item"), collect: formatOf(data) === "json" ? t("List") : t("Text"), split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: data.params.count ? t("Count") : t("Lines"), dbrows: t("Rows"), dbread: t("Rows"), dbwrite: t("Result"), metric: t("Values"), input: "" }[type] ?? t("Data")}>{isDoor && <DoorName id={id} type={type} value={value} />}</Socket>)}
-        {isDoor ? null : touch && !["preview", "button"].includes(type) ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
+          label={outputsOf(type, value)[output] ?? { agent: t("Answer"), action: actionOf(value)?.passes ? t("Text") : t("Result"), math: t("Result"), bool: "1 / 0", integer: t("Number"), text: t("Text"), button: t("Trigger"), cron: t("Time"), date: t("Time"), kafka: t("Message"), tojson: "JSON", foreach: t("Item"), collect: formatOf(data) === "json" ? t("List") : t("Text"), split: value === "all" ? t("Pieces") : t("Piece"), strip: t("Text"), replace: t("Text"), contains: "true / false", length: t("Number"), count: t("Number"), logs: data.params.count ? t("Count") : t("Lines"), dbrows: t("Rows"), dbread: t("Rows"), dbwrite: t("Result"), metric: t("Values"), input: "", in: "" }[type] ?? t("Data")}>{door && <DoorName id={id} type={type} value={value} />}</Socket>)}
+        {door ? null : touch && !["preview", "button"].includes(type) ? <p className="px-3.5 truncate opacity-70">{summary(type, data, editor)}</p>
           : <div className="px-3 space-y-1"><Field id={id} type={type} data={data} /></div>}
-        {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={isDoor ? "" : title}>{isDoor && <DoorName id={id} type={type} value={value} />}
+        {Object.entries(entries).map(([input, [title, kind]]) => <Socket key={input} type="target" name={input} kind={kind} label={door ? "" : title}>{door && <DoorName id={id} type={type} value={value} />}
           {!touch && <SocketField id={id} name={input} label={title} params={data.params} action={value} />}
           {!touch && type === "tojson" && <RemovePair id={id} name={input} data={data} />}</Socket>)}
         {!touch && type === "tojson" && <div className="px-3"><AddPair id={id} value={value} /></div>}

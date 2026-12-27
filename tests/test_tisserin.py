@@ -1219,6 +1219,89 @@ def test_a_workflow_starts_when_another_ends(client):
     assert client.post(f"/api/workflows/{chained['id']}/runs", json={"node": "f", "output": "succeeded"}).status_code == 201
 
 
+def test_a_workflow_calls_another(client):
+    """A run of its own, whose results come back by each exit; a failure too, and what is repaired inside goes on outside."""
+    worker, then, other, watcher = agent(), agent(), agent(), agent()
+    inside = graph({"i": ("in", "Problem"), "d": ("in", "Place"), "u": ("union", ""), "a": ("agent", worker), "c": ("if", "contains"), "yes": ("out", "Fixed"), "no": ("out", "Left")},
+                   "i>u@trigger", "d>u@aggregate", "u>a", "a>c", "c:true>yes", "c:false>no")
+    fix = save(client, with_params(inside, "c", value="ok"), enabled=False, name="Fix").json()
+    assert fix["enabled"], "no switch: on as soon as it is complete"
+    listed = lambda: next(c for c in client.get("/api/calls").json() if c["id"] == fix["id"])  # noqa: E731
+    assert listed()["start"] == "Problem" and listed()["inputs"] == [{"id": "d", "name": "Place"}] and {o["name"] for o in listed()["outputs"]} == {"Fixed", "Left"}
+    number, nodes = str(fix["id"]), {"b": ("button", ""), "p": ("prompt", "Disk full"), "t": ("text", "on mars"), "x": ("call", str(fix["id"])), "z": ("agent", then), "w": ("agent", other)}
+    outside = graph(nodes, "b>p", "p>x", "t>x@set.d", "x:out.yes>z", "x:out.no>w")
+    w = save(client, outside, name="Caller").json()
+    watch = save(client, graph({"f": ("failure", "any"), "a": ("agent", watcher)}, "f:failed>a"), name="Watch").json()
+    go = lambda one=w: client.post(f"/api/workflows/{one['id']}/runs", json={"node": "b"}).status_code == 201  # noqa: E731
+
+    assert go()
+    text, step = received(worker)[0]
+    assert text == "Disk full\non mars"
+    finish(client, id=step, result="ok, emptied")
+    text, step = received(then)[0]
+    assert text == "ok, emptied"
+    finish(client, id=step, result="thanks")
+    assert runs(client, w, 1, "done") and runs(client, fix, 1, "done")
+    settled()
+    assert other not in REQUESTS
+
+    # It fails: said once, by the one that failed; repaired there, the caller goes on.
+    assert go()
+    broken = received(worker, 2)[1][1]
+    finish(client, id=broken, error="no access")
+    until(lambda: [r["status"] for r in client.get(f"/api/workflows/{w['id']}/runs").json()][0] == "failed")
+    failed = client.get(f"/api/workflows/{w['id']}/runs").json()[0]
+    assert next(s for s in failed["steps"] if s["type"] == "call")["error"] == "Fix: no access"
+    settled()
+    assert len(received(watcher)) == 1 and received(watcher)[0][0].startswith("Fix failed")
+    assert client.post(f"/api/runs/{failed['id']}/retry", json={"node": "x"}).status_code == 202
+    assert received(worker, 3)[2] == ("Disk full\non mars", broken), "the same run goes on, from what failed"
+    finish(client, id=broken, result="nothing to do")
+    finish(client, id=received(other)[0][1], result="noted")
+    runs(client, w, 2, "done")
+    client.delete(f"/api/workflows/{watch['id']}")
+
+    # By its output Failed, the caller deals with it.
+    careful = save(client, graph(nodes, "b>p", "p>x", "t>x@set.d", "x:failed>w", "x:out.yes>z"), name="Careful").json()
+    assert go(careful)
+    finish(client, id=received(worker, 4)[3][1], error="no access")
+    text, step = received(other, 2)[1]
+    assert text.startswith("Fix failed") and "no access" in text
+    finish(client, id=step, result="seen")
+    runs(client, careful, 1, "done")
+
+    # Cancelled with the run that called it.
+    assert go()
+    received(worker, 5)
+    client.post(f"/api/runs/{client.get(f'/api/workflows/{w['id']}/runs').json()[0]['id']}/cancel")
+    until(lambda: client.get(f"/api/workflows/{number}/runs").json()[0]["status"] == "cancelled")
+
+
+def test_what_a_call_refuses(client):
+    put = lambda w, g, enabled=False: client.put(f"/api/workflows/{w['id']}", json={"name": w["name"], "version": client.get(f"/api/workflows/{w['id']}").json()["version"], "enabled": enabled, "graph": g})  # noqa: E731
+    inside = graph({"i": ("in", ""), "a": ("agent", "echo"), "o": ("out", ""), "o2": ("out", "")}, "i>a", "a>o", "a>o2")
+    one = save(client, inside, name="One").json()
+    call = lambda w: graph({"i": ("in", ""), "x": ("call", str(w["id"])), "o": ("out", "")}, "i>x", "x:out.o>o")  # noqa: E731
+    two = save(client, call(one), name="Two").json()
+    assert two["enabled"]
+    looped = put(one, call(two))
+    assert looped.status_code == 400 and "call itself" in looped.text
+    assert put(one, call(one)).status_code == 400
+    assert client.delete(f"/api/workflows/{one['id']}").status_code == 409
+    assert "Two" in put(one, graph({"i": ("in", ""), "a": ("agent", "echo")}, "i>a")).text, "its exit is used"
+    assert put(one, graph({"i": ("in", ""), "a": ("agent", ""), "o": ("out", "")}, "i>a", "a>o")).status_code == 422, "it could no longer run"
+    assert put(one, graph({"i": ("in", ""), "a": ("agent", "echo"), "o": ("out", "")}, "i>a", "a>o")).status_code == 200, "nobody uses the other"
+    off = save(client, graph({"b": ("button", ""), "x": ("call", str(two["id"])), "z": ("preview", "")}, "b>x", "x:out.o>z"), False, name="Off").json()
+    assert put(two, graph({"i": ("in", ""), "a": ("agent", "echo")}, "i>a")).status_code == 200
+    assert len(client.get(f"/api/workflows/{off['id']}").json()["graph"]["edges"]) == 1, "off: the cable without a socket is gone"
+    assert save(client, graph({"b": ("button", ""), "x": ("call", str(two["id"])), "z": ("preview", "")}, "b>x", "x:out.gone>z"), False).status_code == 400
+    problems = lambda g: [e["text"] for e in activation_errors(Graph.model_validate(g))]  # noqa: E731
+    assert "With an In, nothing else starts this workflow." in problems(graph({"i": ("in", ""), "b": ("button", ""), "a": ("agent", "echo")}, "i>a", "b>a"))
+    assert "Needs an In." in problems(graph({"b": ("button", ""), "p": ("prompt", "x"), "o": ("out", "")}, "b>p", "p>o"))
+    refused = save(client, graph({"b": ("button", ""), "x": ("call", "999999")}, "b>x"))
+    assert refused.status_code == 422 and "no longer be called" in refused.text
+
+
 def group(client, name, g, status=201):
     answer = client.post("/api/groups", json={"name": name, "graph": g})
     assert answer.status_code == status, answer.text

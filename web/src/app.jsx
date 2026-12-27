@@ -5,7 +5,7 @@ import { createPortal } from "react-dom"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
 import { cableUnder, edgeTypes } from "./cable.jsx"
-import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, firstOutput, fromFlow, groupOf, inputsOf, isQuery, link, NOTE, outputsOf, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
+import { arrange, become, cableKind, CABLES, calledOf, cableTo, canConnect, catalog, firstOutput, fromFlow, groupOf, inputsOf, isQuery, link, NOTE, outputsOf, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
 import { drafts, dropDraft, keepDraft, withDraft } from "./drafts.js"
 import { canRedo, canUndo, redo, remember, undo } from "./history.js"
 import { detach, groupable, grouped, isWithin, loadGroups, newId, unfold } from "./groups.js"
@@ -22,8 +22,8 @@ import { Sheet, useTouch } from "./touch.jsx"
 const RUNS = { running: [t("Running"), "badge-info"], done: [t("Done"), "badge-success"],
   failed: [t("Failed"), "badge-error"], cancelled: [t("Cancelled"), "badge-warning"] }
 // Done at once, by Tisserin itself: only their failures are worth a line.
-const INSIDE = ["union", "filter", "group", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview", "split", "strip", "replace", "contains", "length", "count"]
-const OUTSIDE = ["agent", "action", "logs", "metric"] // may work the next time
+const INSIDE = ["union", "filter", "group", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview", "out", "split", "strip", "replace", "contains", "length", "count"]
+const OUTSIDE = ["agent", "action", "logs", "metric", "call"] // may work the next time
 const STORE = "tisserin", SETTINGS = "settings"
 const isTyping = target => target instanceof Element && target.closest("input, textarea, select")
 
@@ -42,6 +42,8 @@ const newTab = () => openTab({ id: `new-${newId()}`, name: t("New workflow"), ve
 /** A group is edited like a workflow, except that nothing runs it from there. */
 const groupTab = group => ({ ...openTab({ ...group, id: `group-${group.id}`, enabled: false, triggers: [] }), group: group.id })
 const isNew = tab => typeof tab.id !== "number" && !tab.group
+/** Started by other workflows: it has no switch. */
+const isCalled = tab => tab.nodes.some(n => n.type === "in")
 const isDirty = tab => signature(tab.name.trim(), tab) !== tab.saved && !(isNew(tab) && !tab.nodes.length)
 const canSave = tab => tab.nodes.length > 0 && !!tab.name.trim()
 /** Saved by itself once it has a name of its own. Not a group, which would change all the workflows that link it, nor what was also changed elsewhere. */
@@ -126,7 +128,7 @@ const Runs = memo(function Runs({ runs, cancel, retry }) {
   const [opened, setOpened] = useState(null) // the node whose steps are listed one by one
   const step = shown && runs.find(r => r.id === shown.run)?.steps.find(s => s.key === shown.key)
   const name = ({ type, value }) => type === "agent" ? settings.agents.find(a => a.slug === value)?.name ?? value
-    : type === "action" ? settings.actions.find(a => a.name === value)?.label ?? value : type === "tojson" || TYPES[type].family === "text" ? TYPES[type].label : `${TYPES[type].label} ${value}`
+    : type === "action" ? settings.actions.find(a => a.name === value)?.label ?? value : type === "call" ? calledOf(value)?.name ?? t("Removed") : type === "tojson" || TYPES[type].family === "text" ? TYPES[type].label : `${TYPES[type].label} ${value}`
   const again = (run, node, { type, off }, failed) => failed > 0 && !off && OUTSIDE.includes(type) && ["failed", "running"].includes(run.status)
     && <button className="btn btn-xs" title={t("Only what failed, with the same input")} onClick={() => retry(run.id, node)}>{t("Retry")}</button>
   const one = (run, step, label) => <span key={step.key} title={step.error}><button className="link" onClick={() => setShown({ run: run.id, key: step.key })}>{label}</button>
@@ -346,10 +348,11 @@ export function App() {
       versions.set(id, workflow.version)
       patch(id, current => ({ ...savedState(workflow), errors: [], notice: null,
         ...(!quiet && current.name === target.name && { name: workflow.name }) }))
+      if (isCalled(target) || calledOf(String(id)) || target.nodes.some(n => n.type === "call")) await readGroups().catch(() => {})
       return id
     } catch (error) {
       // By itself, only what is worth stopping for: a workflow that is on and not complete yet waits, with its dot.
-      if (!quiet || error.status === 409) patch(id, { errors: error.errors, notice: { text: error.message, conflict: error.status === 409 } })
+      if (!quiet || [400, 409].includes(error.status)) patch(id, { errors: error.errors, notice: { text: error.message, conflict: error.status === 409 } })
       else if (!error.status || error.status >= 500) setTimeout(() => { saving.current.tried.delete(id); setTabs(all => [...all]) }, 5000) // the server is away: later
     } finally {
       if (!quiet) setBusy(false)
@@ -399,7 +402,7 @@ export function App() {
   }
   const destroy = target => confirm(t("Delete “{name}”?", { name: target.name })) && attempt(async () => {
     if (target.group) { await api(`groups/${target.group}`, "DELETE"); await readGroups() }
-    else if (!isNew(target)) await api(`workflows/${target.id}`, "DELETE")
+    else if (!isNew(target)) { await api(`workflows/${target.id}`, "DELETE"); await readGroups() }
     setTabs(all => all.filter(t => t.id !== target.id))
     setActive(null)
   })
@@ -446,7 +449,7 @@ export function App() {
   const launchRef = useRef(launch)
   launchRef.current = launch
   const openMenu = (x, y, from = null) => setMenu({ x, y, from })
-  const families = useMemo(() => catalog(settings, !!tab?.group), [offer, !!tab?.group])
+  const families = useMemo(() => catalog(settings, !!tab?.group, tab?.id), [offer, tab?.id])
   const made = useMemo(() => readyMade(settings).filter(item => !tab?.group || TYPES[item.type].family !== "trigger"), [offer, !!tab?.group])
   // A cable dropped on nothing only offers what it can link.
   const fits = ({ type, value }) => !menu?.from || (menu.from.type === "source" ? type === "tojson" || Object.keys(inputsOf({ type, data: { value } })).length > 0 : firstOutput(type, value) !== undefined)
@@ -541,7 +544,7 @@ export function App() {
   // An empty graph has nothing to fit: without a first view, the first node added would jump to the center.
   if (tab && !tab.nodes.length) views.current[tab.id] ??= { x: 0, y: 0, zoom: 1 }
   // What the runs and the cards depend on: neither the places of the nodes nor their texts, so that moving or typing only draws one node again.
-  const shape = tab && JSON.stringify([tab.nodes.map(({ id, type, data }) => [id, type, data.off, ["linked", "collect"].includes(type) && data.value]), tab.edges.map(e => e.id)])
+  const shape = tab && JSON.stringify([tab.nodes.map(({ id, type, data }) => [id, type, data.off, ["linked", "call", "collect"].includes(type) && data.value]), tab.edges.map(e => e.id)])
   const known = useSame(tab && variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), settings.signals, monitoring.rules))
   const errors = useSame(tab?.errors)
   // What a node or a cable shows comes from the last run that could reach it.
@@ -553,7 +556,7 @@ export function App() {
     return { passed, lastFor: id => runs.find(r => r.steps.some(s => isWithin(s.node_id, id)) || [...reached(r.source).nodes].some(n => isWithin(n, id))) }
   }, [shape, runs, offer])
   const editor = useMemo(() => tab && {
-    own: tab.id, inGroup: !!tab.group, openGroup: value => openRef.current(`group-${value}`), unlink: id => patch(tab.id, t => detach(t.nodes, t.edges, n => n.id === id)), agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, shared, saveShared, busy, launch: (...args) => launchRef.current(...args),
+    own: tab.id, inGroup: !!tab.group, openGroup: value => openRef.current(`group-${value}`), openWorkflow: value => openRef.current(Number(value)), unlink: id => patch(tab.id, t => detach(t.nodes, t.edges, n => n.id === id)), agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, shared, saveShared, busy, launch: (...args) => launchRef.current(...args),
     // By the first of its outputs that leads somewhere.
     leaves: (id, type, value) => Object.keys(outputsOf(type, value)).find(o => tab.edges.some(e => e.source === id && (e.sourceHandle ?? "") === o)) ?? firstOutput(type, value),
     known, errors,
@@ -582,7 +585,7 @@ export function App() {
   const shown = useMemo(() => touch ? tab?.nodes.map(n => ({ ...n, draggable: n.selected ?? false })) : tab?.nodes, [touch, tab?.nodes])
   const chosen = touch && tab ? tab.nodes.filter(n => n.selected) : []
   const start = touch && tab?.nodes.length ? [tab.nodes.reduce((a, b) => b.position.x < a.position.x ? b : a)] : undefined
-  const together = !touch && tab && !tab.group ? groupable(tab.nodes, tab.edges) : null, uses = tab?.group ? groupOf(String(tab.group))?.workflows ?? [] : []
+  const together = !touch && tab && !tab.group ? groupable(tab.nodes, tab.edges) : null, called = !!tab && !tab.group && isCalled(tab), uses = (tab?.group ? groupOf(String(tab.group)) : tab && calledOf(String(tab.id)))?.workflows ?? []
   const general = tab?.errors.filter(e => !e.node) ?? []
   const next = tab?.triggers.map(t => t.next_at).filter(Boolean).sort((a, b) => new Date(a) - new Date(b))[0]
   return (
@@ -608,7 +611,7 @@ export function App() {
               <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Tidy up")} title={t("Tidy up")} disabled={!tab.nodes.length} onClick={tidy}><Icon name="tidy" /></button>
               <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Undo")} title={t("Undo (Ctrl+Z)")} disabled={!canUndo(tab)} onClick={() => step(tab.id, undo)}><Icon name="undo" /></button>
               <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Redo")} title={t("Redo (Ctrl+Shift+Z)")} disabled={!canRedo(tab)} onClick={() => step(tab.id, redo)}><Icon name="redo" /></button><span className="flex-1" /></>}
-          {tab.group ? <Uses names={uses} /> : <label className="label">
+          {tab.group || called ? <Uses names={uses} /> : <label className="label">
             <input type="checkbox" className="toggle toggle-success toggle-sm" checked={tab.enabled} disabled={busy || !canSave(tab)}
               aria-label={t("On")} onChange={() => save(tab, !tab.enabled)} />{!touch && t("On")}</label>}
           <button className={`btn btn-primary ${touch ? "btn-square" : "btn-sm"}`} aria-label={t("Save")} title={tab.nodes.length ? undefined : t("An empty workflow is not saved")} disabled={busy || !canSave(tab) || !isDirty(tab)} onClick={() => save(tab)}>{touch ? "✓" : t("Save")}</button>

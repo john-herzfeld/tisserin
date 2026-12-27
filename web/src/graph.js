@@ -13,6 +13,7 @@ export const FAMILIES = {
   values: { label: t("Values"), color: "var(--family-values)" },
   text: { label: t("Text"), color: "var(--family-text)" },
   group: { label: t("Group"), color: "var(--family-group)" },
+  called: { label: t("Workflow"), color: "var(--family-group)" },
 }
 /** Their nodes are chosen in the node itself: what a user declares goes there. */
 export const isRole = family => ["trigger", "source", "actionable"].includes(family)
@@ -56,6 +57,9 @@ export const TYPES = {
   linked: { label: t("Group"), family: "group", inputs: {} },
   input: { label: t("Input"), family: "group", inputs: {} },
   output: { label: t("Output"), family: "group", inputs: { "": [t("Data"), "data-trigger"] } },
+  in: { label: t("In"), family: "called", inputs: {} },
+  out: { label: t("Out"), family: "called", inputs: { "": [t("Data"), "data-trigger"] } },
+  call: { label: t("Workflow"), family: "called", inputs: ACTIVATED },
   union: { label: t("Union"), family: "flow", inputs: { trigger: [t("Trigger"), "data-trigger"], aggregate: [t("Data"), "data"] } },
   if: { label: t("If"), family: "flow", inputs: { "": [t("Data"), "data-trigger"], value: [t("Value"), "data"] } },
   foreach: { label: t("For Each"), family: "flow", inputs: { "": [t("List"), "data-trigger"] } },
@@ -83,6 +87,11 @@ export const fieldName = name => name === "text" ? t("Text") : name.replaceAll("
 export const SET = "set."
 export const actionOf = value => settings.actions.find(a => a.name === value)
 export const groupOf = value => settings.groups.find(g => String(g.id) === value)
+/** A workflow that others can call: { id, name, ready, workflows, nodes, start, inputs, outputs }. */
+export const calledOf = value => settings.calls.find(c => String(c.id) === value)
+/** The nodes with a single field: the name of a socket. */
+export const isDoor = type => ["input", "output", "in", "out"].includes(type)
+const OUT = "out."
 /** The sockets of a linked group: { id: label }, from top to bottom. */
 const socketsOf = (type, group) => Object.fromEntries((group?.graph.nodes ?? []).filter(n => n.type === type)
   .sort((a, b) => (group.layout?.[a.id]?.y ?? 0) - (group.layout?.[b.id]?.y ?? 0)).map(n => [n.id, n.value || TYPES[type].label]))
@@ -111,6 +120,10 @@ export function inputsOf({ type, data }) {
       ...Object.fromEntries((form?.filter(isTyped) ?? fields.map(name => ({ name, label: fieldName(name) }))).map(f => [SET + f.name, [f.label, "data"]])) }
   }
   if (isQuery(type)) return { ...TYPES[type].inputs, ...Object.fromEntries(placeholders(data?.params?.sql).map(name => [SET + name, [name, "data"]])) }
+  if (type === "call") {
+    const { start, inputs = [] } = calledOf(data?.value) ?? {}
+    return { "": [start || t("In"), "data-trigger"], ...Object.fromEntries(inputs.map(i => [SET + i.id, [i.name || t("In"), "data"]])) }
+  }
   if (type === "linked") {
     const group = groupOf(data?.value)
     return Object.fromEntries(Object.entries(socketsOf("input", group)).map(([id, label]) => [id, [label, kindBehind(group, id)]]))
@@ -123,7 +136,7 @@ const isSingle = ({ type, data }, handle) => type === "linked" ? !!groupOf(data.
 
 export const GRAFANA = "grafana"
 export const FOLDER = "folder:"
-export const outputsOf = (type, value) => ({ note: {}, output: {}, linked: type === "linked" ? socketsOf("output", groupOf(value)) : null, alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, failure: { ...value !== ANY && { finished: t("Finished"), succeeded: t("Succeeded") }, failed: t("Failed"), recovered: t("Works again") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
+export const outputsOf = (type, value) => ({ note: {}, output: {}, out: {}, call: type === "call" ? { ...Object.fromEntries((calledOf(value)?.outputs ?? []).map(o => [OUT + o.id, o.name || t("Out")])), failed: t("Failed") } : null, linked: type === "linked" ? socketsOf("output", groupOf(value)) : null, alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, failure: { ...value !== ANY && { finished: t("Finished"), succeeded: t("Succeeded") }, failed: t("Failed"), recovered: t("Works again") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
 export const firstOutput = (type, value) => Object.keys(outputsOf(type, value))[0]
 export const isData = type => ["prompt", "text", "integer", "json", "schema", "logs", "metric", "dbread"].includes(type)
 export const appOf = name => name.split(".")[0]
@@ -198,17 +211,18 @@ export function kindsOf(role, { agents, signals, actions }) {
 export const kindOf = (type, value) => ["signal", "agent", "action", "dbread", "dbwrite"].includes(type) ? `${type}:${value}` : type
 
 /** What the add menu offers: [title, items]. */
-export function catalog(tools, inGroup = false) {
+export function catalog(tools, inGroup = false, own = null) {
   const simple = (...types) => types.map(type => ({ type, value: "", label: TYPES[type].label }))
   const set = (type, value) => ({ type, value, label: TYPES[type].label })
   const role = (type, hint) => !(inGroup && type === "trigger") && kindsOf(type, tools).length ? [{ ...set(type, ""), hint }] : []
   return [
     [t("Connect"), [...role("trigger", t("when…")), ...role("source", t("read…")), ...role("actionable", t("do…"))]],
     [t("Write"), simple("prompt", "text", "json", "schema", "note")],
-    [t("Flow"), [set("if", "is"), set("foreach", ""), set("collect", "items"), ...simple("union", "preview")]],
+    [t("Flow"), [set("if", "is"), set("foreach", ""), set("collect", "items"), ...simple("union", "preview", ...inGroup ? [] : ["in", "out"])]],
     [t("Values"), [set("integer", "0"), set("math", "add"), set("bool", ""), set("keyvalue", "get"), set("tojson", "1")]],
     [t("Text"), [set("split", "first"), set("strip", "both"), set("replace", ""), set("contains", ""), set("length", "characters"), set("count", "")]],
     [inGroup ? t("Group") : t("Groups"), inGroup ? simple("input", "output") : settings.groups.map(g => ({ type: "linked", value: String(g.id), label: g.name }))],
+    ...inGroup ? [] : [[t("Workflows"), settings.calls.filter(c => c.id !== own).map(c => ({ type: "call", value: String(c.id), label: c.name }))]],
   ]
 }
 /** What a search also finds: a node with its choice already made. */

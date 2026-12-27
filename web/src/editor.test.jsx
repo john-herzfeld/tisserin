@@ -69,6 +69,7 @@ globalThis.fetch = async (url, { method, body }) => {
   }
   if (path === "groups" && method === "POST") { server.groups.push({ id: 5, version: 1, workflows: [], ...data }); return json(201, { id: 5 }) }
   if (path === "groups") return json(200, server.groups)
+  if (path === "calls") return json(200, server.calls)
   if (path.startsWith("groups/")) { const found = server.groups.find(g => path === `groups/${g.id}`); Object.assign(found, data, { version: found.version + 1 }); return { ...json(204), ok: true } }
   if (path === "grafana") return server.grafana
   if (path === "events") return json(200, server.events)
@@ -142,7 +143,7 @@ beforeEach(async () => {
   localStorage.clear()
   calls = []
   const rule = (name, folder, count) => ({ name, title: `Rule ${name}`, folder, count, help: "", firing: [], labels: ["host"] })
-  server = { groups: [], runs: [], events: { problems: {}, events: [] }, grafana: json(200, [rule("ram", "machines", 2), rule("cpu", "machines", 0), rule("échec", "jobs", 0)]), workflows: [
+  server = { groups: [], calls: [], runs: [], events: { problems: {}, events: [] }, grafana: json(200, [rule("ram", "machines", 2), rule("cpu", "machines", 0), rule("échec", "jobs", 0)]), workflows: [
     { id: 1, name: "News", version: 3, enabled: false, triggers: [], graph: GRAPH },
     { id: 2, name: "Other", version: 1, enabled: true, triggers: [], graph: { nodes: [], edges: [] } }] }
 })
@@ -1391,6 +1392,31 @@ test("a group: made from nodes, linked, edited for all, and unlinked", async () 
   assert.deepEqual([path, body.name, body.version], ["groups/5", "Sums", 1])
   assert.ok(button("Save").disabled)
   settings.groups = []
+})
+
+test("a workflow made to be called, and the one that calls it", async () => {
+  server.calls = [{ id: 7, name: "Fix it", ready: true, workflows: ["News"], start: "Problem", inputs: [{ id: "r", name: "Place" }], outputs: [{ id: "o", name: "Report" }], nodes: [{ type: "agent", value: "a1" }] }]
+  server.workflows.push({ id: 7, name: "Fix it", version: 1, enabled: true, triggers: [], graph: { nodes: [{ id: "i", type: "in", value: "Problem" }, { id: "r", type: "in", value: "Place" }, { id: "a", type: "agent", value: "a1" }, { id: "o", type: "out", value: "Report" }], edges: [{ source: "i", target: "a" }, { source: "a", target: "o" }] } })
+  await mount()
+  await click(button("News"))
+  await addNode("Workflows", "Fix it")
+  const node = all("[data-node]").at(-1)
+  assert.match(node.textContent, /Fix it.*Report.*Failed.*Problem.*Place/s)
+  assert.equal(node.querySelectorAll(".node-held svg").length, 1)
+  await click(button("Save"))
+  assert.deepEqual([saves().at(-1).graph.nodes.at(-1).type, saves().at(-1).graph.nodes.at(-1).value], ["call", "7"])
+  const call = { id: "x", type: "call", data: { value: "7" } }, a = { id: "a", type: "agent", data: { value: "a1" } }
+  assert.ok(canConnect({ source: "x", target: "a", sourceHandle: "out.o" }, [call, a], []) && canConnect({ source: "a", target: "x", targetHandle: "set.r" }, [call, a], []))
+  assert.ok(!canConnect({ source: "x", target: "a", sourceHandle: "out.gone" }, [call, a], []))
+
+  await click(button("Open the workflow"))
+  assert.equal(document.querySelector("[aria-label='Name of the workflow']").value, "Fix it")
+  assert.ok(!document.querySelector("[aria-label=On]") && button("Delete").disabled, "no switch, and it is used")
+  assert.equal(document.querySelector("[aria-label='Workflows that use it: 1']").title, "News")
+  assert.deepEqual(all("[data-node] [aria-label=Name]").map(i => i.value), ["Problem", "Place", "Report"])
+  await rightClick()
+  assert.ok(!document.querySelector('.add-menu [aria-label="Workflows"]'), "not itself")
+  settings.calls = []
 })
 
 test("nodes that cannot work here are not offered", async () => {

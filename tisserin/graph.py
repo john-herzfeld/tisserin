@@ -16,9 +16,9 @@ from .i18n import t
 from .texts import MAX_BYTES, placeholders
 
 TIMES, ACTIONABLE = ("cron", "date"), ("agent", "action")
-ENDS = (*ACTIONABLE, "dbwrite", "preview")  # what a workflow may lead to
+ENDS = (*ACTIONABLE, "dbwrite", "preview", "call", "out")  # what a workflow may lead to
 READ = ("logs", "metric", "dbread")  # read elsewhere, when the run needs it
-FIELDS = ("action", "dbread", "dbwrite")  # a cable can bring each of their fields, on a socket "set.…"
+FIELDS = ("action", "dbread", "dbwrite", "call")  # a cable can bring each of their fields, on a socket "set.…"
 DATA = ("prompt", "text", "integer", "json", "schema", *READ)
 DRAFTS = ("trigger", "source", "actionable")  # just added in the editor: become another type once chosen
 CONDITIONS = ("is", "is-not", "contains", "contains-not", "greater", "less", "empty", "empty-not", "number", "digits", "letters", "alphanumeric", "ascii", "json")
@@ -39,10 +39,11 @@ OUTPUTS = {"alert": (FIRING, RESOLVED), "event": (START, END), "failure": (FINIS
 FAILURE_FIELDS = ("workflow", "status", "step", "error", "url", "run")
 RETRY = "tisserin.retry"  # the action that does again what failed in the run that started this one
 EVENT_FIELDS = ("title", "category", "place", "start", "end", "calendar", "guests", "url", "description")
+CALL_OUT = "out."  # the outputs of a "call": one for each "out" of the workflow, and "failed"
 SET = "set."  # the socket of a field of an action: "set.subject"
 BRANCHES = ("true", "false")  # the outputs of an "if": one of them in each run
 # A cable starts the node it reaches, except on "aggregate", "key", "value", "find"…, which only bring data.
-INPUTS = {**{kind: () for kind in (*TIMES, "button", "event", "failure", "signal", "alert", "kafka", "dbrows", "note", "linked", "input")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable", "output")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
+INPUTS = {**{kind: () for kind in (*TIMES, "button", "event", "failure", "signal", "alert", "kafka", "dbrows", "note", "linked", "input", "in")}, **{kind: ("",) for kind in (*DATA, *ACTIONABLE, "foreach", "collect", "preview", "source", "actionable", "output", "call", "out")}, "trigger": (), "union": ("trigger", "aggregate"), "bool": ("", "value")}
 ONLY_DATA = re.compile(r"aggregate|value|key\d*|separator|number|characters|find|with|set\..+")
 SINGLE = re.compile(r"(key|value)\d*|separator|number|characters|find|with|set\..+")  # sockets that take one cable
 # A node starts again for every cable that reaches it: without a limit, chained diamonds would explode.
@@ -52,13 +53,14 @@ class Node(BaseModel):
     """A node does one thing and is set with one value; anything richer is assembled."""
     id: str = Field(pattern=r"^[A-Za-z0-9-]{1,40}$")
     type: Literal["signal", "alert", "kafka", "dbrows", "dbread", "dbwrite", "cron", "date", "button", "event", "failure", "agent", "action", "prompt", "text", "integer", "json", "schema", "logs", "metric", "union", "foreach", "collect", "if", "math", "bool", "keyvalue", "tojson", "preview",
-                  "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable", *DRAWN]
+                  "split", "strip", "replace", "contains", "length", "count", "trigger", "source", "actionable", "in", "out", "call", *DRAWN]
     # signal, agent, action: its name; alert: a Grafana rule, or "folder:<title>"; kafka: the topic; cron: the expression; date: YYYY-MM-DDTHH:MM;
     # failure: the number of a workflow, or "any";
     # event: <calendar>/<uid>, <calendar>/category:<name>, or a whole <calendar>;
     # prompt, text, json: the text; integer: the number; button: nothing; schema: a JSON Schema; logs: LogQL; metric: PromQL; foreach: how many items at most, empty for no limit; collect: "items", "trigger", or minutes; if: one of CONDITIONS; math: one of MATH;
     # keyvalue: "get", "set" or "remove"; tojson: the numbers of its pairs, "1,2"; split, strip…: see TEXT, "case" being case sensitive.
     # dbrows, dbread, dbwrite: a database.
+    # in, out: the name of an entrance or an exit of a workflow that others call; call: the number of the workflow.
     # note: its text; linked: the number of a group; input, output: the name of a socket of the group they are in.
     value: str = Field("", max_length=100_000)
     # if: "field" of the start to test instead of the data, and "value"; math: "value"; logs: "minutes", and "count", "source" for how many lines each source wrote instead of the lines; event: "before", in minutes; kafka: {field: path in the message};
@@ -120,7 +122,9 @@ class Node(BaseModel):
     def outputs(self) -> tuple[str, ...]:
         if self.type == "failure" and self.value == ANY:
             return FAILED, RECOVERED  # every run of every workflow would be too much
-        return () if self.type in ("note", "linked", "output") else BRANCHES if self.type == "if" else OUTPUTS.get(self.type, ("",))
+        if self.type == "call":
+            return (FAILED,)  # and one for each exit of the workflow: see calls.py
+        return () if self.type in ("note", "linked", "output", "out") else BRANCHES if self.type == "if" else OUTPUTS.get(self.type, ("",))
 
     @property
     def calendar(self) -> str:
@@ -194,7 +198,14 @@ class Graph(BaseModel):
 
     def static(self, node: Node) -> bool:
         """Data nothing starts: available at any time, but it starts nothing."""
-        return node.type in DATA and not self.inputs(node.id)
+        return node.type in DATA and not self.inputs(node.id) or node.type == "in" and node.id != self.entry()
+
+    def entry(self) -> str | None:
+        """The "in" that starts the workflow: the first whose cable starts something. The others only bring data."""
+        entrances = [n.id for n in self.nodes if n.type == "in"]
+        firing = [e for e in self.edges if e.fires and e.source in entrances] if len(entrances) > 1 else []
+        starting = {e.source for e in firing if self.node(e.target).type != "tojson"} or {e.source for e in firing}
+        return next((i for i in entrances if i in starting), entrances[0] if entrances else None)
 
     def gathers(self, node: Node) -> bool:
         """Does it wait for all its cables? An action or a query does when one brings a field."""
@@ -229,12 +240,12 @@ class Graph(BaseModel):
         for node in self.nodes:
             if node.type in OUTPUTS:
                 found += [(node, name) for name in sorted({e.output for e in self.edges if e.source == node.id})]
-            elif node.type in ("signal", "kafka", "dbrows", "button", *TIMES) or node.type == "collect" and node.value != ITEMS or node.type == "agent" and not self.inputs(node.id):
+            elif node.type in ("signal", "kafka", "dbrows", "button", *TIMES) or node.type == "in" and node.id == self.entry() or node.type == "collect" and node.value != ITEMS or node.type == "agent" and not self.inputs(node.id):
                 found.append((node, ""))
         return found
 
 
-ORDER = {"prompt": 0, "text": 2, "integer": 2, "button": 5, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "dbrows": 3, "event": 3, "failure": 3, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "bool": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "dbread": 4, "dbwrite": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
+ORDER = {"prompt": 0, "text": 2, "integer": 2, "button": 5, "union": 1, "json": 2, "schema": 2, "signal": 3, "alert": 3, "kafka": 3, "dbrows": 3, "event": 3, "failure": 3, "in": 3, "call": 4, "out": 2, "collect": 3, "foreach": 2, "keyvalue": 2, "tojson": 2, "math": 2, "bool": 2, "if": 2, "preview": 2, "logs": 4, "metric": 4, "dbread": 4, "dbwrite": 4, "agent": 4, "action": 4, "cron": 5, "date": 5, **dict.fromkeys(TEXT, 2)}
 
 
 def merge(parts: list[tuple[Node, str]]) -> str:
@@ -507,8 +518,8 @@ def assembled(drawing: Graph, groups: dict[str, Graph]) -> Graph:
 
 def group_error(content: Graph) -> str | None:
     """Refused in a group, even unused."""
-    if any(n.type in ("linked", "trigger") or n.type not in (*DRAWN, *DRAFTS) and not INPUTS.get(n.type, ("",)) for n in content.nodes):
-        return t("A group holds neither a trigger nor another group.")
+    if any(n.type in ("linked", "trigger", "call", "out") or n.type not in (*DRAWN, *DRAFTS) and not INPUTS.get(n.type, ("",)) for n in content.nodes):
+        return t("A group holds neither a trigger, another group, nor a called workflow.")
     if any(INSIDE in n.id for n in content.nodes):
         return t("The id of a node is too long.")
     return next(iter(structure_errors(content)), None)
@@ -526,7 +537,9 @@ def structure_errors(graph: Graph) -> list[str]:
             return [t("A cable leads to a missing node.")]
         source, target = nodes[edge.source], nodes[edge.target]
         gone = target.type == "action" and target.value not in config.ACTIONS and edge.input.startswith(SET)  # a plug-in taken away: its cables stay
-        if edge.input not in target.inputs and not gone or edge.output not in source.outputs:
+        taken = edge.input in target.inputs or target.type == "call" and edge.input.startswith(SET)
+        given = edge.output in source.outputs or source.type == "call" and edge.output.startswith(CALL_OUT)
+        if not taken and not gone or not given:
             return [t("A cable cannot go from {source} to {target}.", source=source.type, target=target.type)]
     single = [(e.target, e.input) for e in graph.edges if SINGLE.fullmatch(e.input)]
     if len(set(single)) != len(single):
@@ -582,6 +595,8 @@ def value_error(node: Node) -> str | None:
         except ValueError:
             return t("Invalid duration.")
     if node.type == "failure" and not re.fullmatch(rf"{ANY}|\d{{1,18}}", node.value):
+        return t("Choose a workflow.")
+    if node.type == "call" and not re.fullmatch(r"\d{1,18}", node.value):
         return t("Choose a workflow.")
     if node.type == "agent" and not (SLUG.fullmatch(node.value) and node.value in config.AGENTS):
         return t("Choose an agent.")
@@ -675,7 +690,15 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
     reached = set().union(*(path for (node, _), path in zip(sources, paths) if node.type != "collect"))
     for _ in graph.nodes:  # a "collect" starts nothing when nothing reaches it
         reached = reached.union(*(path for (node, _), path in zip(sources, paths) if node.type == "collect" and node.id in reached))
+    called = any(n.type == "in" for n in graph.nodes)
+    for node, _ in sources if called else []:
+        if node.type == "collect" and not node.off:
+            add(node, t("A called workflow cannot wait here: nothing would come back."))
+        elif node.type != "in" and not node.off:
+            add(node, t("With an In, nothing else starts this workflow."))
     for node in graph.nodes:
+        if node.type == "out" and not called:
+            add(node, t("Needs an In."))
         if node.type == "action" and node.value == RETRY and not node.off and not any(n.type == "failure" for n in graph.nodes):
             add(node, t("Needs a Workflow trigger."))
         if node.type in DRAFTS and not node.off:
@@ -696,10 +719,10 @@ def activation_errors(graph: Graph, known: set[tuple[str, str]] = frozenset()) -
             add(node, t("Output not connected."))
         if graph.static(node):
             if any(e.fires and graph.node(e.target).type != "tojson" for e in outgoing):
-                add(node, t("Nothing starts it."))
+                add(node, t("Another In already starts this workflow: this one only brings data.") if node.type == "in" else t("Nothing starts it."))
         elif node.type == "union" and not any(e.fires for e in inputs):
             add(node, t("Missing trigger."))
-        elif node.type in ("tojson", "foreach", "collect", "preview") and not inputs or node.type in ("action", "dbwrite", "if", "math", "bool", "keyvalue", *TEXT) and not any(e.fires for e in inputs) or node.type == "dbread" and inputs and not any(e.fires for e in inputs):
+        elif node.type in ("tojson", "foreach", "collect", "preview", "out") and not inputs or node.type in ("action", "call", "dbwrite", "if", "math", "bool", "keyvalue", *TEXT) and not any(e.fires for e in inputs) or node.type == "dbread" and inputs and not any(e.fires for e in inputs):
             add(node, t("Input not connected."))
         elif node.type == "collect" and node.value == ON_TRIGGER and {e.input for e in inputs} != {"", NOW}:
             add(node, t("Missing trigger.") if any(e.input == "" for e in inputs) else t("Input not connected."))
