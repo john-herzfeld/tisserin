@@ -312,10 +312,16 @@ export const fromFlow = (nodes, edges) => ({
 // The order of the keys sent by the server does not count, nor the default values it omits.
 const sorted = value => value && typeof value === "object"
   ? Object.entries(value).map(([key, inner]) => [key, sorted(inner)]).sort() : value
-export const signature = (name, { nodes, edges }) => {
-  const { graph, layout } = fromFlow(nodes, edges)
-  return JSON.stringify([name, graph.nodes.map(n => [sorted(n), sorted(layout[n.id])]), graph.edges.map(sorted)])
+// A node or a cable that changes is a new object: the others are not read again.
+const signed = new WeakMap()
+function sign(item, read) {
+  if (!signed.has(item)) signed.set(item, JSON.stringify(read(item)))
+  return signed.get(item)
 }
+const signNode = node => { const { graph, layout } = fromFlow([node], []); return [sorted(graph.nodes[0]), sorted(layout[node.id])] }
+const signEdge = edge => sorted(fromFlow([], [edge]).graph.edges[0])
+export const signature = (name, { nodes, edges }) =>
+  `${JSON.stringify(name)}[${nodes.map(n => sign(n, signNode))}][${edges.map(e => sign(e, signEdge))}]`
 
 function leadsTo(edges, from, to) {
   const seen = new Set(), todo = [from]

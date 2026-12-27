@@ -2,7 +2,7 @@ import { Background, BackgroundVariant, Controls, NodeToolbar, Panel, Position, 
 import "@xyflow/react/dist/style.css"
 import "./editor.css"
 import { createPortal } from "react-dom"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { api, when } from "./api.js"
 import { cableUnder, edgeTypes } from "./cable.jsx"
 import { arrange, become, cableKind, CABLES, cableTo, canConnect, catalog, firstOutput, fromFlow, groupOf, inputsOf, isQuery, link, NOTE, reach, ready as readyMade, signature, through, toFlow, TYPES, variables } from "./graph.js"
@@ -117,7 +117,8 @@ function Step({ run, step, name, close }) {
     </div>, document.body)
 }
 
-function Runs({ runs, cancel, retry }) {
+/** offer: only there to draw it again when the names may have changed. */
+const Runs = memo(function Runs({ runs, cancel, retry }) {
   const [shown, setShown] = useState(null) // { run, key }
   const [opened, setOpened] = useState(null) // the node whose steps are listed one by one
   const step = shown && runs.find(r => r.id === shown.run)?.steps.find(s => s.key === shown.key)
@@ -149,6 +150,13 @@ function Runs({ runs, cancel, retry }) {
       {step && <Step run={shown.run} step={step} name={name(step)} close={() => setShown(null)} />}
     </div></div>
   )
+})
+
+/** The same object as before while what it holds is the same. */
+function useSame(value) {
+  const kept = useRef(value)
+  if (kept.current !== value && JSON.stringify(kept.current) !== JSON.stringify(value)) kept.current = value
+  return kept.current
 }
 
 export function App() {
@@ -249,7 +257,7 @@ export function App() {
   // The runs of the tab shown, every 5 s.
   const loadRuns = useCallback(async id => {
     const latest = await api(`workflows/${id}/runs`).catch(() => null)
-    if (latest) setRuns(current => current.workflow === id ? Object.assign(latest, { workflow: id }) : current)
+    if (latest) setRuns(current => current.workflow !== id || JSON.stringify(current) === JSON.stringify(latest) ? current : Object.assign(latest, { workflow: id }))
   }, [])
   useEffect(() => {
     setRuns(Object.assign([], { workflow: active }))
@@ -353,10 +361,10 @@ export function App() {
     patch(target.id, await fetchTab(target.id))
     setOffer(n => n + 1)
   })
-  const retry = (id, node) => attempt(async () => {
+  const retry = useCallback((id, node) => attempt(async () => {
     await api(`runs/${id}/retry`, "POST", { node })
-    await loadRuns(tab.id)
-  })
+    await loadRuns(active)
+  }), [attempt, loadRuns, active])
   const act = async action => {
     setBusy(true)
     await attempt(action)
@@ -374,10 +382,10 @@ export function App() {
     }
   })
   const retryAll = run => act(() => Promise.all(run.nodes.map(node => api(`runs/${run.id}/retry`, "POST", { node }))))
-  const cancel = id => attempt(async () => {
+  const cancel = useCallback(id => attempt(async () => {
     await api(`runs/${id}/cancel`, "POST")
     await loadRuns(active)
-  })
+  }), [attempt, loadRuns, active])
   const launch = async (node, output = "") => {
     const id = isDirty(tab) ? await save(tab) : tab.id
     if (!id) return
@@ -389,6 +397,8 @@ export function App() {
       patch(id, { errors: error.errors, notice: { text: error.message } })
     }
   }
+  const launchRef = useRef(launch)
+  launchRef.current = launch
   const openMenu = (x, y, from = null) => setMenu({ x, y, from })
   const families = useMemo(() => catalog(settings, !!tab?.group), [offer, !!tab?.group])
   const made = useMemo(() => readyMade(settings).filter(item => !tab?.group || TYPES[item.type].family !== "trigger"), [offer, !!tab?.group])
@@ -467,14 +477,27 @@ export function App() {
   }, [tab, busy, save, duplicate, patch, step])
   useEffect(() => { setMenu(null); setMore(false) }, [active])
 
-  const cables = useMemo(() => tab?.edges.map(e => ({
-    ...e, className: `cable-${cableKind(e, tab.nodes, tab.edges)} ${e.id === aimed ? "is-aimed" : ""}`, reconnectable: "target" })), [tab?.edges, tab?.nodes, aimed])
+  const drawn = useRef([]) // the cables as they were: those that did not change stay the same objects
+  const cables = useMemo(() => {
+    const before = new Map(drawn.current.map(c => [c.of, c.cable]))
+    const next = tab?.edges.map(e => {
+      const className = `cable-${cableKind(e, tab.nodes, tab.edges)} ${e.id === aimed ? "is-aimed" : ""}`, old = before.get(e)
+      return { of: e, cable: old?.className === className ? old : { ...e, className, reconnectable: "target" } }
+    }) ?? []
+    if (next.length !== drawn.current.length || next.some((c, i) => c.cable !== drawn.current[i].cable)) drawn.current = next
+    return drawn.current
+  }, [tab?.edges, tab?.nodes, aimed])
+  const cableList = useMemo(() => cables.map(c => c.cable), [cables])
   /** The cable under a node that can go on it. */
   const under = (node, dragged) => dragged.length > 1 ? null
     : cableUnder(canvas.current, node, new Set(tab.edges.filter(e => through(e, node, tab.nodes, tab.edges)).map(e => e.id)))
 
   // An empty graph has nothing to fit: without a first view, the first node added would jump to the center.
   if (tab && !tab.nodes.length) views.current[tab.id] ??= { x: 0, y: 0, zoom: 1 }
+  // What the runs and the cards depend on: neither the places of the nodes nor their texts, so that moving or typing only draws one node again.
+  const shape = tab && JSON.stringify([tab.nodes.map(({ id, type, data }) => [id, type, data.off, ["linked", "collect"].includes(type) && data.value]), tab.edges.map(e => e.id)])
+  const known = useSame(tab && variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), settings.signals, monitoring.rules))
+  const errors = useSame(tab?.errors)
   // What a node or a cable shows comes from the last run that could reach it.
   const { passed, lastFor } = useMemo(() => {
     const flat = tab && unfold(tab.nodes, tab.edges) // the nodes of a run are those the groups hold
@@ -482,10 +505,10 @@ export function App() {
     const passed = (id, cables = flat.edges.filter(e => e.via.includes(id)), run = runs.find(r => cables.some(c => reached(r.source).cables.has(c.id)))) =>
       [...new Set(cables.map(c => `${c.source}:${c.sourceHandle ?? ""}`))].reduce((sum, from) => sum + (run?.passed?.[from] ?? 0), 0)
     return { passed, lastFor: id => runs.find(r => r.steps.some(s => isWithin(s.node_id, id)) || [...reached(r.source).nodes].some(n => isWithin(n, id))) }
-  }, [tab?.nodes, tab?.edges, runs, offer])
+  }, [shape, runs, offer])
   const editor = useMemo(() => tab && {
-    own: tab.id, inGroup: !!tab.group, openGroup: value => open(`group-${value}`), unlink: id => patch(tab.id, t => detach(t.nodes, t.edges, n => n.id === id)), agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, schemas, saveSchema, busy, launch,
-    known: variables(tab.nodes.map(({ type, data }) => ({ type, value: data.value, params: data.params })), settings.signals, monitoring.rules), errors: tab.errors,
+    own: tab.id, inGroup: !!tab.group, openGroup: value => openRef.current(`group-${value}`), unlink: id => patch(tab.id, t => detach(t.nodes, t.edges, n => n.id === id)), agents: settings.agents, signals: settings.signals, actions: settings.actions, monitoring, schemas, saveSchema, busy, launch: (...args) => launchRef.current(...args),
+    known, errors,
     lastFor, steps: Object.fromEntries(tab.nodes.map(n => [n.id, progressOf(lastFor(n.id)?.steps.filter(s => isWithin(s.node_id, n.id)) ?? [])])),
     counts: Object.fromEntries(tab.edges.map(e => [e.id, passed(e.id)])),
     inputs: new Set(tab.edges.flatMap(e => [e.target, `${e.target}@${e.targetHandle ?? ""}`])),
@@ -500,7 +523,7 @@ export function App() {
     cut: id => patch(tab.id, t => ({ edges: t.edges.filter(e => e.id !== id) })),
     remove: id => patch(tab.id, t => ({
       nodes: t.nodes.filter(n => n.id !== id), edges: t.edges.filter(e => e.source !== id && e.target !== id) })),
-  }, [tab, runs, busy, monitoring, schemas, offer, open])
+  }, [tab?.id, shape, known, errors, passed, lastFor, busy, monitoring, schemas, saveSchema, offer, patch])
 
   const unselect = () => patch(tab.id, t => ({ nodes: t.nodes.map(n => ({ ...n, selected: false })), edges: t.edges.map(e => ({ ...e, selected: false })) }))
   const openAdd = () => {
@@ -558,7 +581,7 @@ export function App() {
             if (!touch) openMenu(event.clientX, event.clientY) // a long press is not a right click
           }}>
           <Editor.Provider value={editor}>
-            <ReactFlow key={tab.id} nodes={shown} edges={cables} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+            <ReactFlow key={tab.id} nodes={shown} edges={cableList} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
               onNodeDrag={(_, node, dragged) => setAimed(under(node, dragged))}
               onNodeDragStop={(_, node, dragged) => {
                 const id = under(node, dragged)
@@ -604,7 +627,7 @@ export function App() {
         </Editor.Provider>}
         {touch && more && <Sheet title={tab.name} close={() => setMore(false)}>
           {next && <p>{t("Next: {time}", { time: when(next) })}</p>}
-          {!tab.group && <Runs runs={runs} cancel={cancel} retry={retry} />}
+          {!tab.group && <Runs offer={offer} runs={runs} cancel={cancel} retry={retry} />}
           <div className="join w-full">
             <button className="btn join-item flex-1" disabled={!canUndo(tab)} onClick={() => step(tab.id, undo)}><Icon name="undo" />{t("Undo")}</button>
             <button className="btn join-item flex-1" disabled={!canRedo(tab)} onClick={() => step(tab.id, redo)}><Icon name="redo" />{t("Redo")}</button>
@@ -614,7 +637,7 @@ export function App() {
           <button className="btn btn-error btn-outline w-full" disabled={uses.length > 0} onClick={() => destroy(tab)}><Icon name="trash" />{tab.group ? t("Delete the group") : t("Delete the workflow")}</button>
         </Sheet>}
         {menu && <AddMenu x={menu.x} y={menu.y} families={offered} ready={made.filter(fits)} pick={add} close={() => setMenu(null)} />}
-        {!touch && !tab.group && <Runs runs={runs} cancel={cancel} retry={retry} />}
+        {!touch && !tab.group && <Runs offer={offer} runs={runs} cancel={cancel} retry={retry} />}
       </>}
     </div>
   )

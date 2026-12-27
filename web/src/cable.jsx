@@ -6,9 +6,14 @@ import { number } from "./progress.jsx"
 import { draw, labels, routes, unmoved } from "./routes.js"
 import { t } from "./settings.js"
 
-let known = { of: "", ways: {}, places: {}, boxes: [] }
+let seen = {}, known = { of: "", ways: {}, places: {}, boxes: [] }
 /** The way of every cable, found again when something moves. While a node is dragged, only of those it touches: all of them would be too slow. */
-function find(nodeLookup, edges) {
+function find(state, edges) {
+  // Every cable asks: the answer is the same until the nodes or the cables change.
+  if (seen.state !== state || seen.edges !== edges) seen = { state, edges, found: look(state.nodeLookup, edges) }
+  return seen.found
+}
+function look(nodeLookup, edges) {
   const boxes = [], sockets = {}
   let dragged = false
   for (const [id, { type, measured, dragging, internals: { positionAbsolute: { x, y }, handleBounds } }] of nodeLookup) {
@@ -34,8 +39,10 @@ function find(nodeLookup, edges) {
 function Cable({ id, selected, interactionWidth, ...ends }) {
   const { cut, counts } = useContext(Editor)
   const edges = useEdges()
-  const { ways, places } = useNodesStore(state => find(state.nodeLookup, edges))
-  const way = ways[id] ?? [[ends.sourceX, ends.sourceY], [ends.targetX, ends.targetY]], [x, y] = places[id] ?? way[0], count = counts[id]
+  // One by one: a cable is only drawn again when its own way changes.
+  const found = useNodesStore(state => find(state, edges).ways[id])
+  const placeX = useNodesStore(state => find(state, edges).places[id]?.[0]), placeY = useNodesStore(state => find(state, edges).places[id]?.[1])
+  const way = found ?? [[ends.sourceX, ends.sourceY], [ends.targetX, ends.targetY]], x = placeX ?? way[0][0], y = placeY ?? way[0][1], count = counts[id]
   return <>
     <BaseEdge id={id} path={draw(way)} interactionWidth={interactionWidth} />
     {count > 1 && !selected && <EdgeLabelRenderer><span className="cable-count" style={{ transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` }}>×{number(count)}</span></EdgeLabelRenderer>}
