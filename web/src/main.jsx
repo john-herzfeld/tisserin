@@ -37,6 +37,7 @@ function Login({ problem = "" }) {
   }
   return (
     <form onSubmit={submit} className="card bg-base-100 shadow-sm max-w-sm mx-auto mt-16"><div className="card-body">
+      <span role="img" aria-label="Tisserin" className="brand brand-full" />
       {settings.token && <input type="password" autoFocus autoComplete="current-password" className="input w-full" aria-label={t("Token")} placeholder={t("Token")}
         value={token} onChange={event => setToken(event.target.value)} />}
       {error && <p role="alert" className="text-error">{error}</p>}

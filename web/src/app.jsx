@@ -595,7 +595,7 @@ export function App() {
     starts: one.nodes.filter(n => n.type === "in" || TYPES[n.type].family === "trigger").map(n => ({ type: n.type, value: n.data.value })) })) : []
   return (
     <div className={touch && tab ? "planner-full" : "space-y-4"}>
-      {!(touch && tab) && <header className="app-bar"><img src="icon.svg" alt="" className="size-6" /><b>Tisserin</b><nav>
+      {!(touch && tab) && <header className="app-bar"><span className="brand size-8" /><b>Tisserin</b><nav>
         <button aria-current={active === SETTINGS ? undefined : "page"} onClick={() => setActive(null)}><Icon name="workflow" />Workflows</button>
         <button aria-current={active === SETTINGS ? "page" : undefined} onClick={() => setActive(SETTINGS)}><Icon name="settings" />{t("Settings")}</button></nav></header>}
       {failure && <div role="alert" className="alert alert-error">{failure}</div>}

@@ -138,7 +138,7 @@
 .app-bar button { display: flex; align-items: center; gap: 0.4rem; padding-inline: 0.75rem; border-block: 2px solid transparent; color: var(--calm); font-size: 0.875rem; cursor: pointer; }
 .app-bar button:hover { color: var(--color-base-content); }
 .app-bar [aria-current] { border-bottom-color: var(--color-primary); color: var(--color-base-content); font-weight: 500; }
-body:has(:is(.app-bar, .planner-full)) > header { display: none; }
+body:has(:is(.app-bar, .planner-full, .brand-full)) > header { display: none; }
 @media (max-width: 40rem) { .app-bar nav { margin-left: auto; } }
 
 /* With a finger: the editor takes the whole screen, and fields are 16 px, or iOS zooms as soon as one is entered. */
