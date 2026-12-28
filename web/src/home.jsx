@@ -4,6 +4,7 @@ import { FOLDER } from "./graph.js"
 import { Icon, iconOf } from "./icons.jsx"
 import { local, parseCron } from "./schedule.js"
 import { settings, t } from "./settings.js"
+import { useTouch } from "./touch.jsx"
 
 const STATUS = { running: t("Running"), done: t("Done"), failed: t("Failed"), cancelled: t("Cancelled") }
 const PAGE = 10 // workflows shown at once
@@ -40,8 +41,8 @@ function startsOf(starts) {
   return [...new Map((byItself.length ? byItself : [{ type: "button", value: "" }]).map(s => [startOf(s), iconOf(s.type)]))]
 }
 function Starts({ of }) {
-  const found = startsOf(of)
-  return <small className="home-starts" title={found.map(([text]) => text).join(", ")}>{found.slice(0, STARTS).map(([text, icon]) => <span key={text}><Icon name={icon} className="size-3.5 shrink-0" />{text}</span>)}{found.length > STARTS && `+${found.length - STARTS}`}</small>
+  const found = startsOf(of), shown = useTouch() ? 1 : STARTS
+  return <small className="home-starts" title={found.map(([text]) => text).join(", ")}>{found.slice(0, shown).map(([text, icon]) => <span key={text}><Icon name={icon} className="size-3.5 shrink-0" /><span className="truncate">{text}</span></span>)}{found.length > shown && <span className="shrink-0">+{found.length - shown}</span>}</small>
 }
 
 /** The moment in the configured time zone: { day: "2026-12-26", time: "09:00", ahead: days from today }. */

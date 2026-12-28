@@ -288,7 +288,7 @@ body:has(.planner-full) { overflow: hidden; overscroll-behavior: none; }
 .home-name { display: grid; justify-items: start; min-width: 0; }
 .home-name > * { max-width: 100%; }
 .home-starts { display: flex; gap: 0.75rem; overflow: hidden; white-space: nowrap; }
-.home-starts span { display: flex; align-items: center; gap: 0.3rem; min-width: 0; }
+.home-starts > span { display: flex; align-items: center; gap: 0.3rem; min-width: 0; }
 .home-icon.is-group { color: var(--family-group); background: color-mix(in srgb, var(--family-group) 14%, var(--color-base-100)); }
 .home-line.is-group { grid-template-columns: 2.25rem minmax(0, 1fr) auto; }
 .home-name small { color: var(--calm); font-size: 0.8125rem; }
