@@ -2049,6 +2049,7 @@ def test_a_connection_is_tried_before_it_is_saved(client, configured):
 
 
 def test_the_first_page(client, monkeypatch):
+    db.query("UPDATE workflows SET enabled = false")  # those of the other tests could come first: only five are shown
     w = save(client, graph({"c": ("cron", "0 9 * * *"), "p": ("prompt", "Go"), "a": ("agent", "failing")}, "c>p", "p>a")).json()
     start(client, w, "c")
     mine = lambda key: [x for x in client.get("/api/home").json()[key] if x.get("workflow_id", x.get("id")) == w["id"]]  # noqa: E731

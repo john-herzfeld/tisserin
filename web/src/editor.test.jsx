@@ -1334,7 +1334,10 @@ test("home: health, what failed, on and off", async () => {
   server.home = { failed: [{ id, workflow_id: 1, name: "News", created_at: "2026-12-24T10:00:00Z", error: "Reviewer: no answer", nodes: ["a"] }],
     last: [{ id, workflow_id: 1, name: "News", status: "failed", created_at: "2026-12-24T10:00:00Z" }], coming: [{ workflow_id: 2, name: "Other", next_at: new Date(Date.now() + 86_400_000).toISOString() }] }
   await mount()
-  assert.match(document.querySelector(".home-health").textContent, /EngineRunningWorkers2 · 3 of 8 busyDatabase3 ms/)
+  assert.match(document.querySelector(".home-health").textContent, /EngineRunningWorkersDatabase3 ms/)
+  const places = document.querySelector(".home-places")
+  assert.equal(places.getAttribute("aria-label"), "3 of 8 busy")
+  assert.deepEqual([...places.querySelectorAll("span")].map(w => [...w.children].map(i => +i.classList.contains("is-busy")).join("")), ["1110", "0000"])
   assert.match(document.querySelector(".home-line").textContent, /NewsEvery day at 09:00/)
   assert.match(document.querySelector(".home-side").textContent, /Tomorrow/)
   await click(button("Retry"))

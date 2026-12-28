@@ -256,6 +256,11 @@ body:has(.planner-full) { overflow: hidden; overscroll-behavior: none; }
 .home-health { display: grid; grid-template-columns: repeat(3, 1fr); font-size: 0.875rem; }
 .home-health li { display: flex; align-items: center; gap: 0.2rem; padding: 0.7rem 1rem; }
 .home-health li + li { border-left: 1px solid var(--color-base-300); }
+.home-places { display: flex; align-items: center; gap: 0.5rem; }
+.home-places span { display: flex; gap: 3px; }
+.home-places i { width: 0.8rem; height: 0.8rem; border: 1.5px solid var(--line); border-radius: 3px; }
+.home-places .is-busy { border-color: var(--color-info); background: var(--color-info); }
+.home-places b { color: var(--color-warning); font-weight: 600; }
 .home-parts { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 1.25rem; align-items: start; }
 .home-line { position: relative; display: grid; grid-template-columns: 2.25rem minmax(0, 1fr) auto 6.5rem 2.5rem; gap: 1rem; align-items: center; padding: 0.8rem 1rem; }
 .home-line + .home-line { border-top: 1px solid var(--color-base-300); }

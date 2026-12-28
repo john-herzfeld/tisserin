@@ -56,14 +56,24 @@ function soon(date) {
 }
 const past = date => { const at = moment(date); return at.ahead === 0 ? at.time : `${dayOf(at)} ${at.time}` }
 
+const SQUARES = 24 // beyond, a sentence is shorter
+/** A square for each thing the workers can do at once, by worker: full when one is being done. Then what waits for a place. */
+function Places({ workers, places, busy, waiting }) {
+  const text = [t("{n} of {all} busy", { n: busy, all: places }), waiting > 0 && t("{n} waiting", { n: waiting })].filter(Boolean).join(" · "), each = places / workers
+  if (places > SQUARES) return text
+  return <span className="home-places" role="img" aria-label={text} title={text}>
+    {[...Array(workers)].map((_, w) => <span key={w}>{[...Array(each)].map((_, i) => <i key={i} className={w * each + i < busy ? "is-busy" : ""} />)}</span>)}
+    {waiting > 0 && <b>+{waiting}</b>}</span>
+}
+
 function Health({ health: { database, engines, workers, places, busy, waiting, inbox } }) {
   const known = database !== null, left = n => n > 0 && t("{n} waiting", { n })
   const lines = [[t("Engine"), known && engines > 0, engines === 1 ? t("Running") : engines ? t("{n} running", { n: engines }) : t("Stopped"), !engines && left(inbox)],
-    [t("Workers"), known && workers > 0, workers || t("None"), workers ? t("{n} of {all} busy", { n: busy, all: places }) : null, left(waiting)],
+    [t("Workers"), known && workers > 0, workers ? <Places {...{ workers, places, busy, waiting }} /> : t("None"), !workers && left(waiting)],
     [t("Database"), known, known ? `${database} ms` : t("Does not answer")]]
   return <ul className="home-box home-health" aria-label={t("Health")}>{lines.map(([label, fine, ...notes], i) => <li key={label}>
     <i className={`config-dot ${fine ? "is-fine" : known || i === 2 ? "is-wrong" : ""}`} /><span className="flex-1">{label}</span>
-    <span className="home-note">{known || i === 2 ? notes.filter(Boolean).join(" · ") : "?"}</span></li>)}</ul>
+    <span className="home-note">{known || i === 2 ? notes.filter(Boolean).flatMap((note, n) => n ? [" · ", note] : [note]) : "?"}</span></li>)}</ul>
 }
 
 const Bars = ({ runs }) => <span className="home-bars" role="img" aria-label={`${t("Last runs")}: ${runs.map(s => STATUS[s]).join(", ") || t("None")}`}>
