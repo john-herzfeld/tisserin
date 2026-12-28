@@ -399,8 +399,9 @@ def overview(conn) -> dict:
         SELECT w.id, w.name, w.enabled, (SELECT min(next_at) FROM triggers t WHERE t.workflow_id = w.id AND next_at > now()) AS next_at,
                (SELECT coalesce(jsonb_agg(jsonb_build_object('type', n->>'type', 'value', coalesce(n->>'value', ''))), '[]') FROM jsonb_array_elements(w.graph->'nodes') n
                 WHERE n->>'type' = ANY(%s) AND NOT coalesce((n->>'off')::boolean, false)) AS starts,
-               ARRAY(SELECT status FROM (SELECT status, created_at FROM runs r WHERE r.workflow_id = w.id ORDER BY created_at DESC LIMIT 14) x ORDER BY created_at) AS runs
-        FROM workflows w WHERE w.deleted_at IS NULL ORDER BY lower(w.name), w.id""", (["signal", "alert", "kafka", "dbrows", "event", "failure", "button", "in", *TIMES],)).fetchall()
+               ARRAY(SELECT status FROM (SELECT status, created_at FROM runs r WHERE r.workflow_id = w.id ORDER BY created_at DESC LIMIT 14) x ORDER BY created_at) AS runs,
+               (SELECT max(created_at) FROM runs r WHERE r.workflow_id = w.id) AS last_at
+        FROM workflows w WHERE w.deleted_at IS NULL ORDER BY last_at DESC NULLS LAST, lower(w.name), w.id""", (["signal", "alert", "kafka", "dbrows", "event", "failure", "button", "in", *TIMES],)).fetchall()
     used = {row["id"]: row["workflows"] for row in calls.everything(conn)}
     coming = conn.execute("""SELECT DISTINCT t.workflow_id, w.name, t.next_at FROM triggers t JOIN workflows w ON w.id = t.workflow_id
                              WHERE w.deleted_at IS NULL AND w.enabled AND t.next_at > now() ORDER BY t.next_at, w.name LIMIT 5""").fetchall()

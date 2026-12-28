@@ -218,22 +218,60 @@ test("link two nodes and remove one", async () => {
   assert.equal(saves()[1].graph.nodes.length, 2)
 })
 
-test("tabs keep their changes, and open again", async () => {
+test("the bar holds no workflow; what is not saved stays in the list, on top", async () => {
   await mount()
-  await click(button("News"))
-  await type(document.querySelector("textarea"), "draft")
-  await click(button("All"))
+  const bar = () => all(".app-bar button").map(b => b.textContent), names = () => all(".home-line .home-open").map(b => b.textContent)
   await click(button("Other"))
-  assert.equal(all("[data-node]").length, 0)
-  await click(all("[role=tab]").find(t => t.textContent.startsWith("News")))
-  assert.equal(document.querySelector("textarea").value, "draft")
+  assert.deepEqual(bar(), ["Workflows", "Settings"])
+  await click(button("Back"))
+  await click(button("New workflow"))
+  await addNode("Write", "Prompt")
+  await click(button("Workflows"))
+  assert.deepEqual(names(), ["New workflow", "News", "Other"])
+  const [line] = all(".home-line:not(.home-head)")
+  assert.ok(/Not saved/.test(line.textContent) && !line.querySelector(".toggle"))
+  await click(line.querySelector(".home-open"))
+  assert.equal(all("[data-node]").length, 1)
+  await click(button("Back"))
+  globalThis.confirm = () => false
+  await click(button("Discard New workflow"))
+  assert.equal(names().length, 3)
+  globalThis.confirm = () => true
+  await click(button("Discard New workflow"))
+  assert.deepEqual(names(), ["News", "Other"])
+  // Left with nothing to save: read again, as it may have changed elsewhere.
+  await click(button("News"))
+  await click(button("Back"))
+  server.workflows[0].graph = { nodes: [{ id: "p", type: "prompt", value: "Changed" }], edges: [] }
+  await click(button("News"))
+  assert.equal(document.querySelector("textarea").value, "Changed")
   await act(async () => root.unmount())
-  server.workflows.splice(1, 1) // deleted meanwhile
   await mount()
-  assert.deepEqual(all("[role=tab]").map(t => t.textContent), ["All", "News", "Settings"])
-  assert.equal(document.querySelector("textarea").value, "Hello")
-  await click(button("Close News"))
-  assert.deepEqual(all("[role=tab]").map(t => t.textContent), ["All", "Settings"])
+  assert.equal(document.querySelector("textarea").value, "Changed", "what was on the screen opens again")
+})
+
+test("the list: ten workflows by page, and when each one ran", async () => {
+  const at = new Date(Date.now() - 3 * 86_400_000).toISOString()
+  server.home = { workflows: [...Array(23)].map((_, i) => ({ id: 100 + i, name: `W${i + 1}`, enabled: true, next_at: null, runs: i ? [] : ["done"], last_at: i ? null : at, starts: [] })) }
+  await mount()
+  const names = () => all(".home-line .home-open").map(b => b.textContent), pages = () => all(".home-page").map(b => b.textContent).join(" ")
+  assert.deepEqual([names().length, names()[0], pages(), all(".home-last time")[1].textContent], [10, "W1", "1 2 3", "—"])
+  assert.match(document.querySelector(".home-last time").textContent, /\d\d:\d\d$/)
+  await click(button("Next page"))
+  assert.equal(names()[0], "W11")
+  await click(button("3"))
+  assert.deepEqual([names(), button("Next page").disabled], [["W21", "W22", "W23"], true])
+  await click(button("Settings"))
+  await click(button("Workflows"))
+  assert.equal(names()[0], "W21", "the same page")
+  server.home.workflows = server.home.workflows.concat([...Array(60)].map((_, i) => ({ ...server.home.workflows[1], id: 200 + i })))
+  await click(button("Settings"))
+  await click(button("Workflows"))
+  assert.equal(pages(), "1 2 3 4 … 9")
+  server.home.workflows = server.home.workflows.slice(0, 4)
+  await click(button("Settings"))
+  await click(button("Workflows"))
+  assert.deepEqual([names().length, pages()], [4, ""], "fewer than before")
 })
 
 test("refused: the error is on the node, the workflow stays off", async () => {
@@ -463,7 +501,7 @@ test("export, then import", async () => {
   await click(button("Export"))
   const text = await file.text()
   assert.equal(JSON.parse(text).name, "News")
-  await click(button("All"))
+  await click(button("Workflows"))
   const load = async content => {
     const input = document.querySelector("input[type=file]")
     Object.defineProperty(input, "files", { configurable: true, value: [{ text: async () => content }] })
@@ -658,20 +696,20 @@ test("preview: what went through in the last run", async () => {
   const id = document.querySelector("[data-node]").dataset.node
   const run = steps => [{ id: "r", source: "x", status: "done", created_at: "2026-12-24T10:00:00Z", steps }]
   server.runs = run([{ key: id, node_id: id, type: "preview", status: "done", value: "", error: "", url: "" }])
-  await click(button("All"))
-  await click(all("[role=tab]").find(t => t.textContent.startsWith("Other")))
+  await click(button("Workflows"))
+  await click(button("Other"))
   assert.equal(document.querySelector("pre[aria-label=Preview]").textContent, "all good")
   await click(button("Enlarge"))
   assert.equal(document.querySelector("[role=dialog] pre").textContent, "all good")
   await click(button("Close"))
   // A run that could not come here does not hide the last result.
   server.runs = [{ ...run([])[0], id: "r2" }, ...server.runs]
-  await click(button("All"))
-  await click(all("[role=tab]").find(t => t.textContent.startsWith("Other")))
+  await click(button("Workflows"))
+  await click(button("Other"))
   assert.equal(document.querySelector("pre[aria-label=Preview]").textContent, "all good")
   server.runs = [{ ...server.runs[0], source: id }, server.runs[1]]
-  await click(button("All"))
-  await click(all("[role=tab]").find(t => t.textContent.startsWith("Other")))
+  await click(button("Workflows"))
+  await click(button("Other"))
   assert.match(document.querySelector("pre[aria-label=Preview]").textContent, /Nothing came here/)
 })
 
@@ -1254,13 +1292,14 @@ test("a new workflow is only saved once it holds something", async () => {
   await type(document.querySelector("[aria-label='Name of the workflow']"), "Draft")
   assert.ok(button("Save").disabled)
   await press("s", { ctrlKey: true })
-  await click(button("Close Draft"))
+  await click(button("Back"))
+  assert.ok(!button("Draft"))
   assert.ok(!calls.some(([method]) => method !== "GET"))
   await click(button("New workflow"))
   await addNode("Write", "Prompt")
   await click(button("Save"))
   assert.deepEqual(calls.filter(([method]) => method !== "GET").map(c => c.slice(0, 2)), [["POST", "workflows"]])
-  assert.deepEqual(JSON.parse(localStorage.getItem("tisserin")), { open: [9], active: 9 })
+  assert.deepEqual(JSON.parse(localStorage.getItem("tisserin")), { active: 9 })
   assert.ok(button("Save").disabled && document.querySelector("[data-node]"))
 })
 
@@ -1320,11 +1359,13 @@ test("what is not saved comes back when the page is opened again", async () => {
   assert.equal(document.querySelector("[aria-label='Name of the workflow']").value, "Weekly")
   await click(button("Save"))
   assert.equal(saves().at(-1).version, 1)
-  // Closed without saving, on purpose: it does not come back.
+  // Discarded on purpose, as it cannot be saved: it does not come back.
+  server.refuse = { PUT: json(422, { detail: { message: "This workflow cannot run yet.", errors: [] } }) }
   await type(document.querySelector("[aria-label='Name of the workflow']"), "Gone")
-  await pause()
+  await act(() => new Promise(resolve => setTimeout(resolve, 1150)))
   globalThis.confirm = () => true
-  await click(button("Close Gone"))
+  await click(button("Back"))
+  await click(button("Discard Gone"))
   await pause()
   assert.deepEqual(kept(), [])
 })
@@ -1338,7 +1379,7 @@ test("home: health, what failed, on and off", async () => {
   const places = document.querySelector(".home-places")
   assert.equal(places.getAttribute("aria-label"), "3 of 8 busy")
   assert.deepEqual([...places.querySelectorAll("span")].map(w => [...w.children].map(i => +i.classList.contains("is-busy")).join("")), ["1110", "0000"])
-  assert.match(document.querySelector(".home-line").textContent, /NewsEvery day at 09:00/)
+  assert.match(document.querySelector(".home-line:not(.home-head)").textContent, /NewsEvery day at 09:00/)
   assert.match(document.querySelector(".home-side").textContent, /Tomorrow/)
   await click(button("Retry"))
   assert.deepEqual(calls.findLast(([m]) => m === "POST"), ["POST", `runs/${id}/retry`, { node: "a" }])
@@ -1347,7 +1388,7 @@ test("home: health, what failed, on and off", async () => {
   assert.deepEqual([path, body.enabled, body.version], ["workflows/1", true, 3])
   server.home = { health: { database: null, engines: 0, workers: 0, places: 0, busy: 0, waiting: 0, inbox: 0 }, workflows: undefined }
   await click(button("Settings"))
-  await click(button("All"))
+  await click(button("Workflows"))
   assert.match(document.querySelector(".home").textContent, /DatabaseDoes not answer/)
   assert.ok(!document.querySelector(".home-line"))
 })
@@ -1410,10 +1451,10 @@ test("a group: made from nodes, linked, edited for all, and unlinked", async () 
   await click(button("Save"))
   const note = saves().at(-1).graph.nodes.at(-1), { width, height } = saves().at(-1).layout[note.id]
   assert.deepEqual([note.type, note.value, width, height], ["note", "Hello\nyou", 320, 96])
-  await click(button("All"))
+  await click(button("Workflows"))
   server.home = { groups: server.groups }
   await click(button("Settings"))
-  await click(button("All"))
+  await click(button("Workflows"))
   await click(document.querySelector(".home-line.is-group button"))
   assert.ok(!document.querySelector("[aria-label=On]") && !button("Export") && !button("Run"))
   await type(document.querySelector("[aria-label='Name of the group']"), "Sums")

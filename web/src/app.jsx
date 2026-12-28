@@ -67,12 +67,13 @@ function connected(edges, id, nodes, change) {
   return edges.filter(e => (e.target !== id || (e.targetHandle ?? "") in inputs) && (e.source !== id || (e.sourceHandle ?? "") in outputs))
 }
 
+/** What was on the screen at the last visit. */
 function remembered() {
   try {
-    const { open, active } = JSON.parse(localStorage.getItem(STORE))
-    return { open: open.filter(id => Number.isInteger(id) || /^group-\d+$/.test(id)), active }
+    const { active } = JSON.parse(localStorage.getItem(STORE))
+    return Number.isInteger(active) || /^(group|new)-/.test(active) ? active : null
   } catch {
-    return { open: [], active: null }
+    return null
   }
 }
 
@@ -169,6 +170,7 @@ export function App() {
   const [active, setActive] = useState(null) // null: the list; SETTINGS: the settings
   const [offer, setOffer] = useState(0) // goes up when the settings change what the editor offers
   const [home, setHome] = useState(null)
+  const [page, setPage] = useState(0) // of the first page's list
   const [lost, setLost] = useState("") // why the first page could not be read again
   const [runs, setRuns] = useState([])
   const [monitoring, setMonitoring] = useState({ rules: [], sources: [], events: [], workflows: [], error: "", logsError: "", eventsError: "" })
@@ -211,14 +213,14 @@ export function App() {
   const drafted = useRef(new Set()) // the tabs whose draft is in the browser
   const openRef = useRef(open)
   openRef.current = open
-  // Opens the tabs of the last visit again.
+  // Opens what was on the screen at the last visit, and what is not saved.
   useEffect(() => {
     (async () => {
       const before = remembered()
       await loadGroups().catch(() => {})
       setOffer(n => n + 1)
       const kept = drafts()
-      const found = await Promise.all([...new Set([...before.open, ...kept.keys()])].map(async id => {
+      const found = await Promise.all([...new Set([...before && !(String(before).startsWith("new-") && !kept.has(before)) ? [before] : [], ...kept.keys()])].map(async id => {
         const draft = kept.get(id), isLocal = typeof id === "string" && id.startsWith("new-")
         try {
           const tab = isLocal ? { ...newTab(), id } : await fetchTab(id)
@@ -230,7 +232,7 @@ export function App() {
       const reopened = found.filter(Boolean)
       drafted.current = new Set(kept.keys().filter(id => reopened.some(t => t.id === id)))
       setTabs(reopened)
-      if (reopened.some(t => t.id === before.active)) setActive(before.active)
+      if (reopened.some(t => t.id === before)) setActive(before)
       setReady(true)
       const asked = Number(sessionStorage.getItem("open")) // the address of a workflow, in a message
       sessionStorage.removeItem("open")
@@ -248,10 +250,15 @@ export function App() {
     }, 400)
     return () => clearTimeout(timer)
   }, [ready, tabs])
-  const openIds = tabs.map(t => t.id).join()
   useEffect(() => {
-    if (ready) localStorage.setItem(STORE, JSON.stringify({ open: tabs.map(t => t.id), active }))
-  }, [ready, openIds, active])
+    if (ready) localStorage.setItem(STORE, JSON.stringify({ active }))
+  }, [ready, active])
+  // Once left, only what is not saved stays: the rest is read again when it is opened.
+  useEffect(() => {
+    if (!ready || busy || tabs.every(one => one.id === active || isDirty(one))) return
+    setTabs(all => all.filter(one => one.id === active || isDirty(one)))
+    if (active === null) loadHome()
+  }, [ready, busy, tabs, active, loadHome])
   useEffect(() => {
     if (active !== null) return
     loadHome()
@@ -394,12 +401,7 @@ export function App() {
     setActive(tab.id)
   }
   const load = file => insert(async () => parseExport(await file.text()))
-  const close = target => {
-    if (isDirty(target) && !confirm(t("Close “{name}” without saving?", { name: target.name }))) return
-    setTabs(all => all.filter(t => t.id !== target.id))
-    delete views.current[target.id]
-    if (active === target.id) setActive(null)
-  }
+  const discard = id => confirm(t("Discard what is not saved in “{name}”?", { name: tabs.find(one => one.id === id).name })) && setTabs(all => all.filter(one => one.id !== id))
   const destroy = target => confirm(t("Delete “{name}”?", { name: target.name })) && attempt(async () => {
     if (target.group) { await api(`groups/${target.group}`, "DELETE"); await readGroups() }
     else if (!isNew(target)) { await api(`workflows/${target.id}`, "DELETE"); await readGroups() }
@@ -588,24 +590,21 @@ export function App() {
   const together = !touch && tab && !tab.group ? groupable(tab.nodes, tab.edges) : null, called = !!tab && !tab.group && isCalled(tab), uses = (tab?.group ? groupOf(String(tab.group)) : tab && calledOf(String(tab.id)))?.workflows ?? []
   const general = tab?.errors.filter(e => !e.node) ?? []
   const next = tab?.triggers.map(t => t.next_at).filter(Boolean).sort((a, b) => new Date(a) - new Date(b))[0]
+  // On the first page: what is about to save itself is not worth a word.
+  const unsaved = active === null ? tabs.filter(one => isDirty(one) && !(savesItself(one) && saving.current.tried.get(one.id) !== signature(one.name.trim(), one))).map(one => ({ key: one.id, id: one.group ?? one.id, group: !!one.group, name: one.name || t("Unnamed"),
+    starts: one.nodes.filter(n => n.type === "in" || TYPES[n.type].family === "trigger").map(n => ({ type: n.type, value: n.data.value })) })) : []
   return (
     <div className={touch && tab ? "planner-full" : "space-y-4"}>
-      {!(touch && tab) && <div role="tablist" className="tabs tabs-border overflow-x-auto flex-nowrap">
-        <button role="tab" className={`tab ${active === null ? "tab-active" : ""}`} aria-selected={active === null} onClick={() => setActive(null)}>{t("All")}</button>
-        {tabs.map(one => <div key={one.id} className={`tab gap-2 flex-nowrap whitespace-nowrap ${one.id === active ? "tab-active" : ""}`}>
-          <button role="tab" aria-selected={one.id === active} onClick={() => setActive(one.id)} className="inline-flex items-center gap-1.5">
-            <Icon name={one.group ? "group" : "workflow"} className="size-3.5 opacity-60" />{one.name || t("Unnamed")}{isDirty(one) && <span title={t("Unsaved changes")}> •</span>}</button>
-          <button className="btn btn-ghost btn-xs btn-circle" aria-label={t("Close {name}", { name: one.name })} onClick={() => close(one)}>✕</button>
-        </div>)}
-        <button className="tab" aria-label={t("Create a workflow")} title={t("New workflow")} onClick={create}>+</button>
-        <button role="tab" className={`tab gap-2 ml-auto ${active === SETTINGS ? "tab-active" : ""}`} aria-selected={active === SETTINGS} onClick={() => setActive(SETTINGS)}><Icon name="settings" />{t("Settings")}</button>
-      </div>}
+      {!(touch && tab) && <header className="app-bar"><img src="icon.svg" alt="" className="size-6" /><b>Tisserin</b><nav>
+        <button aria-current={active === SETTINGS ? undefined : "page"} onClick={() => setActive(null)}><Icon name="workflow" />Workflows</button>
+        <button aria-current={active === SETTINGS ? "page" : undefined} onClick={() => setActive(SETTINGS)}><Icon name="settings" />{t("Settings")}</button></nav></header>}
       {failure && <div role="alert" className="alert alert-error">{failure}</div>}
-      {active === SETTINGS ? <Configure shared={shared} saveShared={saveShared} loadShared={loadShared} changed={reconfigure} /> : !tab ? <Home found={home} problem={lost} busy={busy} open={open} create={create} load={load} turn={turn} retry={retryAll} /> : <>
+      {active === SETTINGS ? <Configure shared={shared} saveShared={saveShared} loadShared={loadShared} changed={reconfigure} /> : !tab ? <Home found={home} problem={lost} busy={busy} open={open} create={create} load={load} unsaved={unsaved} discard={discard} page={page} setPage={setPage} turn={turn} retry={retryAll} /> : <>
         <div className={touch ? "flex items-center gap-1.5" : "flex flex-wrap items-center gap-2"}>
-          {touch && <button className="btn btn-ghost btn-square" aria-label={t("Back")} onClick={() => setActive(null)}>‹</button>}
+          {<button className={`btn btn-ghost btn-square ${touch ? "" : "btn-sm"}`} aria-label={t("Back")} onClick={() => setActive(null)}>‹</button>}
           <input className={touch ? "input flex-1 min-w-0" : "input input-sm w-64"} aria-label={tab.group ? t("Name of the group") : t("Name of the workflow")} maxLength="80" value={tab.name}
             onChange={event => patch(tab.id, { name: event.target.value })} />
+          {isDirty(tab) && <span title={t("Unsaved changes")}>•</span>}
           {touch ? <button className="btn btn-square" aria-label={t("Add")} onClick={openAdd}>+</button>
             : <><button className="btn btn-sm" title={t("Shift+A")} onClick={openAdd}><Icon name="add" />{t("Add")}</button>
               <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Tidy up")} title={t("Tidy up")} disabled={!tab.nodes.length} onClick={tidy}><Icon name="tidy" /></button>

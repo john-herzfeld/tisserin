@@ -2057,7 +2057,11 @@ def test_the_first_page(client, monkeypatch):
     [failed], [shown] = mine("failed"), mine("workflows")
     assert "nope" in failed["error"] and failed["nodes"] == ["a"] and mine("last")[0]["status"] == "failed"
     assert shown["runs"] == ["failed"] and shown["starts"] == [{"type": "cron", "value": "0 9 * * *"}] and shown["next_at"] == min(c["next_at"] for c in mine("coming"))
-    health = client.get("/api/home").json()["health"]
+    found = client.get("/api/home").json()
+    order = [x["last_at"] for x in found["workflows"]]
+    ran = [x for x in order if x]
+    assert shown["last_at"] == mine("last")[0]["created_at"] and order == sorted(ran, reverse=True) + [None] * (len(order) - len(ran))
+    health = found["health"]
     assert health["engines"] >= 1 and health["workers"] >= 1 and health["places"] == health["workers"] * config.WORKERS and health["database"] >= 1
     monkeypatch.setattr(db.pool, "connection", lambda **_: (_ for _ in ()).throw(psycopg.OperationalError("down")))
     assert client.get("/api/home").json()["health"]["database"] is None

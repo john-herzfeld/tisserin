@@ -6,6 +6,7 @@ import { local, parseCron } from "./schedule.js"
 import { settings, t } from "./settings.js"
 
 const STATUS = { running: t("Running"), done: t("Done"), failed: t("Failed"), cancelled: t("Cancelled") }
+const PAGE = 10 // workflows shown at once
 const BARS = 14, STARTS = 2 // shown for each workflow
 
 const two = number => String(number).padStart(2, "0")
@@ -79,12 +80,25 @@ function Health({ health: { database, engines, workers, places, busy, waiting, i
 const Bars = ({ runs }) => <span className="home-bars" role="img" aria-label={`${t("Last runs")}: ${runs.map(s => STATUS[s]).join(", ") || t("None")}`}>
   {[...Array(BARS - runs.length).fill("none"), ...runs].map((status, i) => <i key={i} className={`is-${status}`} title={STATUS[status]} />)}</span>
 
+/** The numbers of the pages, null where some are left out: 1 … 4 5 6 … 9 */
+function around(at, pages) {
+  const shown = [...Array(pages).keys()].filter(n => !n || n === pages - 1 || Math.abs(n - at) < 2)
+  return shown.flatMap((n, i) => i && n - shown[i - 1] > 1 ? [null, n] : [n])
+}
+
 /** How many workflows use something, and which. */
 export const Uses = ({ names }) => names.length ? <span className="inline-flex items-center gap-1.5" title={names.join("\n")} aria-label={`${t("Workflows that use it")}: ${names.length}`}><Icon name="workflow" />{names.length}</span> : "—"
 
+/** Those with something not saved come first: nothing else leads to them. */
+const withUnsaved = (rows, unsaved) => [...unsaved.map(one => ({ runs: [], workflows: [], ...rows.find(row => row.id === one.id), ...one })), ...rows.filter(row => !unsaved.some(one => one.id === row.id))]
+
 /** The first page: what is wrong, the health, the workflows, what comes and what ran. */
-export function Home({ found, problem, busy, open, create, load, turn, retry }) {
+export function Home({ found, problem, busy, open, create, load, turn, retry, unsaved, discard, page, setPage }) {
   const { health, workflows = [], failed = [], groups = [], coming = [], last = [] } = found ?? {}
+  const rows = withUnsaved(workflows, unsaved.filter(u => !u.group)), pages = Math.max(1, Math.ceil(rows.length / PAGE)), at = Math.min(page, pages - 1)
+  const teams = withUnsaved(groups, unsaved.filter(u => u.group))
+  const Unsaved = ({ of }) => <><span className="badge badge-sm badge-warning badge-soft">{t("Not saved")}</span>
+    <button className="home-discard btn btn-ghost btn-xs btn-circle" aria-label={t("Discard {name}", { name: of.name })} title={t("Discard what is not saved")} onClick={() => discard(of.key)}>✕</button></>
   const days = Map.groupBy(coming.map(c => ({ ...c, at: moment(c.next_at) })), c => c.at.day)
   const Name = ({ of, className = "" }) => <button className={`home-open truncate ${className}`} title={of.name} onClick={() => open(of.workflow_id ?? of.id)}>{of.name}</button>
   return <div className="home">
@@ -106,15 +120,20 @@ export function Home({ found, problem, busy, open, create, load, turn, retry }) 
       {run.nodes.length > 0 && <button className="btn btn-sm" title={t("Only what failed, with the same input")} disabled={busy} onClick={() => retry(run)}>{t("Retry")}</button>}</div>)}
     {health && <Health health={health} />}
     {!found ? !problem && <p>{t("Loading…")}</p> : health.database !== null && <div className="home-parts">
-      <div className="grid gap-5 min-w-0"><div className="home-box">{!workflows.length ? <p className="p-4">{t("No workflow")}</p> : workflows.map(w => <div key={w.id} className={`home-line ${w.enabled ? "" : "is-off"}`}>
-        <span className="home-icon"><Icon name="workflow" /></span>
-        <span className="home-name"><Name of={w} className="font-semibold" /><Starts of={w.starts} /></span>
-        <Bars runs={w.runs} />
-        <span className="home-next" title={w.next_at ? when(w.next_at) : undefined}>{w.next_at ? soon(w.next_at) : "—"}</span>
-        {w.callers ? <Uses names={w.callers} /> : <input type="checkbox" className="toggle toggle-success toggle-sm" aria-label={t("{name}: on", { name: w.name })} checked={w.enabled} disabled={busy} onChange={() => turn(w)} />}
-      </div>)}</div>
-      {groups.length > 0 && <section><h2 className="font-semibold mb-2">{t("Groups")}</h2><div className="home-box">{groups.map(g => <div key={g.id} className="home-line is-group">
-        <span className="home-icon is-group"><Icon name="group" /></span><button className="home-open truncate font-semibold" onClick={() => open(`group-${g.id}`)}>{g.name}</button><Uses names={g.workflows} /></div>)}</div></section>}</div>
+      <div className="grid gap-5 min-w-0"><div className="home-box">{!rows.length ? <p className="p-4">{t("No workflow")}</p> : <div className="home-line home-head"><span /><span /><span>{t("Last run")}</span><span className="home-next">{t("Next")}</span><span /></div>}
+        {rows.slice(at * PAGE, (at + 1) * PAGE).map(w => <div key={w.id} className={`home-line ${w.enabled ? "" : "is-off"}`}>
+          <span className="home-icon"><Icon name="workflow" /></span>
+          <span className="home-name"><Name of={w} className="font-semibold" /><Starts of={w.starts} /></span>
+          <span className="home-last"><Bars runs={w.runs} />{w.key ? <Unsaved of={w} /> : <time title={w.last_at ? when(w.last_at) : undefined}>{w.last_at ? past(w.last_at) : "—"}</time>}</span>
+          <span className="home-next" title={w.next_at ? when(w.next_at) : undefined}>{w.next_at ? soon(w.next_at) : "—"}</span>
+          {w.callers ? <Uses names={w.callers} /> : w.enabled !== undefined ? <input type="checkbox" className="toggle toggle-success toggle-sm" aria-label={t("{name}: on", { name: w.name })} checked={w.enabled} disabled={busy} onChange={() => turn(w)} /> : <span />}
+        </div>)}
+        {pages > 1 && <nav className="home-pages" aria-label={t("Pages")}><span className="flex-1 home-note">{at * PAGE + 1}–{Math.min((at + 1) * PAGE, rows.length)} / {rows.length}</span>
+          <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Previous page")} disabled={!at} onClick={() => setPage(at - 1)}>‹</button>
+          {around(at, pages).map((n, i) => n === null ? <span key={`gap${i}`} className="home-page">…</span> : <button key={n} className={`home-page btn btn-sm btn-square ${n === at ? "btn-active" : "btn-ghost"}`} aria-current={n === at ? "page" : undefined} onClick={() => setPage(n)}>{n + 1}</button>)}
+          <button className="btn btn-sm btn-ghost btn-square" aria-label={t("Next page")} disabled={at === pages - 1} onClick={() => setPage(at + 1)}>›</button></nav>}</div>
+      {teams.length > 0 && <section><h2 className="font-semibold mb-2">{t("Groups")}</h2><div className="home-box">{teams.map(g => <div key={g.id} className="home-line is-group">
+        <span className="home-icon is-group"><Icon name="group" /></span><button className="home-open truncate font-semibold" onClick={() => open(`group-${g.id}`)}>{g.name}</button><span className="home-last">{g.key && <Unsaved of={g} />}<Uses names={g.workflows} /></span></div>)}</div></section>}</div>
       <div className="home-side">
         <section className="home-box"><h2>{t("Coming up")}</h2>{!coming.length ? <p className="home-note">{t("Nothing planned")}</p>
           : [...days].map(([day, items]) => <div key={day}><h3>{dayOf(items[0].at, "long")}</h3><ul>{items.map((c, i) => <li key={i}><time>{c.at.time}</time><Name of={c} /></li>)}</ul></div>)}</section>

@@ -20,7 +20,7 @@ Open <http://localhost:7474>. The example declares an agent called Echo that rep
 
 Everything is in [.env.example](.env.example). Run `docker compose up -d` after a change.
 
-Or change it in the editor: set `TISSERIN_KEY` (`openssl rand -hex 32`), and the **Settings** tab adds, tries and changes agents, actions, signals, calendars, databases and connections. Every engine and worker follows within seconds, without a restart.
+Or change it in the editor: set `TISSERIN_KEY` (`openssl rand -hex 32`), and the **Settings** page adds, tries and changes agents, actions, signals, calendars, databases and connections. Every engine and worker follows within seconds, without a restart.
 
 - What the environment holds is copied to the database, encrypted, the first time it is seen. From then on the page decides: a value changed in the environment is ignored, and named in the log.
 - A secret is never shown again, and has to be typed again when its address changes.
