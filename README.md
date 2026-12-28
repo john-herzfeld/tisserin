@@ -14,7 +14,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Open <http://localhost:7474>. The example declares an action called Echo that repeats what it gets: add a **Prompt**, an **Actionable** set to Echo, connect them, press ▶.
+Open <http://localhost:7474>. The example declares an action called Echo that repeats what it gets: add a **Prompt**, an **Actionable** set to Text, Echo, connect them, press ▶.
 
 ## Bring your own tools
 
@@ -298,7 +298,7 @@ You need Python 3.12+, Node.js 24 to build the editor, and PostgreSQL.
 ```sh
 (cd web && npm ci && npm run build) && cp -r web/dist tisserin/static
 pip install .            # or '.[kafka]'
-export DATABASE_URL=postgresql://user:password@localhost/tisserin TISSERIN_ACTION_ECHO=cat
+export DATABASE_URL=postgresql://user:password@localhost/tisserin TISSERIN_ACTION_TEXT_ECHO=cat
 tisserin engine & tisserin worker & tisserin web
 ```
 
