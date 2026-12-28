@@ -8,7 +8,7 @@ import { chooseTheme, theme } from "./theme.js"
 import { isTouch, Sheet, useTouch } from "./touch.jsx"
 
 const TOOLS = { // title, button to add one, what it is
-  agents: [t("Agents"), t("Add an agent"), t("The programs that answer a prompt.")],
+  agents: [t("Agents"), null, t("Deprecated: use an HTTP node, saved in a group, or an action. The agents already declared still work.")],
   actions: [t("Actions"), t("Add an action"), t("What the workflows can do in your other tools.")],
   signals: [t("Signals"), t("Add a signal"), t("What your tools announce, and what starts a workflow.")],
   calendars: [t("Calendars"), t("Add a calendar"), t("Their events start workflows.")],
@@ -122,7 +122,7 @@ function Tools({ kind, found, reload }) {
   const [opened, setOpened] = useState(null) // the slug, or "" for a new one
   const [title, add, note] = TOOLS[kind], items = found[kind], shared = { kind, kafka: !!found.services.kafka.values.KAFKA_BOOTSTRAP, locked: !found.editable, done: reload, close: () => setOpened(null) }
   return <>
-    <Head title={title} note={note}><button className="btn btn-primary btn-sm" disabled={!found.editable} onClick={() => setOpened("")}>{add}</button></Head>
+    <Head title={title} note={note}>{add && <button className="btn btn-primary btn-sm" disabled={!found.editable} onClick={() => setOpened("")}>{add}</button>}</Head>
     {opened === "" && <ToolBox {...shared} />}
     {items.length > 0 && <div className="overflow-x-auto"><table className="table table-sm config-table">
       <thead><tr><th>{t("Name")}</th><th className="w-full">{kind === "signals" ? t("Fields") : t("How it is called")}</th><th>{t("Used by")}</th><th></th></tr></thead>
@@ -268,7 +268,7 @@ export function Configure({ shared, saveShared, loadShared, changed }) {
   useEffect(() => { load() }, [load])
   const reload = useCallback(async () => { await Promise.all([load(), changed()]) }, [load, changed])
   if (!found) return failure ? <div role="alert" className="alert alert-error">{failure}</div> : <p>{t("Loading…")}</p>
-  const groups = [["", [["general", t("General")]]], [t("Tools"), [...Object.entries(TOOLS).map(([kind, [title]]) => [kind, title, found[kind].length]), ["schemas", t("Schemas"), shared.schema.length], ["prompts", t("Prompts"), shared.prompt.length]]],
+  const groups = [["", [["general", t("General")]]], [t("Tools"), [...Object.entries(TOOLS).filter(([kind]) => kind !== "agents" || found.agents.length).map(([kind, [title]]) => [kind, title, found[kind].length]), ["schemas", t("Schemas"), shared.schema.length], ["prompts", t("Prompts"), shared.prompt.length]]],
     [t("Services"), [["connections", t("Connections"), Object.values(found.services).filter(s => Object.values(s.values)[0]).length]]],
     ["Tisserin", [["history", t("History")], ["deployment", t("Deployment")]]]]
   const own = { schemas: Registry, prompts: Registry, connections: Connections, general: General, history: History, deployment: Deployment }

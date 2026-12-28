@@ -218,7 +218,8 @@ export function kindsOf(role, { agents, signals, actions }) {
       ...settings.databases.length ? [kind("dbrows", t("New rows"), t("Database"), settings.databases[0].slug)] : [],
       ...named("signal", signals.filter(s => s.app !== GRAFANA), () => t("Sent by your apps"))],
     source: () => [...settings.metrics ? [kind("metric", t("Metric"), "Prometheus")] : [], ...settings.logs ? [kind("logs", "Logs", "Loki")] : [], ...bases("dbread", settings.databases)],
-    actionable: () => [...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents") })), kind("http", "HTTP", t("Web"), "GET"), ...["Tisserin", "Grafana", t("Your apps")].flatMap(group => named("action", actions.filter(a => madeBy(a) === group).map(a => group === t("Your apps") ? withApp(a) : a), () => group)), ...bases("dbwrite", settings.databases.filter(d => d.write))],
+    actionable: () => [kind("http", "HTTP", t("Web"), "GET"), ...["Tisserin", "Grafana", t("Your apps")].flatMap(group => named("action", actions.filter(a => madeBy(a) === group).map(a => group === t("Your apps") ? withApp(a) : a), () => group)), ...bases("dbwrite", settings.databases.filter(d => d.write)),
+      ...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents (deprecated)") }))],
   }[role]()
   const groups = [...new Set(found.map(k => k.detail))]
   return groups.flatMap(group => found.filter(k => k.detail === group))

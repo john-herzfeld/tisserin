@@ -14,13 +14,13 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Open <http://localhost:7474>. The example declares an agent called Echo that repeats what it gets: add a **Prompt**, an **Actionable** set to Echo, connect them, press ▶.
+Open <http://localhost:7474>. The example declares an action called Echo that repeats what it gets: add a **Prompt**, an **Actionable** set to Echo, connect them, press ▶.
 
 ## Bring your own tools
 
 Everything is in [.env.example](.env.example). Run `docker compose up -d` after a change.
 
-Or change it in the editor: set `TISSERIN_KEY` (`openssl rand -hex 32`), and the **Settings** page adds, tries and changes agents, actions, signals, calendars, databases and connections. Every engine and worker follows within seconds, without a restart.
+Or change it in the editor: set `TISSERIN_KEY` (`openssl rand -hex 32`), and the **Settings** page adds, tries and changes actions, signals, calendars, databases and connections. Every engine and worker follows within seconds, without a restart.
 
 - What the environment holds is copied to the database, encrypted, the first time it is seen. From then on the page decides: a value changed in the environment is ignored, and named in the log.
 - A secret is never shown again, and has to be typed again when its address changes.
@@ -28,15 +28,15 @@ Or change it in the editor: set `TISSERIN_KEY` (`openssl rand -hex 32`), and the
 - Commands, sign-in, plug-ins and the topics of the answers stay in the environment: whoever signs in cannot choose what runs on your machine.
 - Lose the key, and these settings cannot be read any more. Keep it with your other secrets, not with the backups of the database.
 
-### Agents and actions
+### Actions
 
 ```sh
-TISSERIN_AGENT_REVIEWER=claude -p
-TISSERIN_AGENT_LOCAL=https://agents.example.com/run | Authorization: Bearer secret
+TISSERIN_ACTION_CLAUDE_ASK=claude -p
+TISSERIN_ACTION_NTFY_SEND=https://ntfy.example.com/{{channel}} | Authorization: Bearer secret
 TISSERIN_ACTION_GITHUB_COMMENT=gh issue comment {{number}} --repo {{repo}} --body {{text}}
 ```
 
-An **agent** gets a text and answers with a text. An **action** does one thing in an application: `GITHUB_COMMENT` is shown as GitHub, then Comment. Both can be:
+An **action** does one thing in an application: `GITHUB_COMMENT` is shown as GitHub, then Comment. It gets a text, and what it answers goes to the next node. It can be:
 
 | Value | What happens |
 | --- | --- |
@@ -88,17 +88,15 @@ With `SMTP_HOST` and `SMTP_FROM`, an **Actionable** can be an Email, sent by any
 ### What a tool receives over HTTP
 
 ```json
-{"id": "6f1c…:a1", "agent": "local", "text": "…", "params": {}, "at": "2027-01-05T09:00:00+00:00", "callback": "http://localhost:7474/api/finished"}
+{"id": "6f1c…:a1", "action": "github.comment", "text": "…", "params": {}, "at": "2027-01-05T09:00:00+00:00", "callback": "http://localhost:7474/api/finished"}
 ```
 
-An action has `"action": "github.comment"` instead of `"agent"`. The tool answers either:
+The tool answers either:
 
 - **now**: plain text, or `{"result": "…", "url": "https://…"}`, or `{"error": "…"}`. `url` is where to see the work: the editor links to it.
 - **later**: status `202`, then a `POST` to `callback` with `{"id": "6f1c…:a1", "result": "…"}`, within 24 hours. An answer that comes after a failure resumes the workflow where it stopped.
 
 `id` is also in the `Idempotency-Key` header. A tool that cannot be reached, or answers `503`, is asked again for 10 minutes.
-
-When an agent finishes by itself, outside any workflow, `POST /api/finished` with `{"agent": "reviewer", "result": "…"}` starts the workflows that begin with it.
 
 ### Any HTTP API
 
@@ -115,6 +113,12 @@ TISSERIN_HTTP_OFFICE=https://agents.example.com/sessions | Authorization: Bearer
 ```
 
 The workers add it to what is sent to this address or under it, and nowhere else. It is neither in the database, nor in the editor, nor in an export.
+
+### Your agents
+
+An agent is an HTTP request like any other: draw it once, and save it as a group to use it everywhere. For a server that takes `{"id", "agent", "text"}` and calls back when it is done: an *Agent* and a *Text* input, an **HTTP** node set to *Later, by callback*, an *Answer* output. When its address changes, you change the group. An agent that is a command, such as `claude -p`, is an [action](#actions).
+
+`TISSERIN_AGENT_<NAME>`, which declared agents one by one, is deprecated: those you have still work and still show in the editor, but no new one can be added there.
 
 ### Signals
 
@@ -171,7 +175,7 @@ Tools that already speak over Kafka keep their own topics and words:
 
 ```sh
 KAFKA_SIGNALS=signals.                    # signals.<app>.<what-happened>
-TISSERIN_AGENT_REVIEWER=kafka:sessions.requested | agent={{agent}}, prompt={{text}}, origin={{id}}
+TISSERIN_ACTION_REVIEW_ASK=kafka:sessions.requested | prompt={{text}}, origin={{id}}
 TISSERIN_ANSWER_SESSIONS=kafka:sessions.finished | id={{origin}}, url=https://sessions.example.com/{{session_id}}
 ```
 
@@ -233,7 +237,7 @@ A node does one thing. Richer behaviour comes from connecting several.
 
 | Family | Nodes |
 | --- | --- |
-| Connect | **Trigger** (when: a schedule, a date, a button you press, a calendar event, a signal you declared, an alert, a Kafka message, new rows in a database), **Source** (read: a metric, logs, a database), **Actionable** (do: an agent, an [HTTP request](#any-http-api), an email, a change in a database, a plug-in, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
+| Connect | **Trigger** (when: a schedule, a date, a button you press, a calendar event, a signal you declared, an alert, a Kafka message, new rows in a database), **Source** (read: a metric, logs, a database), **Actionable** (do: an [HTTP request](#any-http-api), an email, a change in a database, a plug-in, or an action you declared). Choose in the node which one it is: its settings follow. What you declare finds its place there by itself |
 | Write | **Prompt** (**Share this prompt…** gives it a name for other workflows: edited once, it changes in all of them), **Text**, **JSON**, **Schema** (the keys you expect in an answer, as a table; it gives a JSON Schema, that a Union puts with your prompt. **Share this schema…** gives it a name for other workflows: edited once, it changes in all of them, with the Key Values that read a renamed key), **Note** |
 | Flow | **If** (sends the data to one of two sides), **For Each** (starts what follows once for each item of a JSON list), **Collect** (puts back together what comes out of a For Each, or all that arrives in 15 minutes, an hour…, or until a trigger of your choice), **Union** (several texts into one, a line after the other, prompts first), **Preview** (shows what went through in the last run, and lets it go on), **In** and **Out** (of a workflow that [others call](#workflows-that-call-others)) |
 | Values | **Integer**, **Math**, **Bool** (when it is triggered: `1` if there is something in its data, `0` if nothing came or it is empty: `null`, `[]`, `{}`; any text is something, `false` too), **Key Value** (gets, sets or removes a key of a JSON, `customer.name` for example), **To JSON** (an object, from keys and values typed or brought by a cable) |
@@ -294,7 +298,7 @@ You need Python 3.12+, Node.js 24 to build the editor, and PostgreSQL.
 ```sh
 (cd web && npm ci && npm run build) && cp -r web/dist tisserin/static
 pip install .            # or '.[kafka]'
-export DATABASE_URL=postgresql://user:password@localhost/tisserin TISSERIN_AGENT_ECHO=cat
+export DATABASE_URL=postgresql://user:password@localhost/tisserin TISSERIN_ACTION_ECHO=cat
 tisserin engine & tisserin worker & tisserin web
 ```
 
