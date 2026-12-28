@@ -29,10 +29,11 @@ export function PreviewField({ id }) {
   const found = useApi(run && step ? `runs/${run.id}/steps/${encodeURIComponent(step.key)}` : "")
   if (!run) return <p className="text-xs opacity-70">{t("Not run yet")}</p>
   const text = found?.output === undefined ? "" : pretty(found.output)
-  const shown = !step ? run.status === "running" ? t("Waiting") : t("Nothing came here in the last run") : !found ? t("Loading…") : found.error || text || t("Empty")
+  const stopped = !step && run.status === "failed" && run.steps.find(s => s.status === "failed" && s.error)?.error // why nothing came here
+  const shown = stopped || (!step ? run.status === "running" ? t("Waiting") : t("Nothing came here in the last run") : !found ? t("Loading…") : found.error || text || t("Empty"))
   const keep = Object.fromEntries(["onPointerDown", "onMouseDown", "onClick", "onDoubleClick", "onContextMenu", "onWheel"].map(name => [name, event => event.stopPropagation()]))
   return <>
-    <pre className="query-result nodrag nowheel" aria-label={t("Preview")}>{shown.slice(0, 5000)}</pre>
+    <pre className={`query-result nodrag nowheel ${stopped || found?.error ? "text-error" : ""}`} aria-label={t("Preview")}>{shown.slice(0, 5000)}</pre>
     <div className="flex items-center text-xs"><span className="flex-1 opacity-70">{when(run.created_at)}</span>
       {text && <button className="btn btn-xs btn-ghost nodrag" onClick={() => setLarge(true)}>{t("Enlarge")}</button>}</div>
     {large && createPortal(

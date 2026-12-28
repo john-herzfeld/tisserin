@@ -713,6 +713,17 @@ test("preview: what went through in the last run", async () => {
   assert.match(document.querySelector("pre[aria-label=Preview]").textContent, /Nothing came here/)
 })
 
+test("what failed is written on the node, and in the preview after it", async () => {
+  server.workflows[0].graph = { nodes: [...GRAPH.nodes, { id: "v", type: "preview", value: "" }], edges: [...GRAPH.edges, { source: "p", target: "a" }, { source: "a", target: "v" }] }
+  server.runs = [{ id: "r", source: "c", status: "failed", created_at: "2026-12-24T10:00:00Z", steps: [{ key: "a", node_id: "a", type: "agent", status: "failed", value: "a1", error: "POST: Missing: agent", url: "" }] }]
+  await mount()
+  await click(button("News"))
+  assert.equal(document.querySelector("[data-node=a] .node-error").textContent, "POST: Missing: agent")
+  assert.equal(all(".node-error").length, 1)
+  const shown = document.querySelector("pre[aria-label=Preview]")
+  assert.ok(shown.textContent === "POST: Missing: agent" && shown.classList.contains("text-error"))
+})
+
 test("a run stops at a collect that waits, and leaves from it", () => {
   const nodes = value => [["c", "cron", ""], ["k", "collect", value], ["p", "preview", ""]].map(([id, type, value]) => ({ id, type, data: { value } }))
   const edges = [cableOf({ source: "c", target: "k", targetHandle: "now" }), cableOf({ source: "k", target: "p" })]
