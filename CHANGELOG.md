@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Settings refuses a new signal named `grafana.…`: the Trigger menu does not show these names, which are kept for alerts.
+
 ## 0.2.0
 
 Everything is set up in the browser: `docker compose up -d`, and no file to write.

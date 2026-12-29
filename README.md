@@ -134,6 +134,8 @@ TISSERIN_SIGNAL_GITHUB_ISSUE=number=issue.number, title=issue.title, author=issu
 
 declares `POST /api/signals/github.issue`. Point any webhook at it: the node has a button that copies its address. The fields are read in the JSON it sends; they can be filtered, and used as `{{number}}` in later nodes. `text` is what the next node gets; without it, the whole JSON.
 
+Names in `grafana.` are kept for alerts: choose another one, such as `infra.alert`.
+
 The same event sent twice starts nothing the second time: it is known by its `id` field if you declare one, or by the `Idempotency-Key` or `X-GitHub-Delivery` header.
 
 ### Grafana, Loki, Prometheus
