@@ -1553,5 +1553,7 @@ test("nodes that cannot work here are not offered", async () => {
   assert.deepEqual(catalog(tools)[0][1].map(i => i.type), ["trigger", "actionable"])
   assert.deepEqual(kindsOf("actionable", tools).map(k => k.type), ["http"])
   assert.deepEqual(kindsOf("trigger", tools).map(k => k.type), ["cron", "date", ...settings.calendars.length ? ["event"] : [], "button", "failure"])
+  const signals = ["grafana.alert", "grafana.webhook"].map(name => ({ name, app: "grafana", topic: "", fields: [] })) // the first is that of the Alert trigger
+  assert.deepEqual(kindsOf("trigger", { ...tools, signals }).filter(k => k.type === "signal").map(k => k.title), ["grafana.webhook"])
   Object.assign(settings, { alerts: true, logs: true, metrics: true, kafka: true, databases })
 })

@@ -275,8 +275,8 @@ def tool(kind: str, slug: str, given: dict | None, new: bool = False) -> dict[st
     parts = slug.split(".")
     if not all(config.SLUG.fullmatch(p) for p in parts) or len(parts) != (2 if kind in ("actions", "signals") else 1):
         raise Refused(t("Identifier: a-z, 0-9 and -, in two parts such as shop.new-order.") if kind in ("actions", "signals") else t("Identifier: a-z, 0-9 and -."))
-    if new and kind == "signals" and parts[0] == config.ALERT.partition(".")[0] and slug != config.ALERT:
-        raise Refused(t("Names in grafana. are kept for the Alert trigger: choose another one, such as infra.alert."))
+    if new and kind == "signals" and slug == config.ALERT:  # the Alert trigger; set in the environment when alerts come by Kafka
+        raise Refused(t("This name is reserved."))
     name, before = known.get(slug) or (TOOLS[kind] + slug.upper().replace(".", "__").replace("-", "_"), "")
     if is_command(before) and kind not in ("signals", "databases"):
         raise Refused(t("Set at deployment."))

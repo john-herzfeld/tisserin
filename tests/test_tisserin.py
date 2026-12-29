@@ -1979,13 +1979,12 @@ def test_settings_come_from_the_environment_once_and_stay_secret(client, configu
     assert len(db.query("SELECT 1 FROM changes")) == count
 
 
-def test_a_new_signal_cannot_take_a_name_the_menu_does_not_show(client, configured):
-    put = lambda name, new=True: client.put(f"/api/settings/signals/{name}", json={"name": "", "fields": "title", "new": new})  # noqa: E731
-    refused = put("grafana.webhook")
-    assert refused.status_code == 422 and "infra.alert" in refused.text and "grafana.webhook" not in config.SIGNALS
-    assert put("infra.alert").status_code == 204 and "infra.alert" in config.SIGNALS
-    configured.save({"TISSERIN_SIGNAL_GRAFANA__OLD": "title"}, "")  # one from before can still be changed, and removed
-    assert put("grafana.old", new=False).status_code == 204 and client.delete("/api/settings/signals/grafana.old").status_code == 204
+def test_the_name_of_the_alert_trigger_is_reserved(client, configured, monkeypatch):
+    put = lambda name: client.put(f"/api/settings/signals/{name}", json={"name": "", "fields": "title", "new": True})  # noqa: E731
+    assert put("grafana.webhook").status_code == 204 and "grafana.webhook" in config.SIGNALS
+    monkeypatch.setattr(configured, "everything", lambda: {})  # an installation that did not declare it
+    refused = put("grafana.alert")
+    assert refused.status_code == 422 and "reserved" in refused.text
 
 
 def test_an_agent_is_added_changed_and_removed_from_the_page(client, configured):

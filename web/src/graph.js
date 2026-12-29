@@ -150,6 +150,8 @@ export const isSetting = handle => !["", "trigger", "aggregate", "now"].includes
 const isSingle = ({ type, data }, handle) => type === "linked" ? !!groupOf(data.value) && behind(groupOf(data.value), handle).some(([, input]) => isSetting(input)) : isSetting(handle)
 
 export const GRAFANA = "grafana"
+/** The signal of the Alert trigger, which has its own choice in the menu. */
+const ALERT = "grafana.alert"
 export const FOLDER = "folder:"
 export const outputsOf = (type, value) => ({ note: {}, output: {}, out: {}, call: type === "call" ? { ...Object.fromEntries((calledOf(value)?.outputs ?? []).map(o => [OUT + o.id, o.name || t("Out")])), failed: t("Failed") } : null, linked: type === "linked" ? socketsOf("output", groupOf(value)) : null, alert: { firing: t("Start"), resolved: t("End") }, event: { start: t("Start"), end: t("End") }, failure: { ...value !== ANY && { finished: t("Finished"), succeeded: t("Succeeded") }, failed: t("Failed"), recovered: t("Works again") }, if: { true: t("True"), false: t("False") } })[type] ?? { "": null }
 export const firstOutput = (type, value) => Object.keys(outputsOf(type, value))[0]
@@ -216,7 +218,7 @@ export function kindsOf(role, { agents, signals, actions }) {
       ...settings.calendars.length ? [kind("event", t("Calendar event"), t("Time"))] : [],
       ...settings.alerts ? [kind("alert", t("Alert"), "Grafana")] : [], ...settings.kafka ? [kind("kafka", t("Message of a topic"), "Kafka")] : [],
       ...settings.databases.length ? [kind("dbrows", t("New rows"), t("Database"), settings.databases[0].slug)] : [],
-      ...named("signal", signals.filter(s => s.app !== GRAFANA), () => t("Sent by your apps"))],
+      ...named("signal", signals.filter(s => s.name !== ALERT), () => t("Sent by your apps"))],
     source: () => [...settings.metrics ? [kind("metric", t("Metric"), "Prometheus")] : [], ...settings.logs ? [kind("logs", "Logs", "Loki")] : [], ...bases("dbread", settings.databases)],
     actionable: () => [kind("http", "HTTP", t("Web"), "GET"), ...["Tisserin", "Grafana", t("Your apps")].flatMap(group => named("action", actions.filter(a => madeBy(a) === group).map(a => group === t("Your apps") ? withApp(a) : a), () => group)), ...bases("dbwrite", settings.databases.filter(d => d.write)),
       ...agents.map(a => ({ value: `agent:${a.slug}`, type: "agent", start: a.slug, title: a.name, detail: t("Agents (deprecated)") }))],

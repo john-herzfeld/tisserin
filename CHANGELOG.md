@@ -1,8 +1,8 @@
 # Changes
 
-## Unreleased
+## 0.2.1
 
-- Settings refuses a new signal named `grafana.…`: the Trigger menu does not show these names, which are kept for alerts.
+- **Signals** named `grafana.…` are now in the Trigger menu, like the others. Only `grafana.alert` is reserved, for the Alert trigger.
 
 ## 0.2.0
 
