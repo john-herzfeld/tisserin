@@ -3,8 +3,7 @@
 name: tisserin
 
 x-tisserin: &tisserin
-  build: .
-  image: tisserin
+  image: ghcr.io/john-herzfeld/tisserin:${TISSERIN_VERSION:-0.1.0}  # built from the code: docker-compose.dev.yml
   restart: unless-stopped
   init: true  # ends what commands leave behind
   env_file: [{path: .env, required: false}]

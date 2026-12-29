@@ -9,12 +9,15 @@ Tisserin (French for the weaver bird, which builds its nests in colonies) connec
 ## Start
 
 ```sh
-git clone <this repository> && cd tisserin
-cp .env.example .env
+mkdir -p tisserin/plugins && cd tisserin
+curl -fsSL https://raw.githubusercontent.com/john-herzfeld/tisserin/main/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/john-herzfeld/tisserin/main/.env.example -o .env
 docker compose up -d
 ```
 
 Open <http://localhost:7474>. The example declares an action called Echo that repeats what it gets: add a **Prompt**, an **Actionable** set to Text, Echo, connect them, press ▶.
+
+The image is `ghcr.io/john-herzfeld/tisserin`, for amd64 and arm64. To change version, set `TISSERIN_VERSION` in `.env`, then `docker compose up -d`. To build it from the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Bring your own tools
 
@@ -46,12 +49,18 @@ An **action** does one thing in an application: `GITHUB_COMMENT` is shown as Git
 
 Each `{{name}}` becomes a field of the node: type its value, or let a cable bring it. Left empty, it takes the field of the same name from what started the workflow, then its default if you wrote `{{name=default}}`. Write `{{start:datetime}}` for a date and time: it is chosen in a calendar, and checked before the action starts. In a command, a value is always a single argument, never a piece of shell. **Do not put a `{{name}}` inside `sh -c '…'`**: there it would become code.
 
-A command runs in the [worker](#one-or-many). With Docker, add the programs you need at the end of the [Dockerfile](Dockerfile), then `docker compose up -d --build`:
+A command runs in the [worker](#one-or-many). With Docker, add the programs you need to its image, in a `docker-compose.override.yml` next to `docker-compose.yml`, then `docker compose up -d --build`:
 
-```dockerfile
-USER root
-RUN apt-get update && apt-get install -y nodejs npm && npm install -g @anthropic-ai/claude-code
-USER tisserin
+```yaml
+services:
+  worker:
+    image: tisserin-worker
+    build:
+      dockerfile_inline: |
+        FROM ghcr.io/john-herzfeld/tisserin:0.1.0
+        USER root
+        RUN apt-get update && apt-get install -y nodejs npm && npm install -g @anthropic-ai/claude-code
+        USER tisserin
 ```
 
 The keys these programs expect (`ANTHROPIC_API_KEY`, `GH_TOKEN`…) go in `.env` too. Or run Tisserin [without Docker](#without-docker) to use the programs of your computer. From a container, your computer is `host.docker.internal`.

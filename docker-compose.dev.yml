@@ -1,0 +1,10 @@
+# Builds the image from this code instead of pulling it:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+x-build: &build
+  build: .
+  image: tisserin:dev
+
+services:
+  web: *build
+  engine: *build
+  worker: *build

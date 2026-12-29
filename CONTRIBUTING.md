@@ -5,6 +5,7 @@ docker compose -f docker-compose.test.yml run --rm --build test   # the engine, 
 docker compose -f docker-compose.test.yml down -v
 (cd web && npm ci && npm test)                                    # the editor
 python scripts/check_locales.py                                   # the translations
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build   # Tisserin, built from this code
 ```
 
 - `tisserin/graph.py`: what a workflow is, and its checks. `monitoring.py`: Grafana, Loki, Prometheus. `calendars.py`: calendars. `databases.py`: what is asked of a database; `watches.py`: when to look for new rows.
@@ -13,3 +14,4 @@ python scripts/check_locales.py                                   # the translat
 - A node does one thing, with names of one to three words. No documentation in the interface: if it needs explaining, make it simpler.
 - Texts are in English in the code, inside `t()`, or `said()` for what agents and actions read. The interface is only in English for now; `tisserin/locales/fr.json` translates the second kind.
 - There are no migrations yet: `schema.sql` creates what is missing at start.
+- To release: write the version in `tisserin/__init__.py`, `docker-compose.yml`, `.env.example` and the README, then push the tag `v<version>`. The image is published once the tests pass.
