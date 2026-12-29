@@ -17,6 +17,12 @@ def look(url: str, method: str = "GET", headers: dict[str, str] | None = None, s
             raise ValueError(f"HTTP {answer.status_code}")
 
 
+def server(url: str) -> None:
+    """Does something answer there, whatever it says?"""
+    parts = urlsplit(url)
+    look(f"{parts.scheme}://{parts.netloc}/", "OPTIONS", strict=False)
+
+
 def bearer(token: str) -> dict[str, str]:
     return {"authorization": f"Bearer {token}"} if token else {}
 
@@ -62,7 +68,6 @@ def target(kind: str, slug: str, found: dict[str, object]) -> None:
     if wanted.kind != "http":
         raise ValueError(t("Set at deployment."))
     if kind != "calendars":
-        parts = urlsplit(wanted.url)
-        return look(f"{parts.scheme}://{parts.netloc}/", "OPTIONS", strict=False)
+        return server(wanted.url)
     is_file = wanted.url.split("?")[0].endswith(".ics") or "?" in wanted.url
     look(wanted.url, "GET" if is_file else "PROPFIND", {**wanted.headers, **({} if is_file else {"depth": "0"})}, follow=is_file)

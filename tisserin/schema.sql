@@ -247,3 +247,26 @@ CREATE TABLE IF NOT EXISTS settings (
     name text PRIMARY KEY,
     value text
 );
+
+-- The tokens of the tools (access.py). Only their digest: a token is shown once.
+CREATE TABLE IF NOT EXISTS tokens (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name text NOT NULL UNIQUE,
+    digest text NOT NULL UNIQUE,
+    hint text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    used_at timestamptz
+);
+-- The secrets of the HTTP nodes (vault.py), and the public key that locks them. sealed: NULL when taken away.
+CREATE TABLE IF NOT EXISTS vault (
+    one boolean PRIMARY KEY DEFAULT true CHECK (one),
+    public text NOT NULL
+);
+CREATE TABLE IF NOT EXISTS secrets (
+    slug text PRIMARY KEY,
+    name text NOT NULL,
+    url text NOT NULL,
+    headers text NOT NULL,
+    lock text NOT NULL,
+    sealed text
+);

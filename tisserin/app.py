@@ -1,6 +1,4 @@
 """The API, under /api, and the editor, everywhere else. It runs nothing: what is asked, or arrives, goes in the inbox of the engines."""
-import hashlib
-import hmac
 import json
 import logging
 import time
@@ -19,8 +17,8 @@ from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import __version__, calendars, calls, config, databases, db, failures, groups, kafka, listeners, monitoring, probes, queues, settings, shared, sso, triggers
-from .config import TOKEN, VARIABLE, WEBHOOK_TOKEN
+from . import __version__, access, calendars, calls, config, databases, db, failures, groups, kafka, listeners, monitoring, probes, queues, settings, shared, sso, triggers
+from .config import VARIABLE
 from .graph import ENDS, NOW, OUTPUTS, READ, TIMES, Graph, Node, activation_errors, next_time, outer, value_error
 from .i18n import LANG, MESSAGES, t
 from .texts import MAX_BYTES, variables
@@ -30,7 +28,6 @@ logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per address, wi
 STEPS_SHOWN = 20
 COOKIE, SIGNING_IN = "tisserin", "tisserin-login"
 log = logging.getLogger("tisserin")
-SESSION = hmac.new(TOKEN.encode(), b"session", hashlib.sha256).hexdigest() if TOKEN else ""
 
 
 @asynccontextmanager
@@ -40,6 +37,8 @@ async def lifespan(_: FastAPI):
     db.pool.open(wait=True)
     db.migrate()
     settings.current.begin()
+    if access.is_new():
+        log.warning("Setup code: %s  Open %s to choose the password.", access.setup_code(), config.PUBLIC_URL)
     follower = settings.Follower()
     follower.start()
     listening = [listeners.Listener(), listeners.Reader()]
@@ -58,24 +57,21 @@ def refuse(status: int, message: str, errors: list = ()) -> HTTPException:
     return HTTPException(status, {"message": message, "errors": list(errors)})
 
 
-def same(given: str, expected: str) -> bool:
-    return hmac.compare_digest(given.encode(), expected.encode())
-
-
 def check_local(request: Request) -> None:
     """Without a sign-in, only this computer: neither a foreign page nor a borrowed domain name may use the browser to get in."""
     host = urlsplit(f"//{request.headers.get('host', '')}").hostname or ""
     origin = request.headers.get("origin")
     if host not in config.HOSTS or origin and urlsplit(origin).netloc != request.headers["host"]:
-        raise refuse(403, t("Set TISSERIN_TOKEN, or add this name to TISSERIN_ALLOWED_HOSTS."))
+        raise refuse(403, t("Choose a password in Settings, Access, or add this name to TISSERIN_ALLOWED_HOSTS."))
 
 
 def check_user(request: Request, response: Response) -> None:
-    if not TOKEN and not config.OIDC_ISSUER:
+    if access.is_new():
+        raise refuse(401, t("Choose a password first."))
+    if not access.is_closed():
         return check_local(request)
     cookie = request.cookies.get(COOKIE, "")
-    by_token = TOKEN and (same(request.headers.get("authorization", ""), f"Bearer {TOKEN}") or same(cookie, SESSION))
-    if by_token:
+    if config.TOKEN and access.same(request.headers.get("authorization", ""), f"Bearer {config.TOKEN}") or access.is_open(cookie):
         return
     if not (config.OIDC_ISSUER and sso.is_open(cookie)):
         raise refuse(401, t("Sign in in another tab, then try again."))
@@ -85,13 +81,12 @@ def check_user(request: Request, response: Response) -> None:
 
 def check_tool(request: Request) -> None:
     """Applications and tools: their own token, in a header or, for those that cannot, in the address."""
-    if not WEBHOOK_TOKEN:
-        if config.OIDC_ISSUER:
-            raise refuse(401, "set TISSERIN_WEBHOOK_TOKEN")
-        return check_local(request)
     given = request.headers.get("authorization", "").removeprefix("Bearer ") or request.query_params.get("token", "")
-    if not same(given, WEBHOOK_TOKEN):
-        raise refuse(401, "wrong token")
+    if access.is_tool(given):
+        return
+    if given or config.WEBHOOK_TOKEN or access.is_closed() or access.is_new():
+        raise refuse(401, "wrong token" if given else "a token is needed: Settings, Access")
+    check_local(request)
 
 
 def who(request: Request) -> str:
@@ -182,7 +177,7 @@ class Retry(BaseModel):
 
 
 class Login(BaseModel):
-    token: str
+    token: str = Field(max_length=1000)  # or the password
 
 
 def find(conn, workflow_id: int, lock: str = "") -> dict:
@@ -297,15 +292,28 @@ async def receive_finished(request: Request):
 @app.get("/api/language")
 def language():
     """Open: the sign-in page needs it."""
-    return {"lang": LANG, "messages": MESSAGES, "sso": bool(config.OIDC_ISSUER), "token": bool(TOKEN)}
+    return {"lang": LANG, "messages": MESSAGES, "sso": bool(config.OIDC_ISSUER), "token": bool(config.TOKEN or config.PASSWORD), "password": bool(config.PASSWORD), "setup": access.is_new()}
 
 
 @app.post("/api/login", status_code=204)
 def login(body: Login, request: Request, response: Response):
-    if not TOKEN or not same(body.token.strip(), TOKEN):
-        time.sleep(1)
-        raise refuse(401, t("Wrong token."))
-    remember(request, response, SESSION)
+    if not (session := access.opens(body.token)):
+        raise refuse(401, t("Wrong password.") if config.PASSWORD else t("Wrong token."))
+    remember(request, response, session)
+
+
+class Setup(BaseModel):
+    code: str = Field(max_length=100)
+    password: str = Field(max_length=200)
+
+
+@app.post("/api/setup", status_code=204)
+def set_up(body: Setup, request: Request, response: Response):
+    """The first visit of a new installation."""
+    if not access.is_new():
+        raise refuse(409, t("A password is already chosen."))
+    attempt(access.set_up, body.code, body.password)
+    remember(request, response, access.session(config.PASSWORD))
 
 
 def is_https(request: Request) -> bool:
@@ -618,10 +626,10 @@ def read_settings():
         return sorted(found, key=lambda f: f["name"].lower())
     services = {name: {"values": {key: values.get(key, "").strip() for key in (address, *others)}, "secret": secret, "hasSecret": bool(values.get(secret, "").strip())}
                 for name, (address, others, secret) in settings.SERVICES.items()}
-    return {"editable": bool(settings.CIPHER), **{kind: tools(kind) for kind in settings.TOOLS}, "services": services,
+    return {"editable": bool(settings.CIPHER), "access": access.shown(), **{kind: tools(kind) for kind in settings.TOOLS}, "services": services,
             "general": {name: values.get(name, "").strip() or default for name, default in settings.GENERAL.items()} | {"TISSERIN_TIMEZONE": config.ZONE.key, "TISSERIN_DATA_LANG": config.DATA_LANG},
             "languages": ["en", *sorted(f.stem for f in (File(__file__).parent / "locales").glob("*.json"))],
-            "deployment": {"version": __version__, "address": config.PUBLIC_URL, "accounts": config.OIDC_ISSUER, "users": sorted(config.OIDC_USERS), "token": bool(TOKEN), "webhookToken": bool(WEBHOOK_TOKEN),
+            "deployment": {"version": __version__, "address": config.PUBLIC_URL, "accounts": config.OIDC_ISSUER, "users": sorted(config.OIDC_USERS), "token": bool(config.TOKEN), "webhookToken": bool(config.WEBHOOK_TOKEN),
                            "plugins": sorted(config.PLUGINS), "answers": sorted(config.ANSWERS)}}
 
 
@@ -665,11 +673,105 @@ def delete_tool(kind: Kind, slug: Slug, author: Who):
     keep(attempt(settings.tool, kind, slug, None), author)
 
 
+# --- access ------------------------------------------------------------------------------
+
+class Password(BaseModel):
+    password: str = Field(max_length=200)
+
+
+class Accounts(BaseModel):
+    issuer: str = Field(max_length=500)
+    client: str = Field(max_length=300)
+    secret: str | None = Field(None, max_length=1000)  # absent: the one it has
+    users: str = Field(max_length=5000)
+
+
+class Address(BaseModel):
+    address: str = Field(max_length=500)
+
+
+class TokenName(BaseModel):
+    name: str = Field(max_length=80)
+
+
+class Secret(BaseModel):
+    name: str = Field(max_length=80)
+    url: str = Field(max_length=2000)
+    header: str = Field("Authorization", max_length=100)
+    value: str | None = Field(None, max_length=5000)  # absent: the one it has
+    new: bool = False
+
+
+@private.put("/access/password", status_code=204)
+def change_password(body: Password, request: Request, response: Response, author: Who):
+    check_editable()
+    attempt(access.choose, body.password, author)
+    if not (config.OIDC_ISSUER and sso.is_open(request.cookies.get(COOKIE, ""))):
+        remember(request, response, access.session(config.PASSWORD))
+
+
+@private.put("/access/accounts", status_code=204)
+def save_accounts(body: Accounts, author: Who):
+    """Tried first: what does not answer is not saved."""
+    check_editable()
+    changes = attempt(access.accounts, body.model_dump())
+    probe(access.try_accounts, changes)
+    keep(changes, author)
+
+
+@private.post("/access/accounts/test", status_code=204)
+def try_accounts(body: Accounts):
+    probe(access.try_accounts, attempt(access.accounts, body.model_dump()))
+
+
+@private.delete("/access/accounts", status_code=204)
+def remove_accounts(author: Who):
+    check_editable()
+    keep(attempt(access.no_accounts), author)
+
+
+@private.put("/access/address", status_code=204)
+def save_address(body: Address, author: Who):
+    check_editable()
+    keep(attempt(access.address, body.address), author)
+
+
+@private.post("/access/tokens", status_code=201)
+def add_token(body: TokenName, author: Who):
+    return {"token": attempt(access.new_token, body.name, author)}
+
+
+@private.delete("/access/tokens/{token_id}", status_code=204)
+def revoke_token(token_id: int, author: Who):
+    if not access.revoke(token_id, author):
+        raise refuse(404, "not found")
+
+
+@private.post("/access/secrets/test", status_code=204)
+def try_secret(body: Address):
+    """The secret is not sent: its server only has to answer."""
+    if not access.is_address(body.address.strip()):
+        raise refuse(422, t("Expected an address: https://…"))
+    probe(probes.server, body.address.strip())
+
+
+@private.put("/access/secrets/{slug}", status_code=204)
+def save_secret(slug: Slug, body: Secret, author: Who):
+    attempt(access.save_secret, slug, body.model_dump(), author)
+
+
+@private.delete("/access/secrets/{slug}", status_code=204)
+def remove_secret(slug: Slug, author: Who):
+    if not access.remove_secret(slug, author):
+        raise refuse(404, "not found")
+
+
 @private.get("/changes")
 def list_changes():
     """The last ones, without what they hold. current: what is in use now."""
-    rows = db.query("""SELECT id, kind, name, author, created_at, content IS NULL AS removed, id = max(id) OVER (PARTITION BY kind, name) AS current
-                       FROM changes ORDER BY id DESC LIMIT 200""")
+    rows = db.query("""SELECT id, kind, name, author, created_at, content IS NULL AS removed, id = max(id) OVER (PARTITION BY kind, name) AS current,
+                              kind IN ('token', 'secret') OR name = %s AS fixed
+                       FROM changes ORDER BY id DESC LIMIT 200""", settings.PASSWORD)
     return [{**row, "about": about, "name": name} for row in rows for about, name in [settings.label(row["kind"], row["name"])]]
 
 

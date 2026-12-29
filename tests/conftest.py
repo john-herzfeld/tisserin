@@ -5,6 +5,8 @@ from pathlib import Path
 
 os.environ.update({
     "TISSERIN_KEY": "a key for the tests",
+    "TISSERIN_WORKER_KEY": "a key for the workers of the tests",
+    "TISSERIN_HTTP_OFFICE": "http://office.example/sessions | Authorization: Bearer from-the-environment",
     "TISSERIN_TIMEZONE": "Europe/Paris",
     "TISSERIN_WORKERS": "8",
     "TISSERIN_AGENT_ECHO": "cat",

@@ -1,4 +1,4 @@
-"""The settings kept in the database, encrypted: the same names and the same values as in the environment. With TISSERIN_KEY, what the
+"""The settings kept in the database, encrypted: the same names and the same values as in the environment. With a key, what the
 environment holds is copied here the first time it is seen; from then on, the settings page decides. Without it, nothing of this exists.
 
 Commands stay in the environment: whoever signs in must not be able to choose what runs on the machine."""
@@ -12,12 +12,12 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from . import config, db
+from . import config, db, keys
 from .i18n import t
 
 log = logging.getLogger("tisserin.settings")
 BELL, LOCK = "tisserin_settings", "SELECT pg_advisory_xact_lock(7476)"
-KEY = os.environ.get("TISSERIN_KEY", "").strip()
+KEY = keys.key("TISSERIN_KEY", "TISSERIN_KEYS")
 CIPHER = Fernet(base64.urlsafe_b64encode(hashlib.sha256(KEY.encode()).digest())) if KEY else None
 TOOLS = {"agents": "TISSERIN_AGENT_", "actions": "TISSERIN_ACTION_", "signals": "TISSERIN_SIGNAL_", "calendars": "TISSERIN_CALENDAR_", "databases": "TISSERIN_DATABASE_"}
 # Each service: its address, its other settings, and its secret, which is only kept for the same address.
@@ -29,6 +29,9 @@ SERVICES = {"grafana": ("GRAFANA_URL", ("GRAFANA_FOLDER", "GRAFANA_GROUP_BY"), "
 GENERAL = {"TISSERIN_TIMEZONE": "UTC", "TISSERIN_DATA_LANG": "en", "TISSERIN_TIMEOUT_MINUTES": "60", "TISSERIN_KEEP_DAYS": "90", "TISSERIN_WORKERS": "4", "TISSERIN_CALENDARS_SECONDS": "60"}
 NAMES = "TISSERIN_NAMES"
 GENERAL[NAMES] = ""
+ACCOUNTS = ("TISSERIN_OIDC_ISSUER", "TISSERIN_OIDC_CLIENT_ID", "TISSERIN_OIDC_CLIENT_SECRET", "TISSERIN_OIDC_USERS")
+ACCESS = {*ACCOUNTS, "TISSERIN_PUBLIC_URL"}  # and the password, which the environment does not give
+PASSWORD = "TISSERIN_PASSWORD_HASH"
 SINGLE = {*GENERAL, *(name for address, others, secret in SERVICES.values() for name in (address, *others, secret) if name)}
 
 
@@ -44,7 +47,7 @@ def belongs(name: str, value: str) -> bool:
     """Can this setting be in the database?"""
     if name.startswith((TOOLS["agents"], TOOLS["actions"], TOOLS["calendars"])):
         return not is_command(value)
-    return name in SINGLE or name.startswith((TOOLS["signals"], TOOLS["databases"]))
+    return name in SINGLE or name in ACCESS or name.startswith((TOOLS["signals"], TOOLS["databases"]))
 
 
 def hidden(value: str) -> str:
@@ -304,10 +307,11 @@ def values_of(given: dict[str, str | None]) -> dict[str, str | None]:
 
 def as_it_was(conn, change_id: int) -> dict[str, str | None]:
     """What to save to come back to this change. An address and its secret come back together: a secret never goes to another address."""
-    found = conn.execute("SELECT * FROM changes WHERE id = %s AND kind = 'setting' AND content IS NOT NULL", (change_id,)).fetchone()
+    found = conn.execute("SELECT * FROM changes WHERE id = %s AND kind = 'setting' AND name <> %s AND content IS NOT NULL", (change_id, PASSWORD)).fetchone()
     if not found:
         raise LookupError(change_id)
-    names = next(([address, secret] for address, _, secret in SERVICES.values() if secret and found["name"] in (address, secret)), [found["name"]])
+    together = [ACCOUNTS, *((address, secret) for address, _, secret in SERVICES.values() if secret)]
+    names = list(next((names for names in together if found["name"] in names), [found["name"]]))
     rows = conn.execute("""SELECT DISTINCT ON (name) name, content FROM changes WHERE kind = 'setting' AND name = ANY(%s) AND created_at <= %s
                            ORDER BY name, id DESC""", (names, found["created_at"])).fetchall()  # what is saved together has the same time
     return {**dict.fromkeys(names, ""), **{r["name"]: r["content"] and shown(r["content"]) for r in rows}}
@@ -317,6 +321,8 @@ def label(kind: str, name: str) -> tuple[str, str]:
     """What a setting is about: (kind, what), for the history."""
     if kind in ("schema", "prompt"):
         return f"{kind.capitalize()}s", name
+    if kind in ("token", "secret") or name in ACCESS or name == PASSWORD:
+        return "Access", name
     for title, prefix in TOOLS.items():
         if name.startswith(prefix):
             slug = name.removeprefix(prefix).lower().replace("__", ".").replace("_", "-")

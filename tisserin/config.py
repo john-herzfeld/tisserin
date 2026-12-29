@@ -342,7 +342,7 @@ def read() -> dict[str, object]:
     for slug, target in CALENDARS.items():
         if target.kind != "http" or "." in slug:
             raise ConfigError(f"TISSERIN_CALENDAR_{slug.upper().replace('-', '_')}: expected https://address | Header: value")
-    # What is added to the requests of the HTTP nodes sent there. Only the workers need it: never in the database, nor in the editor.
+    # What is added to the requests of the HTTP nodes sent there. The workers lock it in the database at their first start (vault.py).
     HTTP = {slug: parse_target(name, value) for slug, (name, value) in declared("TISSERIN_HTTP_").items() if value}
     for slug, target in HTTP.items():
         if target.kind != "http" or not target.headers or "{{" in target.url:
@@ -360,9 +360,9 @@ def read() -> dict[str, object]:
     LOKI_LABEL = env("LOKI_LABEL", "container")
     PROMETHEUS, PROMETHEUS_TOKEN = env("PROMETHEUS_URL").rstrip("/"), env("PROMETHEUS_TOKEN")
 
-    TOKEN = env("TISSERIN_TOKEN")
+    TOKEN, PASSWORD = env("TISSERIN_TOKEN"), env("TISSERIN_PASSWORD_HASH")  # the password is chosen in the settings page (access.py)
     WEBHOOK_TOKEN = env("TISSERIN_WEBHOOK_TOKEN") or TOKEN
-    PUBLIC_URL = env("TISSERIN_PUBLIC_URL", f"http://localhost:{env('TISSERIN_PORT', '7474')}").rstrip("/")
+    PUBLIC_URL = env("TISSERIN_PUBLIC_URL", env("TISSERIN_LOCAL_URL", f"http://localhost:{env('TISSERIN_PORT', '7474')}")).rstrip("/")
     HOSTS = {"localhost", "127.0.0.1", "::1", urlsplit(PUBLIC_URL).hostname or "", *env("TISSERIN_ALLOWED_HOSTS").replace(",", " ").split()}
     OIDC_ISSUER = env("TISSERIN_OIDC_ISSUER").rstrip("/").removesuffix("/.well-known/openid-configuration")
     OIDC_CLIENT_ID, OIDC_CLIENT_SECRET = env("TISSERIN_OIDC_CLIENT_ID"), env("TISSERIN_OIDC_CLIENT_SECRET")

@@ -2,7 +2,7 @@
 
 Visual workflows for the agents and tools you already have.
 
-Tisserin (French for the weaver bird, which builds its nests in colonies) connects **what starts something** (a schedule, a webhook, a Grafana alert) to **what does the work** (your agents, your scripts, your APIs). You draw the workflow in the browser; an engine runs it, on one machine or on many. Your tools are declared in environment variables, and an action with its own fields is a small YAML file: there is no code to write.
+Tisserin (French for the weaver bird, which builds its nests in colonies) connects **what starts something** (a schedule, a webhook, a Grafana alert) to **what does the work** (your agents, your scripts, your APIs). You draw the workflow in the browser; an engine runs it, on one machine or on many. Your tools are set up in the browser, or in environment variables, and an action with its own fields is a small YAML file: there is no code to write.
 
 ![A GitHub issue and a prompt go to an agent, whose answer becomes a comment](docs/editor.png)
 
@@ -11,25 +11,26 @@ Tisserin (French for the weaver bird, which builds its nests in colonies) connec
 ```sh
 mkdir -p tisserin/plugins && cd tisserin
 curl -fsSL https://raw.githubusercontent.com/john-herzfeld/tisserin/main/docker-compose.yml -o docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/john-herzfeld/tisserin/main/.env.example -o .env
 docker compose up -d
 ```
 
-Open <http://localhost:7474>. To try it before you bring your own tools, remove the `#` before `TISSERIN_ACTION_TEXT_ECHO` in `.env`, an action that repeats what it gets, and run `docker compose up -d` again. Then add a **Prompt**, an **Actionable** set to Text, Echo, connect them, press ▶.
+Open <http://localhost:7474> and choose a password. The page asks for a code, so that nobody else can do it first: `docker compose logs web` shows it.
 
-The image is `ghcr.io/john-herzfeld/tisserin`, for amd64 and arm64. To change version, set `TISSERIN_VERSION` in `.env`, then `docker compose up -d`. To build it from the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
+There is no file to write. Everything is set up in **Settings**: who comes in, your tools, your connections, your secrets. To try it, add a **Button**, a **Prompt** and a **Preview**, connect them, press ▶.
+
+The image is `ghcr.io/john-herzfeld/tisserin`, for amd64 and arm64. To change version, write `TISSERIN_VERSION=…` in a `.env` file, then `docker compose up -d`. To build it from the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Bring your own tools
 
-Everything is in [.env.example](.env.example). Run `docker compose up -d` after a change.
+The **Settings** page adds, tries and changes actions, signals, calendars, databases, connections, sign-in and secrets. Every engine and worker follows within seconds, without a restart.
 
-Or change it in the editor: set `TISSERIN_KEY` (`openssl rand -hex 32`), and the **Settings** page adds, tries and changes actions, signals, calendars, databases and connections. Every engine and worker follows within seconds, without a restart.
+All of it can also be written in a `.env` file, next to `docker-compose.yml`: see [.env.example](.env.example). Run `docker compose up -d` after a change. The examples below are written this way.
 
 - What the environment holds is copied to the database, encrypted, the first time it is seen. From then on the page decides: a value changed in the environment is ignored, and named in the log.
 - A secret is never shown again, and has to be typed again when its address changes.
 - A step that has not started yet uses the new settings, even in a run already going.
-- Commands, sign-in, plug-ins and the topics of the answers stay in the environment: whoever signs in cannot choose what runs on your machine.
-- Lose the key, and these settings cannot be read any more. Keep it with your other secrets, not with the backups of the database.
+- Commands, plug-ins and the topics of the answers stay in the environment: whoever signs in cannot choose what runs on your machine. So do the port, the version and the database of Tisserin.
+- Two keys are made at the first start, in the volumes `keys` and `worker-keys`. Lose them, and the settings or the secrets cannot be read any more: keep a copy with your other secrets, not with the backups of the database. You can also choose them, with `TISSERIN_KEY` and `TISSERIN_WORKER_KEY`.
 
 ### Actions
 
@@ -57,7 +58,7 @@ services:
     image: tisserin-worker
     build:
       dockerfile_inline: |
-        FROM ghcr.io/john-herzfeld/tisserin:0.1.0
+        FROM ghcr.io/john-herzfeld/tisserin:0.2.0
         USER root
         RUN apt-get update && apt-get install -y nodejs npm && npm install -g @anthropic-ai/claude-code
         USER tisserin
@@ -115,13 +116,9 @@ An **Actionable** set to *HTTP* sends a request to any address. The address, eac
 - **Keep** is a path in the answer: `id`, `choices.0.message.content`. Empty, everything goes on.
 - **Later, by callback** is for a service that says it will answer, then calls back. Put `{{id}}` in the body: Tisserin replaces it, and the service sends it back to `POST /api/finished` with its answer, within 24 hours: `{"id": "…", "status": "done", "result": "…"}`, or `"status": "failed"` and an `error`. *Keep* reads this message.
 
-**Tokens.** Do not type one in a header: whoever opens the workflow, or its export, would read it. Declare it for its address in `worker.env`, next to `.env`:
+**Tokens.** Do not type one in a header: whoever opens the workflow, or its export, would read it. Add it in **Settings, Access, Secrets**, with its address. The workers add it to what is sent to this address or under it, and nowhere else.
 
-```sh
-TISSERIN_HTTP_OFFICE=https://agents.example.com/sessions | Authorization: Bearer secret
-```
-
-The workers add it to what is sent to this address or under it, and nowhere else. It is neither in the database, nor in the editor, nor in an export.
+It is locked with a key that only the workers can undo: neither the editor, nor the API, nor a copy of the database can give it back. An export does not hold it. `TISSERIN_HTTP_OFFICE=https://agents.example.com/sessions | Authorization: Bearer secret`, in a `worker.env` next to `.env`, does the same.
 
 ### Your agents
 
@@ -209,7 +206,7 @@ An application of several words ends with two underscores: `TISSERIN_SIGNAL_ISSU
 
 ### Accounts
 
-People can sign in with the accounts they already have (Authentik, Keycloak, Entra ID, Google, Okta…: any OpenID Connect provider). Register a confidential client there, with the redirect address `https://<tisserin>/api/login/callback`, then:
+People can sign in with the accounts they already have (Authentik, Keycloak, Entra ID, Google, Okta…: any OpenID Connect provider). Register a confidential client there, with the redirect address `https://<tisserin>/api/login/callback`, then fill in **Settings, Access, Company accounts**. The service is asked before anything is saved, and the password still opens Tisserin when it is down. Or:
 
 ```sh
 TISSERIN_PUBLIC_URL=https://tisserin.example.com
@@ -219,9 +216,9 @@ TISSERIN_OIDC_CLIENT_SECRET=…
 TISSERIN_OIDC_USERS=ana@example.com, @example.org, bob
 ```
 
-`TISSERIN_OIDC_USERS` lists who may enter: an address, a whole domain, a user name, or `*` for everyone the provider lets through. An address only counts when the provider says it is verified. Use a user name only if people cannot choose their own. A session ends after 30 days without use, or when its entry is removed from the list. Everyone who enters has the same rights.
+The last one lists who may enter: an address, a whole domain, a user name, or `*` for everyone the provider lets through. An address only counts when the provider says it is verified. Use a user name only if people cannot choose their own. A session ends after 30 days without use, or when its entry is removed from the list. Everyone who enters has the same rights.
 
-`TISSERIN_TOKEN` still works next to it, for scripts. Applications need it, or `TISSERIN_WEBHOOK_TOKEN`.
+`TISSERIN_TOKEN`, in the environment, still works next to them, for scripts. Applications need [a token](#security).
 
 ### Databases
 
@@ -268,10 +265,11 @@ A node can be turned off (⏻, or `M`): it does nothing, and lets through what i
 
 **Whoever can edit a workflow can run your agents and actions with any text.** Treat access to Tisserin like access to these tools.
 
-- Without `TISSERIN_TOKEN` or [accounts](#accounts), Tisserin only answers to this computer.
-- Before opening it to a network, set one of them, and put it behind HTTPS.
-- Give applications another token with `TISSERIN_WEBHOOK_TOKEN`. It goes in `Authorization: Bearer …`, or in `?token=…` for those that only take an address.
-- An HTTP node reaches any address its workers can, those of your network included, with the tokens declared for it.
+- With Docker, nobody comes in before a password is chosen. Without it, and as long as there is no password, token or [account](#accounts), Tisserin only answers to this computer.
+- Before opening it to a network, put it behind HTTPS.
+- Password forgotten? `docker compose exec web python -m tisserin password` chooses another one.
+- Give each application its own token, in **Settings, Access**: it can send signals, alerts and answers, not open the editor, and is revoked alone. `TISSERIN_WEBHOOK_TOKEN` is one for all of them. It goes in `Authorization: Bearer …`, or in `?token=…` for those that only take an address.
+- An HTTP node reaches any address its workers can, those of your network included, with the secrets kept for it.
 - What a signal brings (the text of an issue, for example) is written by strangers. An agent that reads it can be tricked: give it only the rights it needs.
 
 ## One or many
@@ -288,7 +286,7 @@ Tisserin is three programs that only share a PostgreSQL database. There is one w
 docker compose up -d --scale worker=5 --scale engine=2
 ```
 
-With Kubernetes, make a Deployment for each, from the same image and the same variables: `python -m tisserin web`, `engine`, `worker`. Several `web` need a load balancer in front of them (with Compose, remove the published port). Their probe is `/healthz`; that of the others, `python -m tisserin health`. Give the workers a `terminationGracePeriodSeconds` of 30.
+With Kubernetes, make a Deployment for each, from the same image and the same variables, `TISSERIN_KEY` included, and `TISSERIN_WORKER_KEY` for the workers only: `python -m tisserin web`, `engine`, `worker`. Several `web` need a load balancer in front of them (with Compose, remove the published port). Their probe is `/healthz`; that of the others, `python -m tisserin health`. Give the workers a `terminationGracePeriodSeconds` of 30.
 
 Workflows take turns: a loop that asks for a thousand agents uses all the workers when they are free, and lets the others through.
 

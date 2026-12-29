@@ -3,18 +3,19 @@
 name: tisserin
 
 x-tisserin: &tisserin
-  image: ghcr.io/john-herzfeld/tisserin:${TISSERIN_VERSION:-0.1.0}  # built from the code: docker-compose.dev.yml
+  image: ghcr.io/john-herzfeld/tisserin:${TISSERIN_VERSION:-0.2.0}  # built from the code: docker-compose.dev.yml
   restart: unless-stopped
   init: true  # ends what commands leave behind
   env_file: [{path: .env, required: false}]
-  volumes: ["./plugins:/app/plugins:ro"]
+  volumes: ["./plugins:/app/plugins:ro", "keys:/app/keys"]
   extra_hosts: ["host.docker.internal:host-gateway"]  # your computer, for tools that run on it
   depends_on:
     postgres: {condition: service_healthy}
 
 x-environment: &environment
   DATABASE_URL: postgresql://tisserin:${POSTGRES_PASSWORD:-tisserin}@postgres:5432/tisserin
-  TISSERIN_PUBLIC_URL: ${TISSERIN_PUBLIC_URL:-http://localhost:${TISSERIN_PORT:-7474}}
+  TISSERIN_LOCAL_URL: http://localhost:${TISSERIN_PORT:-7474}  # until a public address is set
+  TISSERIN_KEYS: /app/keys  # the key that encrypts the settings is made there, at the first start
 
 x-health: &health
   test: ["CMD", "python", "-m", "tisserin", "health"]
@@ -28,7 +29,7 @@ services:
     <<: *tisserin
     command: python -m tisserin web
     environment: {<<: *environment, TISSERIN_HOST: 0.0.0.0, TISSERIN_PORT: 7474}
-    # Only this computer. To open it to a network, set TISSERIN_TOKEN first, then TISSERIN_BIND=0.0.0.0.
+    # Only this computer. To open it to a network: TISSERIN_BIND=0.0.0.0, behind HTTPS.
     ports: ["${TISSERIN_BIND:-127.0.0.1}:${TISSERIN_PORT:-7474}:7474"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7474/healthz', timeout=5)"]
@@ -47,7 +48,8 @@ services:
     <<: *tisserin
     command: python -m tisserin worker
     env_file: [{path: .env, required: false}, {path: worker.env, required: false}]  # worker.env: what only the workers may know
-    environment: *environment
+    environment: {<<: *environment, TISSERIN_WORKER_KEYS: /app/worker-keys}  # what opens the secrets: only the workers have it
+    volumes: ["./plugins:/app/plugins:ro", "keys:/app/keys", "worker-keys:/app/worker-keys"]
     stop_grace_period: 30s  # commands still running after 20 s are stopped
     healthcheck: *health
 
@@ -63,3 +65,5 @@ services:
 
 volumes:
   data:
+  keys:  # to keep with your backups, but apart from those of the database
+  worker-keys:

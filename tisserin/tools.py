@@ -14,14 +14,16 @@ from xml.etree import ElementTree
 
 import httpx
 
-from . import config, databases, kafka, mail, monitoring
+from . import config, databases, kafka, keys, mail, monitoring
 from .config import Target
 from .i18n import t
 from .queues import Answer, Task, parse_answer
 from .texts import MAX_BYTES, fill, pick
+from .vault import Vault
 from .web import SECONDS, body
 
 log = logging.getLogger("tisserin.tools")
+VAULT = Vault(keys.key("TISSERIN_WORKER_KEY", "TISSERIN_WORKER_KEYS"))
 # Not passed on to commands.
 SECRETS = {"DATABASE_URL", "GRAFANA_TOKEN", "LOKI_TOKEN", "PROMETHEUS_TOKEN", "SMTP_USERNAME", "SMTP_PASSWORD"}
 QUERY = """<?xml version="1.0"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data/></d:prop>
@@ -229,7 +231,7 @@ def web_request(task: Task) -> Answer | None:
         headers["idempotency-key"] = task.id
     if task.text:
         headers["content-type"] = "application/json" if is_json(task.text) else "text/plain; charset=utf-8"
-    typed, own = json.loads(task.params["headers"]), credentials(url)
+    typed, own = json.loads(task.params["headers"]), VAULT.headers(str(url))
     headers.update(typed)
     headers.update(own)
     end = time.monotonic() + config.TIMEOUT
@@ -253,20 +255,6 @@ def is_json(text: str) -> bool:
     except ValueError:
         return False
     return True
-
-
-def credentials(url: httpx.URL) -> dict[str, str]:
-    """The headers kept in the environment of the workers for this address, and what is under it."""
-    found: dict[str, str] = {}
-    parts = url.path.split("/")
-    if url.userinfo or ".." in parts or "." in parts:
-        return found
-    for target in sorted(config.HTTP.values(), key=lambda target: len(target.url)):
-        known = httpx.URL(target.url)
-        under = known.path.rstrip("/")
-        if (known.scheme, known.host, known.port) == (url.scheme, url.host, url.port) and (url.path == under or url.path.startswith(under + "/")):
-            found |= target.headers
-    return found
 
 
 OWN = {"http": web_request, "logs": logs, "metric": metric, "calendar": calendar, "dbread": query, "dbwrite": query, "dbrows": rows}

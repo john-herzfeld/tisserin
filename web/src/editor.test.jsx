@@ -86,7 +86,8 @@ globalThis.fetch = async (url, { method, body }) => {
   if (path === "config") return json(200, { ...server.offer })
   if (path === "changes") return json(200, server.changes)
   if (path === "settings" && method === "GET") return json(200, server.settings)
-  if (path.startsWith("settings") || path.startsWith("changes/")) return { ...json(204), ok: true }
+  if (path === "access/tokens") return json(201, { token: "tis_once" })
+  if (path.startsWith("access/") || path.startsWith("settings") || path.startsWith("changes/")) return { ...json(204), ok: true }
   if (["schemas", "prompts"].includes(path)) return json(200, server[path] ?? [])
   if (/^(schemas|prompts)\//.test(path)) {
     const [kind, name, check] = path.split("/"), effects = server.effects ?? []
@@ -1257,6 +1258,46 @@ test("with a finger: a node is set in a sheet, and only moves when selected", as
   touch.set(false)
 })
 
+const ACCESS = { password: true, token: false, address: "https://t.example", addressSet: true, accounts: { issuer: "", client: "", users: "", hasSecret: false, back: "https://t.example/api/login/callback" },
+  tokens: [{ id: 3, name: "Grafana", hint: "4f2a", used_at: null }], sharedToken: false, canKeep: true,
+  secrets: [{ slug: "office", name: "Office", url: "https://a.example/run", header: "Authorization", lost: false, used: [] }] }
+
+test("settings, access: the password, a token shown once, and a secret that stays hidden", async () => {
+  server.settings = { editable: true, access: ACCESS, agents: [], actions: [], signals: [], calendars: [], databases: [], languages: ["en"], services: {}, general: { TISSERIN_WORKERS: "4" }, deployment: {} }
+  const last = method => calls.findLast(([m]) => m === method), field = name => document.querySelector(`[aria-label="${name}"]`)
+  await mount()
+  await click(button("Settings"))
+  await click(all(".config-nav button").find(b => b.textContent === "Access"))
+  await click(button("Edit Password"))
+  await type(field("New password"), "long enough")
+  await type(field("Again"), "long enougH")
+  await click(button("Save"))
+  assert.ok(document.querySelector("[role=alert]").textContent.includes("different") && !last("PUT"))
+  await type(field("Again"), "long enough")
+  await click(button("Save"))
+  assert.deepEqual(last("PUT").slice(1), ["access/password", { password: "long enough" }])
+  await click(button("New token"))
+  await type(field("Name"), "GitHub")
+  await click(button("Save"))
+  assert.deepEqual(last("POST").slice(1), ["access/tokens", { name: "GitHub" }])
+  assert.equal(field("Token").value, "tis_once")
+  await click(button("Done"))
+  assert.ok(!field("Token"))
+  await click(button("Edit Office"))
+  assert.ok(field("Value").disabled)
+  await type(field("Name"), "The office")
+  await click(button("Save"))
+  assert.deepEqual(last("PUT").slice(1), ["access/secrets/office", { name: "The office", url: "https://a.example/run", header: "Authorization", value: null, new: false }])
+  await click(button("Add a secret"))
+  await type(field("Name"), "Été, LLM")
+  await type(field("Sent only to"), "https://llm.example/v1")
+  await type(field("Value"), "Bearer x")
+  await click(button("Test"))
+  assert.deepEqual(last("POST").slice(1), ["access/secrets/test", { address: "https://llm.example/v1" }])
+  await click(button("Save"))
+  assert.equal(last("PUT")[1], "access/secrets/ete-llm")
+})
+
 test("settings: an agent is changed, its secret stays hidden, and the editor follows", async () => {
   const service = (values, secret = "") => ({ values, secret, hasSecret: !!secret })
   const before = settings.agents
@@ -1267,6 +1308,7 @@ test("settings: an agent is changed, its secret stays hidden, and the editor fol
     agents: [{ slug: "guard", name: "Guard", used: ["News"], by: "http", url: "https://a.example/run", headers: ["Authorization"] }, { slug: "local", name: "Local", used: [], by: "command", command: "claude" }],
     services: { grafana: service({ GRAFANA_URL: "https://g.example", GRAFANA_FOLDER: "", GRAFANA_GROUP_BY: "" }, "GRAFANA_TOKEN"), loki: service({ LOKI_URL: "" }), prometheus: service({ PROMETHEUS_URL: "" }), kafka: service({ KAFKA_BOOTSTRAP: "" }), email: service({ SMTP_HOST: "" }) },
     general: { TISSERIN_WORKERS: "4" }, deployment: { version: "1", address: "http://x", accounts: "", users: [], token: true, webhookToken: true, plugins: [], answers: [] } }
+  server.settings.access = ACCESS
   const last = method => calls.findLast(([m]) => m === method)
   await mount()
   await click(button("Settings"))

@@ -9,6 +9,7 @@ RUN npm run build
 FROM python:3.14.8-slim AS base
 RUN useradd --create-home tisserin
 WORKDIR /app
+RUN mkdir -m 700 keys worker-keys && chown tisserin keys worker-keys
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY tisserin tisserin

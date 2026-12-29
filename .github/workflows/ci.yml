@@ -25,5 +25,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cp .env.example .env && docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait --wait-timeout 120
-      - run: curl --fail http://localhost:7474/api/config
+      - run: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build --wait --wait-timeout 120
+      - run: curl --fail http://localhost:7474/api/language | grep '"setup":true'  # nothing to write: a password is chosen in the browser

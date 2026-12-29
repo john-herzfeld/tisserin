@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 
 
-from tisserin import app as web, config, db, engine, failures, mail, monitoring, queues, sso, triggers
+from tisserin import access, app as web, config, db, engine, failures, mail, monitoring, queues, sso, triggers
 from tisserin.__main__ import main
 from tisserin.config import ZONE, Target
 from tisserin.graph import holds_something, Graph, Node, activation_errors, as_value, calculate, key_value, meets, next_time, structure_errors, value_error, rework
@@ -153,8 +153,7 @@ def test_without_a_token_only_this_computer(client):
 
 
 def test_with_a_token(monkeypatch):
-    monkeypatch.setattr(web, "TOKEN", "secret")
-    monkeypatch.setattr(web, "SESSION", "session")
+    monkeypatch.setattr(config, "TOKEN", "secret")
     bare = TestClient(web.app, base_url="http://localhost:7474")
     assert bare.get("/api/workflows").status_code == 401 and bare.get("/api/language").status_code == 200
     assert bare.get("/api/workflows", headers={"authorization": "Bearer other"}).status_code == 401
@@ -162,8 +161,7 @@ def test_with_a_token(monkeypatch):
 
 
 def test_a_session_opens_the_api(client, monkeypatch):
-    monkeypatch.setattr(web, "TOKEN", "secret")
-    monkeypatch.setattr(web, "SESSION", "session")
+    monkeypatch.setattr(config, "TOKEN", "secret")
     browser = TestClient(web.app, base_url="http://localhost:7474")
     assert "HttpOnly" in browser.post("/api/login", json={"token": "secret"}).headers["set-cookie"]
     assert browser.get("/api/workflows").status_code == 200
@@ -174,7 +172,7 @@ def test_a_session_opens_the_api(client, monkeypatch):
 def identity(monkeypatch):
     """A small OpenID provider. What it says of the person is in .user; what it was asked, in .asked."""
     class Provider(BaseHTTPRequestHandler):
-        user, asked = {"preferred_username": "Ana"}, {}
+        user, asked, refuses = {"preferred_username": "Ana"}, {}, ""
 
         def answer(self, content):
             self.send_response(200)
@@ -191,7 +189,7 @@ def identity(monkeypatch):
         def do_POST(self):
             Provider.asked |= {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["content-length"])).decode()).items()}
             Provider.asked["basic"] = self.headers["authorization"]
-            self.answer({"access_token": "for-ana"})
+            self.answer({"error": Provider.refuses} if Provider.refuses else {"access_token": "for-ana"})
 
         def log_message(self, *_):
             pass
@@ -2012,6 +2010,151 @@ def test_an_agent_in_use_is_not_removed(client, configured):
         db.query("DELETE FROM workflows WHERE name = 'Uses it' RETURNING id")
 
 
+@pytest.fixture
+def fresh(client, configured, monkeypatch):
+    """A new installation: nobody has chosen a password."""
+    monkeypatch.setattr(access, "SETUP", True)
+    monkeypatch.setattr(config, "WEBHOOK_TOKEN", "")
+    monkeypatch.setattr(access.time, "sleep", lambda _: None)
+    yield TestClient(web.app, base_url="https://anywhere.example")
+    configured.save({configured.PASSWORD: None}, "")
+
+
+def test_the_first_visit_chooses_the_password(fresh):
+    assert fresh.get("/api/language").json()["setup"] and fresh.get("/api/workflows").status_code == 401
+    assert fresh.post("/api/signals/shop.order", json={}).status_code == 401
+    code = access.setup_code()
+    assert fresh.post("/api/setup", json={"code": "AAAA-BBBB-CCCC", "password": "long enough"}).status_code == 422
+    assert fresh.post("/api/setup", json={"code": code, "password": "short"}).status_code == 422
+    assert fresh.get("/api/workflows").status_code == 401
+    assert fresh.post("/api/setup", json={"code": code.lower().replace("-", " "), "password": "long enough"}).status_code == 204
+    assert fresh.get("/api/workflows").status_code == 200
+    assert fresh.post("/api/setup", json={"code": code, "password": "another one"}).status_code == 409
+    other = TestClient(web.app, base_url="https://anywhere.example")
+    assert other.get("/api/language").json()["password"] and other.get("/api/workflows").status_code == 401
+    assert other.post("/api/login", json={"token": "long enougH"}).status_code == 401
+    assert other.post("/api/login", json={"token": "long enough"}).status_code == 204 and other.get("/api/workflows").status_code == 200
+    assert fresh.put("/api/access/password", json={"password": "a second one"}).status_code == 204
+    assert fresh.get("/api/workflows").status_code == 200 and other.get("/api/workflows").status_code == 401  # signed out
+    text = fresh.get("/api/settings").text + fresh.get("/api/changes").text
+    assert config.PASSWORD not in text and "a second one" not in text and "a second one" not in str(db.query("SELECT value FROM settings"))
+    [old, *_] = [c for c in fresh.get("/api/changes").json() if c["name"] == "TISSERIN_PASSWORD_HASH" and not c["current"]]
+    assert old["fixed"] and old["about"] == "Access" and fresh.post(f"/api/changes/{old['id']}/restore").status_code == 404
+
+
+def test_a_new_password_from_the_terminal(fresh, monkeypatch, capsys):
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO("from the terminal\n"))
+    main(["password"])
+    assert "Saved" in capsys.readouterr().out and fresh.post("/api/login", json={"token": "from the terminal"}).status_code == 204
+
+
+def test_each_tool_has_its_token(client):
+    made = client.post("/api/access/tokens", json={"name": "Shop"}).json()["token"]
+    assert client.post("/api/access/tokens", json={"name": "Shop"}).status_code == 422
+    send = lambda token: client.post("/api/signals/shop.order", json={}, headers={"authorization": f"Bearer {token}"}).status_code
+    [shown] = client.get("/api/settings").json()["access"]["tokens"]
+    assert shown["name"] == "Shop" and shown["used_at"] is None and made.endswith(shown["hint"])
+    assert send(made) == 202 and send(made + "x") == 401 and client.post(f"/api/signals/shop.order?token={made}", json={}).status_code == 202
+    answer = client.get("/api/settings")
+    assert answer.json()["access"]["tokens"][0]["used_at"] and made not in answer.text and made not in str(db.query("SELECT * FROM tokens"))
+    assert client.delete(f"/api/access/tokens/{shown['id']}").status_code == 204 and send(made) == 401
+    assert client.delete(f"/api/access/tokens/{shown['id']}").status_code == 404
+
+
+def test_a_token_of_a_tool_does_not_open_the_editor(client, monkeypatch):
+    made = client.post("/api/access/tokens", json={"name": "Only a tool"}).json()["token"]
+    monkeypatch.setattr(config, "TOKEN", "secret")
+    assert TestClient(web.app).get("/api/workflows", headers={"authorization": f"Bearer {made}"}).status_code == 401
+
+
+def test_accounts_are_tried_before_they_are_saved(client, configured, identity, monkeypatch):
+    issuer = config.OIDC_ISSUER
+    for name in ("OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET"):
+        monkeypatch.setattr(config, name, "")
+    body = {"issuer": issuer, "client": "tisserin", "secret": "s", "users": "ana"}
+    put = lambda **changes: client.put("/api/access/accounts", json=body | changes)
+    assert "password first" in put().text  # or a mistake would close the door
+    monkeypatch.setitem(os.environ, "TISSERIN_TOKEN", "secret")
+    monkeypatch.setattr(config, "TOKEN", "secret")
+    client.headers["authorization"] = "Bearer secret"
+    try:
+        assert "public address first" in put().text
+        for wrong in ("ftp://x", "https://", "https://a:b@x.example", "nothing", "https://x.example/?a=1"):
+            assert client.put("/api/access/address", json={"address": wrong}).status_code == 422
+        assert client.put("/api/access/address", json={"address": "https://tisserin.example/"}).status_code == 204
+        assert config.PUBLIC_URL == "https://tisserin.example" and sso.callback() == "https://tisserin.example/api/login/callback"
+        assert put(issuer="http://127.0.0.1:1").status_code == 502 and put(users=" ").status_code == 422 and not config.OIDC_ISSUER
+        monkeypatch.setattr(identity, "refuses", "invalid_client", raising=False)
+        assert put().status_code == 502 and not config.OIDC_ISSUER
+        monkeypatch.setattr(identity, "refuses", "invalid_grant")  # the made up code: the client itself is known
+        assert client.post("/api/access/accounts/test", json=body).status_code == 204 and not config.OIDC_ISSUER
+        assert put().status_code == 204 and config.OIDC_ISSUER == issuer and config.OIDC_USERS == {"ana"}
+        assert identity.asked["code"] == "a-code-that-does-not-exist"
+        assert put(secret=None, users="ana, bob").status_code == 204 and config.OIDC_CLIENT_SECRET == "s"
+        assert put(secret=None, issuer="http://127.0.0.2:1").status_code == 422  # a secret never follows another address
+        shown = client.get("/api/settings").json()["access"]["accounts"]
+        assert shown == {"issuer": issuer, "client": "tisserin", "users": "ana, bob", "hasSecret": True, "back": "https://tisserin.example/api/login/callback"}
+        assert client.delete("/api/access/accounts").status_code == 204 and not config.OIDC_ISSUER
+        assert client.put("/api/settings", json={"TISSERIN_OIDC_USERS": "*"}).status_code == 422
+    finally:
+        del client.headers["authorization"]
+
+
+def test_a_secret_is_only_opened_by_the_workers(client):
+    from tisserin import tools, vault
+    path = "/api/access/secrets/mail-room"
+    body = {"name": "Mail room", "url": "https://mail.example/v1", "header": "X-Key", "value": "s3cret-value", "new": True}
+    assert client.put(path, json=body).status_code == 204 and client.put(path, json=body).status_code == 422  # taken
+    everywhere = client.get("/api/settings").text + client.get("/api/changes").text + str(db.query("SELECT * FROM secrets")) + str(db.query("SELECT * FROM changes"))
+    assert "s3cret-value" not in everywhere
+    sent = tools.VAULT.headers
+    assert sent("https://mail.example/v1/send?a=b") == sent("https://MAIL.example:443/v1") == {"X-Key": "s3cret-value"}
+    for elsewhere in ("https://mail.example/v10", "https://mail.example/", "http://mail.example/v1", "https://mail.example.evil/v1", "https://mail.example/v1/../admin",
+                      "https://mail.example/v1/%2e%2e/admin", "https://a@mail.example/v1", "https://mail.example:444/v1"):
+        assert sent(elsewhere) == {}
+    kept = {**body, "new": False, "value": None}
+    assert client.put(path, json=kept | {"name": "Post"}).status_code == 204 and sent("https://mail.example/v1") == {"X-Key": "s3cret-value"}
+    assert client.put(path, json=kept | {"url": "https://evil.example"}).status_code == 422 and client.put(path, json=kept | {"header": "X-Other"}).status_code == 422
+    db.query("UPDATE secrets SET url = 'https://evil.example' WHERE slug = 'mail-room'")  # by hand, in the database
+    assert sent("https://evil.example") == {}
+    db.query("UPDATE secrets SET url = 'https://mail.example/v1' WHERE slug = 'mail-room'")
+    with pytest.raises(ValueError, match="again"):  # other workers, with another key
+        vault.Vault("another key").headers("https://mail.example/v1")
+    assert client.delete(path).status_code == 204 and sent("https://mail.example/v1") == {} and client.delete(path).status_code == 404
+
+
+def test_the_secrets_of_the_environment_are_taken_once(client):
+    from tisserin import tools, vault
+    assert tools.VAULT.headers("http://office.example/sessions") == {"Authorization": "Bearer from-the-environment"}
+    try:
+        assert client.delete("/api/access/secrets/office").status_code == 204
+        tools.VAULT.begin()
+        assert tools.VAULT.headers("http://office.example/sessions") == {}  # removed for good
+        assert vault.Vault("").headers("http://office.example/sessions") == {"Authorization": "Bearer from-the-environment"}  # workers without a key
+    finally:
+        db.query("DELETE FROM secrets WHERE slug = 'office'")
+        tools.VAULT.begin()
+
+
+def test_the_keys_are_made_once(tmp_path, monkeypatch):
+    from tisserin import keys
+    monkeypatch.setenv("A_FOLDER", str(tmp_path))
+    found = set()
+    threads = [threading.Thread(target=lambda: found.add(keys.key("A_KEY", "A_FOLDER"))) for _ in range(20)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(found) == 1 and len(found.pop()) == 64 and [f.name for f in tmp_path.iterdir()] == ["key"]
+    assert (tmp_path / "key").stat().st_mode & 0o077 == 0
+    monkeypatch.setenv("A_KEY", "mine")
+    assert keys.key("A_KEY", "A_FOLDER") == "mine" and keys.key("NO_KEY", "NO_FOLDER") == ""
+    monkeypatch.setenv("A_FOLDER", str(tmp_path / "missing"))
+    with pytest.raises(SystemExit, match="must exist"):
+        keys.key("NO_KEY", "A_FOLDER")
+
+
 def test_wrong_settings_are_refused_and_change_nothing(client, configured):
     zone = config.ZONE
     for wrong in ({"TISSERIN_TIMEZONE": "Mars/Base"}, {"TISSERIN_WORKERS": "many"}, {"TISSERIN_DATA_LANG": "xx"}, {"TISSERIN_TOKEN": "mine"}, {"DATABASE_URL": "x"}):
@@ -2171,11 +2314,10 @@ def test_http_node_is_not_sent_without_all_it_needs(client):
 
 def test_a_token_stays_in_the_worker(client, monkeypatch):
     """It is added for its address only, and shows nowhere."""
-    from tisserin.tools import credentials
-    import httpx
+    from tisserin.tools import VAULT
     _, url, seen = web_server()
-    monkeypatch.setattr(config, "HTTP", {"office": Target("http", url=url + "/sessions", headers={"Authorization": "Bearer s3cret"})})
-    given = lambda address: credentials(httpx.URL(address))
+    assert client.put("/api/access/secrets/sessions", json={"name": "Sessions", "url": url + "/sessions", "value": "Bearer s3cret", "new": True}).status_code == 204
+    given = VAULT.headers
     port = urlsplit(url).port
     assert given(url + "/sessions") and given(url + "/sessions/1?x=1")
     for other in (url + "/sessionsX", url + "/other", url + "/sessions/../other", url + "/sessions/%2e%2e/other", f"http://127.0.0.1:{port + 1}/sessions",

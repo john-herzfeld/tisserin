@@ -5,7 +5,7 @@ import time
 from . import config, queues
 from .queues import Task
 from .service import Service
-from .tools import Tools
+from .tools import VAULT, Tools
 
 log = logging.getLogger("tisserin")
 LIGHT = 4  # places kept for short tasks: agents at work do not make a metric wait
@@ -23,6 +23,10 @@ class Worker(Service):
         for _ in range(LIGHT):
             self.repeat(self.light_work, rings=True)
         self.repeat(self.stop_cancelled, rings=True)
+
+    def start(self) -> None:
+        VAULT.begin()
+        super().start()
 
     def add_place(self, place: int) -> None:
         """One thing at a time; at rest when the settings ask for fewer places."""

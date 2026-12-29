@@ -3,12 +3,15 @@ tisserin engine                              makes the workflows go
 tisserin worker                              does what they ask: agents, actions, readings
                                              the three are needed; start as many of each as you like
 tisserin health                              is the engine or the worker of this machine alive?
+tisserin password                            chooses a new password, for who can no longer sign in
 tisserin workflows                           the workflows, what starts them and when
 tisserin schedule WORKFLOW --cron "…"        changes the cron of a workflow (its name or number)
 """
 import argparse
+import getpass
 import json
 import os
+import sys
 from datetime import timedelta
 
 # An agent may set its own rhythm: neither in a loop, nor almost never.
@@ -61,6 +64,23 @@ def health() -> None:
         raise SystemExit("no sign of life")
 
 
+def password() -> str:
+    from . import access, settings
+    if not settings.CIPHER:
+        raise SystemExit("Set TISSERIN_KEY first: the password is kept encrypted.")
+    if sys.stdin.isatty():
+        chosen = getpass.getpass("New password: ")
+        if getpass.getpass("Again: ") != chosen:
+            raise SystemExit("They are different.")
+    else:
+        chosen = sys.stdin.readline().rstrip("\r\n")
+    try:
+        access.choose(chosen, "")
+    except settings.Refused as error:
+        raise SystemExit(str(error))
+    return "Saved. Those who had signed in with the old one have to sign in again."
+
+
 def workflows() -> list[dict]:
     from . import db
     after = {r["workflow_id"]: r["next_at"] for r in db.query("SELECT workflow_id, min(next_at) next_at FROM triggers GROUP BY 1")}
@@ -108,6 +128,7 @@ def main(arguments: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     for role in ("web", "engine", "worker", "health"):
         commands.add_parser(role)
+    commands.add_parser("password")
     commands.add_parser("workflows")
     setter = commands.add_parser("schedule")
     setter.add_argument("workflow")
@@ -123,6 +144,8 @@ def main(arguments: list[str] | None = None) -> None:
             return health()
         from . import settings
         settings.current.follow()
+        if args.command == "password":
+            return print(password())
         print(json.dumps(workflows(), ensure_ascii=False, indent=1, default=str) if args.command == "workflows" else schedule(args.workflow, args.cron))
     finally:
         if opened:

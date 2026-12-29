@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react"
+import { Access, about } from "./access.jsx"
 import { api, when } from "./api.js"
+import { Box, Field, Head, Open, Secret, Text } from "./box.jsx"
 import { Uses } from "./home.jsx"
 import { Icon } from "./icons.jsx"
 import { settings, t } from "./settings.js"
 import { EditShared } from "./shared.jsx"
 import { chooseTheme, theme } from "./theme.js"
-import { isTouch, Sheet, useTouch } from "./touch.jsx"
+import { isTouch, useTouch } from "./touch.jsx"
 
 const TOOLS = { // title, button to add one, what it is
   agents: [t("Agents"), null, t("Deprecated: use an HTTP node, saved in a group, or an action. The agents already declared still work.")],
@@ -22,59 +24,9 @@ const SERVICES = { // title, what it brings, { setting: [label, what is used whe
   email: ["Email", "SMTP", { SMTP_HOST: [t("Server"), "smtp.example.com"], SMTP_PORT: ["Port", "587"], SMTP_USERNAME: [t("User"), ""], SMTP_FROM: [t("From"), "Tisserin <tisserin@example.com>"], SMTP_ALLOWED: [t("Allowed recipients"), t("All")] }] }
 const GENERAL = { TISSERIN_TIMEZONE: t("Time zone"), TISSERIN_DATA_LANG: t("Language of the texts written"), TISSERIN_TIMEOUT_MINUTES: t("Longest answer (minutes)"),
   TISSERIN_KEEP_DAYS: t("Runs kept (days)"), TISSERIN_WORKERS: t("Steps at once, for each worker"), TISSERIN_CALENDARS_SECONDS: t("Calendars read every (seconds)"), TISSERIN_NAMES: t("Names shown") }
-const ICONS = { general: "settings", agents: "agent", actions: "action", signals: "signal", calendars: "calendar", databases: "database", schemas: "schema", prompts: "prompt", connections: "service", history: "history", deployment: "server" }
+const ICONS = { general: "settings", access: "key", agents: "agent", actions: "action", signals: "signal", calendars: "calendar", databases: "database", schemas: "schema", prompts: "prompt", connections: "service", history: "history", deployment: "server" }
 const NAMED = Object.fromEntries(Object.values(SERVICES).flatMap(([title, , fields]) => Object.entries(fields).map(([key, [label]]) => [key, `${title}: ${label}`])))
-const what = name => GENERAL[name] ?? NAMED[name] ?? ({ SMTP_PASSWORD: `Email: ${t("Password")}` }[name] ?? name.replace(/^(\w)(\w+)_TOKEN$/, (_, a, b) => `${a}${b.toLowerCase()}: Token`))
-
-const Head = ({ title, note, children }) => <>
-  <div className="flex items-center justify-between gap-2"><h1 className="card-title">{title}</h1>{children}</div>
-  {note && <p className="text-sm opacity-70">{note}</p>}</>
-const Field = ({ label, className = "flex gap-2", children }) => <><span className="config-label">{label}</span><div className={`min-w-0 ${className}`}>{children}</div></>
-const Text = ({ label, value, change, ...rest }) => <input className="input input-sm w-full" aria-label={label} spellCheck="false" autoComplete="off" value={value} onChange={event => change(event.target.value)} {...rest} />
-
-/** A secret: what is saved is never shown again. value: null as long as it stays. */
-function Secret({ label, value, change, saved }) {
-  return saved && value === null ? <>
-    <input className="input input-sm w-full" aria-label={label} disabled value={`••••••••  ${t("saved")}`} />
-    <button type="button" className="btn btn-sm" onClick={() => change("")}>{t("Replace")}</button></>
-    : <Text label={label} type="password" autoComplete="new-password" value={value ?? ""} change={change} />
-}
-
-/** The button of a line; with a finger, the whole line is the button. */
-const Open = ({ name, children = t("Edit"), ...rest }) => {
-  const touch = useTouch()
-  return <button className={touch ? "config-open" : "btn btn-xs"} aria-label={t("Edit {name}", { name })} {...rest}>{touch ? <Icon name="next" /> : children}</button>
-}
-
-/** What one edits: tried, saved or removed. test, save, remove: what they do. */
-function Box({ title, test, save, remove, used = [], close, locked, children }) {
-  const touch = useTouch()
-  const [state, setState] = useState(null) // { busy }, { fine } or { error }
-  const go = async (action, after) => {
-    setState({ busy: true })
-    try {
-      await action()
-      after ? after() : setState({ fine: true })
-    } catch (error) {
-      setState({ error: error.message })
-    }
-  }
-  const form = <form className="config-box" onChange={() => state && !state.busy && setState(null)} onSubmit={event => { event.preventDefault(); go(save, close) }}>
-    <div className="config-fields">{children}</div>
-    {state?.error && <p role="alert" className="text-error text-sm break-words">{state.error}</p>}
-    <div className="config-actions flex flex-wrap items-center justify-end gap-2">
-      {remove && <button type="button" className="btn btn-sm btn-ghost text-error" disabled={state?.busy || used.length > 0 || locked} title={used.length ? [t("Workflows that use it"), ...used].join("\n") : undefined}
-        onClick={() => confirm(t("Remove?")) && go(remove, close)}>{t("Remove")}</button>}
-      <span className="flex-1" />
-      {state?.busy && <span className="loading loading-spinner loading-sm" />}
-      {state?.fine && <span role="status" className="text-sm"><i className="config-dot is-fine" />{t("Answers")}</span>}
-      {close && !touch && <button type="button" className="btn btn-sm btn-ghost" onClick={close}>{t("Cancel")}</button>}
-      {test && <button type="button" className="btn btn-sm" disabled={state?.busy} onClick={() => go(test)}>{t("Test")}</button>}
-      <button className="btn btn-primary btn-sm" disabled={state?.busy || locked}>{t("Save")}</button>
-    </div>
-  </form>
-  return touch && close ? <><div className="config-veil" /><Sheet title={title} close={close}>{form}</Sheet></> : form
-}
+const what = name => GENERAL[name] ?? about(name) ?? NAMED[name] ?? ({ SMTP_PASSWORD: `Email: ${t("Password")}` }[name] ?? name.replace(/^(\w)(\w+)_TOKEN$/, (_, a, b) => `${a}${b.toLowerCase()}: Token`))
 
 const slugOf = (name, kind) => name.toLowerCase().normalize("NFD").replace(/[^a-z0-9.]+/g, kind === "actions" || kind === "signals" ? "." : "-").replace(/^[-.]+|[-.]+$/g, "")
   .split(".").filter(Boolean).reduce((a, part, i) => i === 0 ? part : i === 1 ? `${a}.${part}` : `${a}-${part}`, "")
@@ -243,7 +195,7 @@ function History({ shared, saveShared, reload, locked }) {
       <tbody>{changes.map(change => <tr key={change.id}><td className="c-more whitespace-nowrap">{when(change.created_at)}{touch && change.author && ` · ${change.author}`}</td>
         <td className="c-name"><span className="opacity-70">{t(change.about)} · </span>{what(change.name)}{change.removed && <span className="badge badge-sm badge-ghost ml-2">{t("Removed")}</span>}</td>
         <td className="c-none whitespace-nowrap">{change.author || "—"}</td>
-        <td className="c-act text-right">{!change.current && !change.removed && <button className="btn btn-xs" disabled={locked && !shared[change.kind]} onClick={() => restore(change)}>{t("Restore")}</button>}</td></tr>)}</tbody></table></div>}
+        <td className="c-act text-right">{!change.current && !change.removed && !change.fixed && <button className="btn btn-xs" disabled={locked && !shared[change.kind]} onClick={() => restore(change)}>{t("Restore")}</button>}</td></tr>)}</tbody></table></div>}
     {old && <EditShared {...old} save={async (...args) => { await saveShared(...args); await load() }} close={() => setOld(null)} />}
   </>
 }
@@ -268,10 +220,10 @@ export function Configure({ shared, saveShared, loadShared, changed }) {
   useEffect(() => { load() }, [load])
   const reload = useCallback(async () => { await Promise.all([load(), changed()]) }, [load, changed])
   if (!found) return failure ? <div role="alert" className="alert alert-error">{failure}</div> : <p>{t("Loading…")}</p>
-  const groups = [["", [["general", t("General")]]], [t("Tools"), [...Object.entries(TOOLS).filter(([kind]) => kind !== "agents" || found.agents.length).map(([kind, [title]]) => [kind, title, found[kind].length]), ["schemas", t("Schemas"), shared.schema.length], ["prompts", t("Prompts"), shared.prompt.length]]],
+  const groups = [["", [["general", t("General")], ["access", t("Access")]]], [t("Tools"), [...Object.entries(TOOLS).filter(([kind]) => kind !== "agents" || found.agents.length).map(([kind, [title]]) => [kind, title, found[kind].length]), ["schemas", t("Schemas"), shared.schema.length], ["prompts", t("Prompts"), shared.prompt.length]]],
     [t("Services"), [["connections", t("Connections"), Object.values(found.services).filter(s => Object.values(s.values)[0]).length]]],
     ["Tisserin", [["history", t("History")], ["deployment", t("Deployment")]]]]
-  const own = { schemas: Registry, prompts: Registry, connections: Connections, general: General, history: History, deployment: Deployment }
+  const own = { schemas: Registry, prompts: Registry, connections: Connections, general: General, access: Access, history: History, deployment: Deployment }
   const Part = own[part] ?? Tools
   return <div className="config">
     {(!touch || !part) && <nav className="config-nav" aria-label={t("Settings")}>{groups.map(([title, items]) => <div key={title}>{title && <h2>{title}</h2>}

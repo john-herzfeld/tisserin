@@ -1,4 +1,4 @@
-# A tag v1.2.3 publishes ghcr.io/<owner>/tisserin:1.2.3, once the tests pass.
+# A tag v1.2.3 publishes ghcr.io/<owner>/tisserin:1.2.3, once the tests pass, then a GitHub release with its part of CHANGELOG.md.
 name: Release
 on:
   push: {tags: ["v*"]}
@@ -41,3 +41,16 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ghcr.io/${{ github.repository }}:${{ needs.version.outputs.version }}
+
+  notes:
+    needs: [version, image]
+    runs-on: ubuntu-latest
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The part of CHANGELOG.md about this version
+        run: |
+          awk -v title="## ${{ needs.version.outputs.version }}" '$0 == title {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Tisserin ${{ needs.version.outputs.version }}" --notes-file notes.md
+        env: {GH_TOKEN: "${{ github.token }}"}
