@@ -58,7 +58,7 @@ services:
     image: tisserin-worker
     build:
       dockerfile_inline: |
-        FROM ghcr.io/john-herzfeld/tisserin:0.2.1
+        FROM ghcr.io/john-herzfeld/tisserin:0.2.2
         USER root
         RUN apt-get update && apt-get install -y nodejs npm && npm install -g @anthropic-ai/claude-code
         USER tisserin

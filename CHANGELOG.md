@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.2.2
 
 - A node whose address cannot be reached says why while Tisserin tries again, instead of only *Queued*.
 
