@@ -15,7 +15,7 @@ curl -fsSL https://raw.githubusercontent.com/john-herzfeld/tisserin/main/.env.ex
 docker compose up -d
 ```
 
-Open <http://localhost:7474>. The example declares an action called Echo that repeats what it gets: add a **Prompt**, an **Actionable** set to Text, Echo, connect them, press ▶.
+Open <http://localhost:7474>. To try it before you bring your own tools, remove the `#` before `TISSERIN_ACTION_TEXT_ECHO` in `.env`, an action that repeats what it gets, and run `docker compose up -d` again. Then add a **Prompt**, an **Actionable** set to Text, Echo, connect them, press ▶.
 
 The image is `ghcr.io/john-herzfeld/tisserin`, for amd64 and arm64. To change version, set `TISSERIN_VERSION` in `.env`, then `docker compose up -d`. To build it from the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
