@@ -12,7 +12,7 @@ export function progressOf(steps) {
   for (const s of steps) counts[s.status] = s.count ?? (counts[s.status] ?? 0) + 1
   const n = status => counts[status] ?? 0
   const status = TELLING.find(n)
-  return { step: steps.findLast(s => s.status === status), error: steps.findLast(s => s.status === "failed" && s.error)?.error, done: n("done"), failed: n("failed"), skipped: n("skipped"), sent: n("sent"),
+  return { step: steps.findLast(s => s.status === status), error: steps.findLast(s => s.status === "failed" && s.error)?.error, retrying: steps.findLast(s => s.retrying)?.retrying, done: n("done"), failed: n("failed"), skipped: n("skipped"), sent: n("sent"),
     queued: n("queued") + n("waiting"), over: n("done") + n("failed") + n("skipped"), total: Object.values(counts).reduce((a, b) => a + b, 0) }
 }
 

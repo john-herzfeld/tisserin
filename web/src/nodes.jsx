@@ -180,6 +180,7 @@ export function NodeSheet({ node: { id, type, data }, close, duplicate }) {
       <Tool icon="duplicate" label={t("Duplicate")} onClick={duplicate} />
       <Tool icon="trash" label={t("Delete")} onClick={() => editor.remove(id)} />
     </>}>
+      {!data.off && editor.steps[id]?.retrying && <p className="text-warning whitespace-pre-wrap break-words">{t("Trying again: {error}", { error: editor.steps[id].retrying })}</p>}
       {!data.off && editor.steps[id]?.error && <p className="text-error whitespace-pre-wrap break-words">{editor.steps[id].error}</p>}
       {isDoor(type) ? <DoorName id={id} type={type} value={data.value} /> : <Field key={id} id={id} type={type} data={data} />}
       {(["action", "if", "math", "keyvalue", "tojson", "dbread", "dbwrite"].includes(type) || TYPES[type].family === "text") && <SocketFields key={`${id}-sockets`} id={id} type={type} data={data} />}
@@ -246,6 +247,7 @@ function Card({ id, type, data, selected }) {
       </div>}
       {!collapsed && progress?.total > 1 && !step.off && <NodeProgress of={progress} />}
       {problems.map(e => <p key={e.text} className="px-3 pb-1.5 text-xs text-error">{e.text}</p>)}
+      {progress?.retrying && <p className="node-error is-retrying nodrag nowheel" title={progress.retrying}>{t("Trying again: {error}", { error: progress.retrying })}</p>}
       {progress?.error && !problems.length && <p className="node-error nodrag nowheel" title={progress.error}>{progress.error}</p>}
     </div>
   )

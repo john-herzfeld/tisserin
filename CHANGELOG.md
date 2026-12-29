@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- A node whose address cannot be reached says why while Tisserin tries again, instead of only *Queued*.
+
 ## 0.2.1
 
 - **Signals** named `grafana.…` are now in the Trigger menu, like the others. Only `grafana.alert` is reserved, for the Alert trigger.

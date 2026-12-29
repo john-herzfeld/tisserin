@@ -138,6 +138,8 @@ CREATE TABLE IF NOT EXISTS tasks (
 -- Each workflow has its turn: a thousand tasks of one do not make the task of another wait.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS share text NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS turn bigint NOT NULL DEFAULT 0;
+-- Why the tool could not be reached the last time: it is asked again.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS problem text NOT NULL DEFAULT '';
 DROP INDEX IF EXISTS tasks_free;
 CREATE INDEX IF NOT EXISTS tasks_next ON tasks (light, turn, place) WHERE worker IS NULL;
 CREATE INDEX IF NOT EXISTS tasks_share ON tasks (light, share, turn);

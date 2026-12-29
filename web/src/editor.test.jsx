@@ -725,6 +725,14 @@ test("what failed is written on the node, and in the preview after it", async ()
   assert.ok(shown.textContent === "POST: Missing: agent" && shown.classList.contains("text-error"))
 })
 
+test("a node whose tool cannot be reached says why while it is asked again", async () => {
+  server.workflows[0].graph = GRAPH
+  server.runs = [{ id: "r", source: "c", status: "running", created_at: "2026-12-24T10:00:00Z", steps: [{ key: "a", node_id: "a", type: "agent", status: "queued", value: "a1", error: "", retrying: "Connection refused", url: "" }] }]
+  await mount()
+  await click(button("News"))
+  assert.deepEqual(all(".node-error").map(e => [e.textContent, e.classList.contains("is-retrying")]), [["Trying again: Connection refused", true]])
+})
+
 test("a run stops at a collect that waits, and leaves from it", () => {
   const nodes = value => [["c", "cron", ""], ["k", "collect", value], ["p", "preview", ""]].map(([id, type, value]) => ({ id, type, data: { value } }))
   const edges = [cableOf({ source: "c", target: "k", targetHandle: "now" }), cableOf({ source: "k", target: "p" })]

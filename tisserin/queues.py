@@ -101,8 +101,8 @@ def give(worker: str, task: Task, answer: Answer | None) -> None:
     """The end of a task. None: the tool will answer later. A worker believed dead also gives its answer: it may still be of use."""
     with db.pool.connection() as conn:
         if answer and answer.status == "unreachable":
-            if conn.execute(f"""UPDATE tasks SET worker = NULL, retry_at = now() + interval '{RETRY_EVERY}'
-                                WHERE id = %s AND worker = %s AND NOT cancelled AND first_at > now() - interval '{RETRY_FOR}'""", (task.id, worker)).rowcount:
+            if conn.execute(f"""UPDATE tasks SET worker = NULL, problem = %s, retry_at = now() + interval '{RETRY_EVERY}'
+                                WHERE id = %s AND worker = %s AND NOT cancelled AND first_at > now() - interval '{RETRY_FOR}'""", (answer.error, task.id, worker)).rowcount:
                 conn.execute("SELECT pg_notify(%s, '')", (TASKS,))
                 return
             answer.status = "failed"

@@ -851,11 +851,12 @@ def list_runs(workflow_id: int):
     runs = db.query("""SELECT id::text, source, status, created_at, finished_at FROM runs
                        WHERE workflow_id = %s ORDER BY created_at DESC LIMIT %s""", workflow_id, config.RUNS_SHOWN)
     # A long loop has thousands of steps: the last ones of each node, by status, and how many there are.
-    steps = db.query("""SELECT s.run_id::text, s.key, s.node_id, s.error, s.url, s.count, s.status, n.node->>'type' AS type,
+    steps = db.query("""SELECT s.run_id::text, s.key, s.node_id, s.error, s.retrying, s.url, s.count, s.status, n.node->>'type' AS type,
                                coalesce(n.node->>'value', '') AS value, coalesce((n.node->>'off')::boolean, false) AS off
                         FROM (SELECT *, count(*) OVER same AS count, row_number() OVER (same ORDER BY created_at DESC, key DESC) AS place
-                              FROM (SELECT t.run_id, t.key, t.node_id, t.error, t.url, t.created_at, CASE WHEN k.id IS NULL THEN t.status ELSE 'queued' END AS status
-                                    FROM steps t LEFT JOIN tasks k ON k.id = t.run_id || ':' || t.key AND k.worker IS NULL
+                              FROM (SELECT t.run_id, t.key, t.node_id, t.error, t.url, t.created_at, coalesce(k.problem, '') AS retrying,
+                                           CASE WHEN k.id IS NULL OR k.worker IS NOT NULL THEN t.status ELSE 'queued' END AS status
+                                    FROM steps t LEFT JOIN tasks k ON k.id = t.run_id || ':' || t.key
                                     WHERE t.run_id = ANY(%s::uuid[])) seen
                               WINDOW same AS (PARTITION BY run_id, node_id, status)) s
                         JOIN runs r ON r.id = s.run_id
@@ -875,7 +876,8 @@ def list_runs(workflow_id: int):
 @private.get("/runs/{run_id}/steps/{key}")
 def read_step(run_id: UUID, key: str):
     """What a step received and answered."""
-    step = db.one("SELECT input, output, error, url FROM steps WHERE run_id = %s AND key = %s", run_id, key)
+    step = db.one("""SELECT s.input, s.output, coalesce(nullif(k.problem, ''), s.error) AS error, s.url
+                     FROM steps s LEFT JOIN tasks k ON k.id = s.run_id || ':' || s.key WHERE s.run_id = %s AND s.key = %s""", run_id, key)
     if not step:
         raise refuse(404, "not found")
     return step

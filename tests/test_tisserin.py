@@ -1875,6 +1875,8 @@ def test_a_tool_that_restarts_is_asked_again(client, monkeypatch):
     w = save(client, graph({"p": ("prompt", "x"), "a": ("agent", "gone")}, "p>a"), False).json()
     start(client, w, "p")
     until(lambda: db.query("SELECT 1 FROM tasks WHERE first_at < now() - interval '1 second' AND run_id = %s", runs(client, w)[0]["id"]))
+    [seen] = client.get(f"/api/workflows/{w['id']}/runs").json()[0]["steps"]  # why it waits is said before it fails
+    assert "refused" in seen["retrying"] and seen["status"] in ("queued", "sent") and not seen["error"]
     monkeypatch.setattr(queues, "RETRY_FOR", "0 seconds")
     assert "refused" in runs(client, w, status="failed")[0]["steps"][0]["error"]
 
